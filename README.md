@@ -12,6 +12,25 @@ Strays looks through the folders you choose and brings every photo, video and so
 
 Developer folders (anything with a `.git`, `package.json`, `Package.swift` and similar) are skipped by default, so app assets never show up or get deleted by mistake.
 
+To show some of a project's media anyway (final renders, cuts) and keep generated junk (frames, previews) hidden, put a `.strays` file in the project folder (Strays 1.4 or later):
+
+```
+# Paths are relative to this folder.
+include renders/final
+include cuts
+ignore renders/frames
+```
+
+`include` beats the project skip, `ignore` beats `include`, and your own Skip settings beat both. `*`, `?` and `[…]` match folder names like a shell glob. Strays follows edits to the file right away.
+
+## AI skill: let your agent write `.strays`
+
+```sh
+npx skills add hyppe-cc/strays --skill strays-cleanup
+```
+
+Then ask your agent (Claude Code, Cursor, Codex…) to "set up Strays for this project". It sorts the project's media into real assets and generated junk, asks when it isn't sure, and writes the `.strays` file. It only moves junk to the Trash when you ask, and asks first.
+
 ## Install
 
 ```sh
