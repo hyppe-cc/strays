@@ -1,35 +1,14 @@
 # Strays
 
-Every lost photo, video and song on your Mac, found.
+A calm place for your files.
 
-Strays looks through the folders you choose and brings every photo, video and song into one calm library. See how much space each type takes, play anything with a click, and clear out what you no longer need.
+Files end up everywhere. Strays shows what is in Downloads, Desktop, Documents, Pictures, Movies and Music in one place, and new files appear by themselves.
 
-- **Find:** one scan shows every photo, video and song, plus your biggest files, screenshots, media in Downloads, things untouched for two years, and possible duplicates. New files appear on their own while Strays is open.
-- **Pin:** keep Documents, Pictures or any folder one click away. Everything sitting directly in a pinned folder shows up, whatever its type or size.
-- **Play:** photos full size, videos and music in a built-in player.
-- **Clear:** select several files, then move them to a pinned or new folder, move them to the Trash, or delete them permanently (always asks first). Pinned folders are guarded: their files get a separate confirmation, last, and you can turn that off per folder.
-- **Private:** reads only the folders you allow. Folder Access shows what Strays can read: Desktop, Documents, Downloads, Music and TV stay off until you turn them on, and macOS asks once. Nothing is uploaded.
-
-Developer folders (anything with a `.git`, `package.json`, `Package.swift` and similar) are skipped by default, so app assets never show up or get deleted by mistake.
-
-To show some of a project's media anyway (final renders, cuts) and keep generated junk (frames, previews) hidden, put a `.strays` file in the project folder (Strays 1.4 or later):
-
-```
-# Paths are relative to this folder.
-include renders/final
-include cuts
-ignore renders/frames
-```
-
-`include` beats the project skip, `ignore` beats `include`, and your own Skip settings beat both. `*`, `?` and `[…]` match folder names like a shell glob. Strays follows edits to the file right away.
-
-## AI skill: let your agent write `.strays`
-
-```sh
-npx skills add hyppe-cc/strays --skill strays-cleanup
-```
-
-Then ask your agent (Claude Code, Cursor, Codex…) to "set up Strays for this project". It sorts the project's media into real assets and generated junk, asks when it isn't sure, and writes the `.strays` file. It only moves junk to the Trash when you ask, and asks first.
+- **See:** photos, videos, music, PDFs and any other file, as a grid or a list. Click one to see it large, and go on with the arrow keys.
+- **Spaces:** one for work, one for you, each with its own folders and theme.
+- **Live folders:** a small panel over the Dock shows each file that arrives, with Open and AirDrop. Or let Strays open it, copy it or move it for you.
+- **Put in order:** select several files, then move them, put them in a new folder, send them by AirDrop or move them to the Trash. Undo brings them back.
+- **Private:** Strays reads only the folders you allow. Nothing leaves your Mac: no account, no analytics, no connections.
 
 ## Install
 
@@ -38,4 +17,30 @@ brew trust hyppe-cc/tap      # newer Homebrew asks you to trust third-party taps
 brew install --cask hyppe-cc/tap/strays
 ```
 
-Or download the latest zip from [Releases](https://github.com/hyppe-cc/strays/releases). Requires macOS 14 Sonoma or later, Apple silicon or Intel. Signed and notarized by Apple.
+Or download the latest zip from [Releases](https://github.com/hyppe-cc/strays/releases). Requires macOS 15 Sequoia or later and Apple silicon. Signed and notarized by Apple.
+
+On an Intel Mac or macOS 14, use [Strays 1.3](https://github.com/hyppe-cc/strays/releases/tag/v1.3). Its collections for large files, old files and duplicates are not in 2.0.
+
+## Code projects
+
+A folder with `.git`, `package.json`, `composer.json`, `Cargo.toml` and the like is a project by itself. It opens as a tree, and its files show only inside it.
+
+To show some of a project's folders everywhere, hide generated ones, or choose the app that opens a folder, put a `.strays` file in it:
+
+```
+# Paths are relative to this folder.
+include renders/final
+include projects/*/stills
+ignore renders/frames
+open with Visual Studio Code
+```
+
+`ignore` beats `include`, and `include` beats the project. `*`, `?` and `[...]` match folder names. Edits apply at once.
+
+## AI skill: let your agent write `.strays`
+
+```sh
+npx skills add hyppe-cc/strays --skill strays-cleanup
+```
+
+Then ask your agent (Claude Code, Cursor, Codex…) to "set up Strays for this project".

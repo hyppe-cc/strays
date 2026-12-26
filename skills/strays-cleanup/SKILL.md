@@ -5,9 +5,10 @@ description: Sort a project's media into real assets and generated junk (render 
 
 # Strays project cleanup
 
-Strays (a Mac app that finds photos, videos and audio) skips code projects by default. A `.strays`
+Strays (a Mac app that shows scattered files in one place) skips code projects by default. A `.strays`
 file in a folder (usually the project root) tells it which of the project's folders to show anyway
-and which to keep hidden. Strays picks up changes to the file right away; no rescan needed.
+and which to keep hidden. Strays picks up changes to the file at once. The project has to be inside a
+folder of its sidebar: Downloads, Desktop, Documents, Pictures, Movies, Music, or one the user added.
 
 ```
 # Strays rules. Paths are relative to this folder.
@@ -16,13 +17,17 @@ include cuts
 ignore renders/frames
 ```
 
-- `include <folder>`: show the media in this folder and everything inside it.
+- `include <folder>`: show the files in this folder and everything inside it. Strays 2 shows every kind of
+  file there, documents and data too, so include the folder that holds the results, not one with source in it.
 - `ignore <folder>`: never show it, even inside an included folder.
 - One rule per line, folders only, relative paths only (no `/…`, `~`, or `..`).
 - `*`, `?` and `[…]` match folder names within one path segment, like a shell glob:
-  `include projects/*/videos/*/stills`. A glob expands to the folders that exist when Strays reads
-  the file (every scan, and on each edit), so prefer one glob over listing every project or video.
-- The user's own Skip settings in Strays still win over the file.
+  `include projects/*/videos/*/stills`. Folders made later match too, so prefer one glob over listing
+  every project or video.
+- `ignore` beats `include`, and both beat the project skip. Inside an included folder, hidden folders,
+  bundles, `node_modules` and folders named `cache`, `caches` or `thumbnails` stay out, unless an `include` names them.
+- A folder the user put in the sidebar always shows, whatever the file says.
+- `.stray` works as a name too; if both exist, `.strays` wins.
 
 ## 1. Survey the media
 
@@ -86,7 +91,7 @@ clearly marked section that `include`s only folders that are safe to delete, and
 what looks like junk but is not (and why), so nobody deletes it from Strays by mistake:
 
 ```
-# TRASH: generated media you can select all + Delete in Strays.
+# TRASH: generated media you can select and move to the Trash in Strays.
 include videos/*/stills
 
 # NOT trash (left hidden on purpose):
