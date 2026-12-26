@@ -44,3 +44,7 @@ npx skills add hyppe-cc/strays --skill strays-cleanup
 ```
 
 Then ask your agent (Claude Code, Cursor, Codex…) to "set up Strays for this project".
+
+## License
+
+[MIT](LICENSE). Third-party assets keep their own terms, listed in [`assets/CREDITS.md`](assets/CREDITS.md).
