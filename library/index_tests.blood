@@ -1,0 +1,110 @@
+namespace strays
+
+priv fn found(path: str, size: u64, modified: i64) -> Found {
+    Found { path: path.clone(), kind: kind_of(std.path.file_name(path) ?? "") ?? .Doc, size, modified }
+}
+
+priv fn sample() -> Library {
+    let l = Library {}
+    let _ = l.put(found("/u/Desktop/b.jpg", 10, 3))
+    let _ = l.put(found("/u/Desktop/Screenshot 1.png", 20, 5))
+    let _ = l.put(found("/u/Movies/a.mov", 900, 1))
+    let _ = l.put(found("/u/Movies/cut/c.mov", 50, 4))
+    let _ = l.put(found("/u/Documents/Tax.pdf", 30, 2))
+    l
+}
+
+priv fn names(l: Library, q: Query) -> Vec<str> { [l.files[i.to_u64()].name.clone() for i in l.select(q)] }
+
+test "queries filter by folder and text, in the order asked" {
+    let l = sample()
+    assert names(l, Query {}) == ["Screenshot 1.png", "c.mov", "b.jpg", "Tax.pdf", "a.mov"]
+    assert names(l, Query { folder: "/u/Movies", sort: .Oldest }) == ["a.mov", "c.mov"]
+    assert names(l, Query { sort: .Name }) == ["a.mov", "b.jpg", "c.mov", "Screenshot 1.png", "Tax.pdf"]
+    assert names(l, Query { text: " TAX " }) == ["Tax.pdf"]
+    assert names(l, Query { text: "mov", sort: .Largest }) == ["a.mov", "c.mov"]
+}
+
+test "Media Only leaves out documents and projects, also from the folders" {
+    let l = sample()
+    let _ = l.put(Found { project: true, ..found("/u/Documents/site/logo.png", 5, 9) })
+    let media = Query { media: true, folder: "/u" }
+    assert names(l, media) == ["Screenshot 1.png", "c.mov", "b.jpg", "a.mov"] && l.count(media) == 4 && l.count(Query { folder: "/u" }) == 5 && l.count(Query { folder: "/u", whole: true }) == 6
+    assert ["${std.path.file_name(f.path) ?? ""}=${f.count}" for f in l.subfolders(media, ["/u/Documents"])] == ["Desktop=2", "Documents=0", "Movies=2"]
+    let back = decode_library(encode_library(l, 1, "j", [], [])) catch { Damaged { .. } => { assert false; return } }
+    assert names(back.library, media) == names(l, media)
+}
+
+test "what lies in a project shows only inside it, or in a search from the folder that holds it" {
+    let l = sample()
+    for (path, project) in [("/u/Flock/notes.md", false), ("/u/Flock/shop/app/User.php", true), ("/u/Flock/shop/artisan", true)] { let _ = l.put(Found { project, ..found(path, 1, 9) }) }
+    l.set_up("/u", [Setup { dir: "/u/Flock/shop", project: true }, Setup { dir: "/u/Flock", app: "Code" }])
+    assert l.count(Query {}) == 6 && names(l, Query { folder: "/u/Flock" }) == ["notes.md"] && l.count(Query { folder: "/u/Flock/shop/app" }) == 1
+    // The card still counts it all, and a search from far away finds the project but not its folders.
+    assert ["${f.path}=${f.count}" for f in l.subfolders(Query { folder: "/u/Flock" }, [])] == ["/u/Flock/shop=2"]
+    assert names(l, Query { folder: "/u/Flock", text: "user" }) == ["User.php"] && names(l, Query { text: "user" }).is_empty()
+    assert l.subfolders(Query { folder: "/u", text: "app" }, []).is_empty() && l.subfolders(Query { folder: "/u", text: "shop" }, []).len() == 1
+    assert l.is_project("/u/Flock/shop") && !l.is_project("/u/Flock") && l.project_of("/u/Flock/shop/app") == "/u/Flock/shop"
+    assert l.app_for("/u/Flock/shop/app/User.php") == "Code" && l.app_for("/u/Movies").is_empty()
+    // It all comes back after a relaunch, but not what only the tree shows.
+    l.keep_aside([Branch { dir: "/u/Flock/shop", twigs: [Twig { path: "/u/Flock/shop/.env", folder: false, faint: true }] }])
+    assert l.is_aside("/u/Flock/shop/.env") && l.count(Query { folder: "/u/Flock/shop" }) == 2 && names(l, Query { folder: "/u/Flock", text: "env" }).is_empty()
+    let back = decode_library(encode_library(l, 1, "j", [], [])) catch { Damaged { .. } => { assert false; return } }
+    assert back.library.setups == l.setups && back.library.find("/u/Flock/shop/.env") is .None && back.library.files.len() == l.files.len() - 1
+    // Listing a folder again leaves those to the tree, which takes them when they go.
+    assert l.remove_under("/u/Flock/shop", Set.new()) == 2 && l.is_aside("/u/Flock/shop/.env")
+    l.keep_aside([Branch { dir: "/u/Flock/shop" }])
+    assert !l.is_aside("/u/Flock/shop/.env")
+}
+
+test "put adds once, updates in place, and only counts real changes" {
+    let l = sample()
+    let rev = l.rev
+    assert !l.put(found("/u/Desktop/b.jpg", 10, 3))
+    assert l.rev == rev
+    assert l.put(found("/u/Desktop/b.jpg", 11, 9))
+    assert l.files.len() == 5
+    assert names(l, Query {})[0] == "b.jpg"
+}
+
+test "remove keeps every other file findable" {
+    let l = sample()
+    assert l.remove("/u/Desktop/b.jpg")
+    assert !l.remove("/u/Desktop/b.jpg")
+    assert l.files.len() == 4
+    for i in 0..l.files.len() { assert l.find(l.path_of(i)) == .Some(i) }
+}
+
+test "removing a folder takes its subfolders, not its neighbours" {
+    let l = sample()
+    let _ = l.put(found("/u/Movies2/z.mov", 1, 1))
+    assert l.remove_under("/u/Movies", Set.new()) == 2
+    assert names(l, Query { text: ".mov" }) == ["z.mov"]
+}
+
+test "relisting a folder keeps what is still there" {
+    let l = sample()
+    let keep: Set<str> = Set.new()
+    let _ = keep.insert("/u/Movies/cut/c.mov")
+    assert l.remove_under("/u/Movies", keep) == 1
+    assert names(l, Query { text: ".mov" }) == ["c.mov"]
+}
+
+test "a saved library loads back the same" {
+    let l = sample()
+    let back = decode_library(encode_library(l, 77, "journal-1", ["/u/Desktop"], []))?
+    assert back.event_id == 77
+    assert back.journal == "journal-1"
+    assert back.listed == ["/u/Desktop"]
+    assert names(back.library, Query {}) == names(l, Query {})
+    assert back.library.find("/u/Documents/Tax.pdf").is_some()
+}
+
+test "a damaged library is refused, never half loaded" {
+    let bytes = encode_library(sample(), 1, "j", [], [])
+    for cut in [0u64, 3, 20, bytes.len() - 1] {
+        let part = std.bytes.Bytes.new()
+        part.push_bytes(bytes.view_of()[0..cut])
+        assert (try decode_library(part)).is_err()
+    }
+}

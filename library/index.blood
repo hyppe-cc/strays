@@ -1,0 +1,339 @@
+/// The library in memory. Every change on disk becomes one small edit here.
+namespace strays
+
+/// One file. Its folder is stored once and shared, because a library can hold 100,000 of these.
+pub struct File {
+    pub dir: u32
+    pub name: str
+    pub kind: Kind
+    pub size: u64
+    pub modified: i64
+    /// Hidden, or filled by tools. Only the tree of a project shows it, and only `keep_aside` adds and removes it.
+    pub aside: bool = false
+}
+
+pub struct Library {
+    pub files: Vec<File> = []
+    pub dirs: Vec<str> = []
+    /// Which of them lie in a developer project.
+    pub coded: Vec<bool> = []
+    /// The folders that are special, by path. See `Setup`.
+    pub setups: Vec<Setup> = []
+    /// Goes up with every change, so views know when to look again.
+    pub rev: u64 = 0
+    priv dir_ids: Map<str, u32> = Map.new()
+    priv at: Map<str, u64> = Map.new()
+}
+
+@derive(Copy, Eq, std.Json) pub enum Sort { Newest, Oldest, Largest, Name }
+
+/// What a view shows: a folder (empty means everywhere), a search and an order.
+pub struct Query {
+    pub folder: str = ""
+    /// With no folder, only what lies in these shows. Empty means everything.
+    pub roots: Vec<str> = []
+    pub text: str = ""
+    /// Guarded folders. Their files show only from inside them.
+    pub hidden: Vec<str> = []
+    pub sort: Sort = .Newest
+    /// Only photos, video and sound, and none from a project.
+    pub media: bool = false
+    /// Also what lies in projects, which stays out until people go into one.
+    pub whole: bool = false
+}
+
+pub fn Library.new() -> Library { Library {} }
+pub fn Library.path_of(l: Library, i: u64) -> str { std.path.join(l.dirs[l.files[i].dir.to_u64()], l.files[i].name) }
+pub fn Library.dir_of(l: Library, i: u64) -> str { l.dirs[l.files[i].dir.to_u64()].clone() }
+pub fn Library.find(l: Library, path: str) -> Option<u64> { l.at.lookup(path) }
+
+priv fn dir_id(mut l: Library, dir: str) -> u32 {
+    if l.dir_ids.lookup(dir) is .Some(id) { return id }
+    let id = l.dirs.len().to_u32()
+    l.dirs.push(dir.clone())
+    l.coded.push(false)
+    l.dir_ids.insert(dir.clone(), id)
+    id
+}
+
+/// Adds a file or updates its details. Answers false when nothing changed.
+pub fn Library.put(mut l: Library, f: Found) -> bool {
+    if l.at.lookup(f.path) is .Some(i) {
+        let d = l.files[i].dir.to_u64()
+        // Its folder became a project, or is none any more.
+        let turned = l.coded[d] != f.project
+        l.coded[d] = f.project
+        if l.files[i].aside { turned = true; l.files[i].aside = false }
+        if !turned && l.files[i].size == f.size && l.files[i].modified == f.modified && l.files[i].kind == f.kind { return false }
+        l.files[i].size = f.size
+        l.files[i].modified = f.modified
+        l.files[i].kind = f.kind
+    } else {
+        let dir = dir_id(mut l, std.path.parent(f.path) ?? "/")
+        l.coded[dir.to_u64()] = f.project
+        let name = std.path.file_name(f.path) ?? f.path.clone()
+        l.at.insert(f.path.clone(), l.files.len())
+        l.files.push(File { dir, name, kind: f.kind, size: f.size, modified: f.modified })
+    }
+    l.rev += 1
+    true
+}
+
+pub fn Library.is_aside(l: Library, path: str) -> bool { if l.find(path) is .Some(i) { l.files[i].aside } else { false } }
+
+/// Takes in the files of a tree that the library leaves out, and forgets those of these folders that are gone.
+pub fn Library.keep_aside(mut l: Library, branches: Vec<Branch>) {
+    for b in branches {
+        let here: Set<str> = Set.new()
+        for t in b.twigs {
+            if t.folder { continue }
+            let _ = here.insert(t.path.clone())
+            if l.find(t.path) is .Some(i) {
+                if !l.files[i].aside || (l.files[i].size == t.size && l.files[i].modified == t.modified) { continue }
+                l.files[i].size = t.size
+                l.files[i].modified = t.modified
+                l.rev += 1
+                continue
+            }
+            let dir = dir_id(mut l, b.dir)
+            l.at.insert(t.path.clone(), l.files.len())
+            l.files.push(File { dir, name: std.path.file_name(t.path) ?? "", kind: t.kind, size: t.size, modified: t.modified, aside: true })
+            l.rev += 1
+        }
+        let .Some(id) = l.dir_ids.lookup(b.dir) else { continue }
+        let i = l.files.len()
+        while i > 0 {
+            i -= 1
+            if l.files[i].aside && l.files[i].dir == id && !here.contains(l.path_of(i)) { drop_at(mut l, i) }
+        }
+    }
+}
+
+/// Nobody looks at a tree any more.
+pub fn Library.drop_asides(mut l: Library) {
+    let i = l.files.len()
+    while i > 0 {
+        i -= 1
+        if l.files[i].aside { drop_at(mut l, i) }
+    }
+}
+
+/// Takes in which folders at or below `dir` are special, except those in `spare`.
+pub fn Library.set_up(mut l: Library, dir: str, setups: Vec<Setup>, spare: Vec<str> = []) {
+    let now: Vec<Setup> = [s.clone() for s in l.setups if !is_under(s.dir, dir) || any_over(spare, s.dir)]
+    for s in setups { now.push(s.clone()) }
+    now.sort_by { a, b => a.dir.cmp(b.dir) }
+    if now == l.setups { return }
+    l.setups = move now
+    l.rev += 1
+}
+fn Library.unset(mut l: Library, dir: str) {
+    for s in l.setups { if is_under(s.dir, dir) { l.set_up(dir, []); return } }
+}
+
+/// The project that `dir` is or lies in, or "": the outermost, as parts of a project can look like one.
+pub fn Library.project_of(l: Library, dir: str) -> str {
+    for s in l.setups { if s.project && is_under(dir, s.dir) { return s.dir.clone() } }
+    ""
+}
+pub fn Library.is_project(l: Library, dir: str) -> bool { !dir.is_empty() && l.project_of(dir) == dir }
+fn Library.is_chosen(l: Library, path: str) -> bool {
+    for s in l.setups { if s.chosen && is_under(path, s.dir) { return true } }
+    false
+}
+/// Before its file is read again.
+pub fn Library.set_app(mut l: Library, dir: str, app: str) {
+    let known = false
+    for s in mut l.setups { if s.dir == dir { s.app = app.clone(); known = true } }
+    if !known && !app.is_empty() { l.setups.push(Setup { dir: dir.clone(), app: app.clone() }); l.setups.sort_by { a, b => a.dir.cmp(b.dir) } }
+    l.rev += 1
+}
+/// The app that the nearest `.strays` file at or over `path` names, or "".
+pub fn Library.app_for(l: Library, path: str) -> str {
+    let best: u64 = 0
+    let app = ""
+    for s in l.setups { if !s.app.is_empty() && is_under(path, s.dir) && s.dir.len() > best { best = s.dir.len(); app = s.app.clone() } }
+    app
+}
+
+priv fn drop_at(mut l: Library, i: u64) {
+    let _ = l.at.remove(l.path_of(i))
+    let last = l.files.len() - 1
+    if i != last {
+        l.at.insert(l.path_of(last), i)
+        l.files.swap(i, last)
+    }
+    l.files.truncate(last)
+    l.rev += 1
+}
+
+/// Forgets one file.
+pub fn Library.remove(mut l: Library, path: str) -> bool {
+    let .Some(i) = l.at.lookup(path) else { return false }
+    drop_at(mut l, i)
+    true
+}
+
+/// Forgets every file at or below `dir`, except the paths in `keep` and what lies in `spare`. Answers how many went.
+pub fn Library.remove_under(mut l: Library, dir: str, keep: Set<str>, spare: Vec<str> = []) -> u64 {
+    let below: Vec<bool> = [is_under(d, dir) && !any_over(spare, d) for d in l.dirs]
+    let gone: u64 = 0
+    // Most of what leaves was never here, such as what git writes.
+    if !below.contains(true) { return 0 }
+    let i = l.files.len()
+    while i > 0 {
+        i -= 1
+        if !below[l.files[i].dir.to_u64()] { continue }
+        if l.files[i].aside { continue }
+        if keep.len() > 0 && keep.contains(l.path_of(i)) { continue }
+        drop_at(mut l, i)
+        gone += 1
+    }
+    gone
+}
+
+/// The guarded folders that stay out of sight: all but those a query looks into.
+priv fn shut_in(q: Query) -> Vec<str> { [h.clone() for h in q.hidden if q.folder.is_empty() || !is_under(q.folder, h)] }
+
+/// Which of the library's folders a query looks at.
+priv fn dirs_in(l: Library, q: Query) -> Vec<bool> {
+    let shut = shut_in(q)
+    let all = q.folder.is_empty() && q.roots.is_empty()
+    let within: Vec<str> = if q.folder.is_empty() { q.roots.clone() } else { [q.folder.clone()] }
+    let dirs: Vec<bool> = [(all || any_over(within, d)) && !any_over(shut, d) for d in l.dirs]
+    // Who stands in a project sees what is in it.
+    let coded = !l.project_of(q.folder).is_empty()
+    if coded || (q.whole && !q.media) { return dirs }
+    // A search from the folder that holds the projects looks into them.
+    let near = !q.media && !q.folder.is_empty() && !q.text.trim().is_empty()
+    for i in 0..dirs.len() { if dirs[i] && l.coded[i] && !(near && (std.path.parent(l.project_of(l.dirs[i])) ?? "") == q.folder) { dirs[i] = false } }
+    dirs
+}
+
+/// How many files a query would show, without its search.
+pub fn Library.count(l: Library, q: Query) -> u64 {
+    let below = dirs_in(l, q)
+    let n: u64 = 0
+    for i in 0..l.files.len() { if below[l.files[i].dir.to_u64()] && !l.files[i].aside && (!q.media || is_media(l.files[i].kind)) { n += 1 } }
+    n
+}
+
+@derive(Copy) struct Ranked { key: i64, ix: u32 }
+
+/// The files a query shows, in order, as positions in `files`.
+/// Positions are only good until the next change: `rev` tells when to ask again.
+pub fn Library.select(l: Library, q: Query) -> Vec<u32> {
+    let inside = dirs_in(l, q)
+    let needle = std.text.lower(q.text.trim())
+    let picked: Vec<Ranked> = []
+    for i in 0..l.files.len() {
+        if !inside[l.files[i].dir.to_u64()] || l.files[i].aside || (q.media && !is_media(l.files[i].kind)) { continue }
+        if !needle.is_empty() && !std.text.lower(l.files[i].name).contains(needle) { continue }
+        let key: i64 = match q.sort {
+            .Newest => 0 - l.files[i].modified
+            .Oldest => l.files[i].modified
+            .Largest => 0 - l.files[i].size.to_i64()
+            .Name => 0
+        }
+        picked.push(Ranked { key, ix: i.to_u32() })
+    }
+    if q.sort == .Name {
+        let names: Vec<str> = [std.text.lower(f.name) for f in l.files]
+        picked.sort_by { a, b => names[a.ix.to_u64()].cmp(names[b.ix.to_u64()]) }
+    } else {
+        picked.sort_by { a, b => a.key.cmp(b.key) }
+    }
+    [p.ix for p in picked]
+}
+
+/// A folder that shows above the files, and how many of them it holds, at any depth. How many of those are photos, video or sound,
+/// how many documents, and when the last one changed.
+pub struct Sub { pub path: str, pub count: u64 = 0, pub media: u64 = 0, pub docs: u64 = 0, pub newest: i64 = 0 }
+
+/// The folders right inside each of `dirs` that hold files at any depth, by name, with Media Only or not. For the sidebar.
+pub fn Library.steps(l: Library, dirs: Vec<str>, hidden: Vec<str>) -> Vec<Vec<str>> {
+    let held: Vec<bool> = [false for _d in l.dirs]
+    for f in l.files { if !f.aside { held[f.dir.to_u64()] = true } }
+    let all: Vec<Vec<str>> = []
+    for base in dirs {
+        let shut = shut_in(Query { folder: base.clone(), hidden: hidden.clone() })
+        let seen: Set<str> = Set.new()
+        for d in 0..l.dirs.len() {
+            if !held[d] || l.dirs[d].len() <= base.len() || !is_under(l.dirs[d], base) || any_over(shut, l.dirs[d]) { continue }
+            let end = base.len() + 1
+            while end < l.dirs[d].len() && l.dirs[d].byte(end) != '/' { end += 1 }
+            let _ = seen.insert(l.dirs[d][..end].clone())
+        }
+        let out: Vec<str> = [p.clone() for p in seen.items_view()]
+        out.sort_by { a, b => natural(std.text.lower(std.path.file_name(a) ?? ""), std.text.lower(std.path.file_name(b) ?? "")) }
+        all.push(move out)
+    }
+    all
+}
+
+/// The folders right inside the one a query looks at, by name; everywhere, the outermost of its roots, in their order.
+/// A search finds those of that name at any depth. `more` are folders on disk that may hold no file.
+pub fn Library.subfolders(l: Library, q: Query, more: Vec<str>) -> Vec<Sub> {
+    let needle = std.text.lower(q.text.trim())
+    let out: Vec<Sub> = []
+    let at: Map<str, u64> = Map.new()
+    let tops: Vec<str> = []
+    if q.folder.is_empty() {
+        for r in q.roots {
+            let inner = false
+            for o in q.roots { if o.len() < r.len() && is_under(r, o) { inner = true } }
+            if !inner && !any_over(q.hidden, r) { tops.push(r.clone()) }
+        }
+        for r in tops { if named(r, needle) { add_sub(mut out, mut at, Sub { path: r.clone() }) } }
+    } else {
+        for h in more { if named(h, needle) && !any_over(shut_in(q), h) { add_sub(mut out, mut at, Sub { path: h.clone() }) } }
+    }
+    let inside = dirs_in(l, Query { whole: true, ..q.clone() })
+    let standing = !l.project_of(q.folder).is_empty()
+    let held: Vec<Sub> = [Sub { path: "" } for _d in l.dirs]
+    for f in l.files {
+        if f.aside || q.media && !is_media(f.kind) { continue }
+        let d = f.dir.to_u64()
+        held[d].count += 1
+        if is_media(f.kind) { held[d].media += 1 } else if f.kind == .Doc { held[d].docs += 1 }
+        held[d].newest = std.num.max<i64>(held[d].newest, f.modified)
+    }
+    for d in 0..l.dirs.len() {
+        if !inside[d] || held[d].count == 0 { continue }
+        let dir = l.dirs[d].clone()
+        let base = q.folder.clone()
+        for r in tops { if is_under(dir, r) { base = r.clone() } }
+        if base.is_empty() { continue }
+        if q.folder.is_empty() && named(base, needle) { add_sub(mut out, mut at, Sub { path: base.clone(), ..held[d].clone() }) }
+        // Without a search only the first step down counts, and everywhere not even that one.
+        if q.folder.is_empty() && needle.is_empty() { continue }
+        let end = base.len()
+        // Of what lies in a project, a search finds only the project.
+        let project: str = if standing || needle.is_empty() || !l.coded[d] { "" } else { l.project_of(dir) }
+        while end < dir.len() {
+            end += 1
+            while end < dir.len() && dir.byte(end) != '/' { end += 1 }
+            let step: str = dir[..end].clone()
+            if named(step, needle) { add_sub(mut out, mut at, Sub { path: step.clone(), ..held[d].clone() }) }
+            if needle.is_empty() || (!project.is_empty() && step.len() >= project.len()) { break }
+        }
+    }
+    if !q.folder.is_empty() || !needle.is_empty() {
+        out.sort_by { a, b => natural(std.text.lower(std.path.file_name(a.path) ?? ""), std.text.lower(std.path.file_name(b.path) ?? "")) }
+    }
+    out
+}
+
+priv fn named(path: str, needle: str) -> bool { needle.is_empty() || std.text.lower(std.path.file_name(path) ?? "").contains(needle) }
+
+priv fn add_sub(mut out: Vec<Sub>, mut at: Map<str, u64>, move more: Sub) {
+    if at.lookup(more.path) is .Some(i) {
+        out[i].count += more.count
+        out[i].media += more.media
+        out[i].docs += more.docs
+        out[i].newest = std.num.max<i64>(out[i].newest, more.newest)
+        return
+    }
+    at.insert(more.path.clone(), out.len())
+    out.push(move more)
+}

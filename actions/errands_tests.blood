@@ -1,0 +1,116 @@
+namespace strays
+
+test "a taken name gets a number before its extension" {
+    assert numbered("/a/b.jpg", 1) == "/a/b.jpg"
+    assert numbered("/a/b.jpg", 2) == "/a/b 2.jpg"
+    assert numbered("/a.x/b", 3) == "/a.x/b 3"
+}
+
+test "moving never writes over a file, and undo puts everything back" {
+    provide { std.sys.Host, Mover } {
+        let t = std.r#test.TempDir.with_prefix("strays")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let a = std.path.join(root, "in/a.jpg")
+        let b = std.path.join(root, "in/b.jpg")
+        let safe = std.path.join(root, "secure")
+        put(a)?
+        put(b)?
+        std.sys.Fs.make_dir_all(safe)?
+        std.sys.write_text(std.path.join(safe, "a.jpg"), "older")?
+        let done = run_errand(.Move { paths: [a.clone(), b.clone(), std.path.join(root, "in/none.jpg")], to: safe.clone() })
+        assert done.failed == 1
+        assert [x.to.clone() for x in done.trips] == [std.path.join(safe, "a 2.jpg"), std.path.join(safe, "b.jpg")]
+        assert std.sys.Fs.read_text(std.path.join(safe, "a.jpg"))? == "older"
+        assert !std.sys.Fs.exists(a)?
+        let back = run_errand(.Undo { trips: done.trips.clone(), made: "" })
+        assert back.failed == 0 && std.sys.Fs.exists(a)? && std.sys.Fs.exists(b)?
+        assert !std.sys.Fs.exists(std.path.join(safe, "a 2.jpg"))?
+        // Moving to the folder it is already in does nothing.
+        let same = run_errand(.Move { paths: [a.clone()], to: std.path.join(root, "in") })
+        assert same.trips.is_empty() && same.failed == 0
+        let gone = run_errand(.Delete { paths: [a.clone()], bin: "" })
+        assert gone.trips.len() == 1 && !std.sys.Fs.exists(a)?
+    }
+}
+
+test "grouping puts files in a new folder, and undo takes the folder away only when it is empty" {
+    provide { std.sys.Host, Mover } {
+        let t = std.r#test.TempDir.with_prefix("strays")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let a = std.path.join(root, "a.jpg")
+        let b = std.path.join(root, "deep/a.jpg")
+        put(a)?
+        put(b)?
+        std.sys.Fs.make_dir_all(std.path.join(root, "Beach v1.2"))?
+        let did = run_errand(.Group { paths: [a.clone(), b.clone()], dir: root.clone(), name: "Beach v1.2" })
+        assert did.made == std.path.join(root, "Beach v1.2 2") && did.failed == 0
+        assert [x.to.clone() for x in did.trips] == [std.path.join(did.made, "a.jpg"), std.path.join(did.made, "a 2.jpg")]
+        let back = run_errand(.Undo { trips: did.trips.clone(), made: did.made.clone() })
+        assert back.made == did.made && !std.sys.Fs.exists(did.made)? && std.sys.Fs.exists(a)? && std.sys.Fs.exists(b)?
+        // A folder with something else in it stays.
+        let empty = run_errand(.Group { paths: [], dir: root.clone(), name: "New" })
+        assert empty.trips.is_empty() && std.sys.Fs.exists(empty.made)?
+        put(std.path.join(empty.made, "kept.jpg"))?
+        assert run_errand(.Undo { trips: [], made: empty.made.clone() }).made.is_empty()
+        assert std.sys.Fs.exists(std.path.join(empty.made, "kept.jpg"))?
+        // For a group of the sidebar, beside the one with that name.
+        let of_group = run_errand(.FolderFor { group: 7, dir: root.clone(), name: "New" })
+        assert of_group.group == 7 && of_group.made == std.path.join(root, "New 2")
+        // Nothing to put in it, so no folder is left behind.
+        let none = run_errand(.Group { paths: [std.path.join(root, "gone.jpg")], dir: root.clone(), name: "Empty" })
+        assert none.failed == 1 && none.made.is_empty() && !std.sys.Fs.exists(std.path.join(root, "Empty"))?
+        assert run_errand(.Group { paths: [a.clone()], dir: std.path.join(root, "nowhere"), name: "x" }).made.is_empty()
+        assert std.sys.Fs.exists(a)?
+    }
+}
+
+test "what people type becomes a name the disk takes" {
+    assert folder_name("  Beach  ") == "Beach"
+    assert folder_name("2026/12") == "2026:12"
+    assert folder_name("a:b") == "a-b"
+    assert folder_name("..") == "" && folder_name(". hidden") == "hidden" && folder_name("  ") == ""
+}
+
+test "whole folders go for good only from inside the Trash, and a link never takes what it points to" {
+    provide { std.sys.Host, Mover } {
+        let t = std.r#test.TempDir.with_prefix("strays")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let bin = std.path.join(root, "bin")
+        let kept = std.path.join(root, "work/deep/a.jpg")
+        let inside = std.path.join(bin, "yt/deep/b.jpg")
+        for p in [kept.clone(), inside.clone(), std.path.join(bin, "o/c.txt"), std.path.join(bin, "loose.png"), std.path.join(bin, ".hidden")] { put(p)? }
+        let ln = std.sys.command("/bin/ln")
+        ln.args = ["-s", std.path.join(root, "work"), std.path.join(bin, "link")]
+        let _ = std.sys.Process.run(ln)?
+        // Neither a folder outside of it, nor the Trash itself.
+        let no = run_errand(.Delete { paths: [std.path.join(root, "work"), bin.clone()], bin: bin.clone() })
+        assert no.failed == 2 && std.sys.Fs.exists(kept)? && std.sys.Fs.exists(inside)?
+        let one = run_errand(.Delete { paths: [std.path.join(bin, "yt")], bin: bin.clone() })
+        assert one.failed == 0 && one.trips.len() == 1 && !std.sys.Fs.exists(std.path.join(bin, "yt"))?
+        let all = run_errand(.Empty { bin: bin.clone() })
+        assert all.failed == 0 && all.trips.len() == 4 && std.sys.Fs.list(bin)?.is_empty()
+        assert std.sys.Fs.exists(kept)?
+        assert run_errand(.Empty { bin: std.path.join(root, "none") }).failed == 1
+    }
+}
+
+test "naming an app writes one line in the file that is there, and never over one it cannot read" {
+    provide { std.sys.Host, Mover } {
+        let t = std.r#test.TempDir.with_prefix("strays")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let old = std.path.join(root, ".stray")
+        std.sys.write_text(old, "# mine\nignore raw\n")?
+        assert run_errand(.SetApp { dir: root.clone(), app: "Zed" }).failed == 0
+        assert std.sys.Fs.read_text(old)? == "# mine\nignore raw\nopen with Zed\n" && !std.sys.Fs.exists(std.path.join(root, ".strays"))?
+        assert run_errand(.SetApp { dir: root.clone(), app: "" }).failed == 0 && std.sys.Fs.read_text(old)? == "# mine\nignore raw\n"
+        // Not text.
+        let raw: Vec<u8> = [0xff, 0xfe, 0x00, 0x41]
+        std.sys.Fs.write(old, raw)?
+        assert run_errand(.SetApp { dir: root.clone(), app: "Zed" }).failed == 1 && std.sys.Fs.read(old)?.len() == 4
+        assert run_errand(.SetApp { dir: std.path.join(root, "gone"), app: "Zed" }).failed == 1
+    }
+}

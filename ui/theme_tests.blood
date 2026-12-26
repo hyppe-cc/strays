@@ -1,0 +1,143 @@
+/// The form for a new space, and the colours of spaces.
+namespace strays
+
+priv const PINK: str = "0 620 300 e5a3c0"
+
+test "a theme survives being written down, and nonsense is no theme" {
+    for text in ["", PINK, "1 0 1000 000000 ffffff", "2 1000 0 0a1b2c 3d4e5f 6a7b8c"] { assert theme_text(read_theme(text)) == text }
+    for text in ["x", "0 600 150", "3 600 150 e5a3c0", "0 1001 0 e5a3c0", "0 600 150 e5a3c", "0 600 150 e5a3cg", "0 -1 0 e5a3c0", "0 6 1 111111 222222 333333 444444", "0 600 150 "] { assert read_theme(text).is_none() }
+}
+
+test "a space without colours has those of the first one, until it gets its own" {
+    let s = two_spaces()
+    assert s.shell() == Shell {} && s.ink() == INK
+    send(mut s, .SetTheme { id: 1, text: PINK })
+    assert s.space == 1 && theme_text(s.theme_of(1)) == PINK && s.shell().colors == [0xe5a3c0u32]
+    // Pale pink asks for dark words, in the space that takes it over as well.
+    assert s.shell().light && s.ink() == DARK_INK
+    send(mut s, .SetTheme { id: 2, text: "2 800 0 3a6bff" })
+    assert !s.shell().light && s.ink() == WHITE_INK
+    send(mut s, .ToSpace { at: 0 })
+    assert theme_text(s.theme_of(0)) == PINK
+    // Taken off, it follows the first one again, also when that one changes.
+    send(mut s, .SetTheme { id: 2, text: "" })
+    send(mut s, .SetTheme { id: 1, text: "0 500 0 111111" })
+    assert theme_text(s.theme_of(1)) == "0 500 0 111111"
+    send(mut s, .SetTheme { id: 1, text: "" })
+    assert s.theme_of(1).is_none()
+    // One for a space that left meanwhile goes nowhere.
+    send(mut s, .SetTheme { id: 9, text: PINK })
+    assert s.theme_of(0).is_none() && s.theme_of(1).is_none()
+}
+
+test "words can be read on every colour" {
+    let worst: f32 = 21.0
+    for r in 0u32..6 { for g in 0u32..6 { for b in 0u32..6 {
+        let c = r * 51 * 0x10000 + g * 51 * 0x100 + b * 51
+        for look in [Shade.Auto, Shade.Light, Shade.Dark] {
+            let shell = Theme { colors: [c], strength: 1.0, look }.shell()
+            worst = std.num.min<f32>(worst, contrast(if shell.light { DARK_INK } else { WHITE_INK }, shell.colors[0]))
+        }
+    } } }
+    // What WCAG asks of large text is 3, and of small text 4.5: nothing single-inked does better in the middle greys.
+    assert worst > 4.0
+}
+
+test "New Space goes to a space that is not made yet" {
+    let s = two_spaces()
+    let paths = paths_of(s.everywhere())
+    send(mut s, .AskSpace)
+    assert s.space == 2 && s.drafting() && s.spaces.len() == 3 && s.shown.is_empty()
+    assert s.space_name(2) == "New Space" && s.space_emoji(2) == "●"
+    // There is only one: asking again goes back to it, with what was written.
+    send(mut s, .SpaceName { text: "Clie" })
+    send(mut s, .ToSpace { at: 0 })
+    assert !s.drafting() && s.spaces.len() == 3
+    send(mut s, .AskSpace)
+    assert s.space == 2 && s.spaces.len() == 3 && s.spaces[2].name == "Clie"
+    // It takes a name to make it. Blanks are none.
+    send(mut s, .SpaceName { text: "  " })
+    send(mut s, .MakeSpace)
+    assert s.drafting()
+    send(mut s, .SpaceName { text: " Clients " })
+    send(mut s, .SetTheme { id: s.spaces[2].id, text: PINK })
+    send(mut s, .MakeSpace)
+    assert !s.drafting() && s.space == 2 && s.space_name(2) == "Clients" && s.space_emoji(2) == "🎨" && theme_text(s.theme_of(2)) == PINK
+    // The same folders as before, whatever the order.
+    let now = paths_of(s.everywhere())
+    assert now.len() == paths.len()
+    for p in paths { assert now.contains(p) }
+    // Now its name is no longer that of the form.
+    send(mut s, .SpaceName { text: "x" })
+    assert s.space_name(2) == "Clients"
+}
+
+test "Cancel goes back to the space it was asked from" {
+    let s = two_spaces()
+    send(mut s, .AskSpace)
+    send(mut s, .CancelSpace)
+    assert s.space == 1 && s.spaces.len() == 2 && s.query.folder == "/u/w" && s.shown.len() == 2
+    // From its menu, with another space on screen.
+    send(mut s, .AskSpace)
+    send(mut s, .ToSpace { at: 0 })
+    assert [m.text.clone() for m in space_menu(s, 2)] == [".Cancel"]
+    send(mut s, .CancelSpace)
+    assert s.space == 0 && s.spaces.len() == 2
+    // With none to take back, nothing goes.
+    send(mut s, .CancelSpace)
+    assert s.spaces.len() == 2
+}
+
+test "a space that is not made yet is never saved, and takes no folders" {
+    let s = two_spaces()
+    send(mut s, .SetTheme { id: 2, text: PINK })
+    send(mut s, .AskSpace)
+    send(mut s, .SpaceName { text: "Half" })
+    let again = state(6)
+    again.home = "/u"
+    assert restore_settings(encode_settings(s), mut again)
+    assert again.spaces.len() == 2 && again.space == 1 && again.space_name(1) == "Work" && again.folders[0].path == "/u/w"
+    assert theme_text(again.theme_of(1)) == PINK && again.spaces[0].theme.is_none()
+    // What comes from Finder goes to the space from before.
+    send(mut s, .Peek { path: "/u/now" })
+    assert s.space == 1 && paths_of(s.folders) == ["/u/w", "/u/now"] && s.spaces[2].folders.is_empty()
+    for i in 0..s.folders.len() { for m in folder_menu(s, i) { assert !m.text.contains("New Space") || m.text == ".New Space…" } }
+}
+
+test "the form is where the pickers point, and makes the space with the keyboard" {
+    let s = two_spaces()
+    send(mut s, .AskSpace)
+    s.todo.clear()
+    let id = s.spaces[2].id
+    let r = rig(s)
+    let form = s.page_id().child("form")
+    let icon = r.scene.rect_of(form.child("name").child("icon")) ?? NOWHERE
+    let theme = r.scene.rect_of(form.child("theme")) ?? NOWHERE
+    assert icon == s.icon_spot(.Space { id }) && theme == s.theme_spot(id)
+    let cancel = r.scene.rect_of(form.child("cancel")) ?? NOWHERE
+    assert cancel.y > theme.y && cancel.y + cancel.h <= spaces_top(s.win_h)
+    assert r.scene.rect_of(s.page_id().child("trash")).is_none()
+    click(mut r, mut s, icon.x + 12.0, icon.y + 12.0)
+    assert s.todo[0] is .PickIcon { .. }
+    click(mut r, mut s, theme.x + 80.0, theme.y + 18.0)
+    assert s.todo[1] is .PickTheme { id: which } && which == id
+    // Into the field, and Return.
+    let field = r.scene.rect_of(s.name_field()) ?? NOWHERE
+    click(mut r, mut s, field.x + 20.0, field.y + 18.0)
+    assert r.scene.focused() == s.name_field()
+    input(mut r, mut s, .Commit { text: "My files" })
+    assert s.spaces[2].name == "My files"
+    input(mut r, mut s, .Key { key: .Enter })
+    assert !s.drafting() && s.space_name(2) == "My files"
+    send(mut s, .AskSpace)
+    let q = rig(s)
+    input(mut q, mut s, .Key { key: .Escape })
+    assert !s.drafting() && s.spaces.len() == 3 && s.space == 2
+}
+
+test "the menu of the plus makes spaces and groups" {
+    let s = two_spaces()
+    assert [m.text.clone() for m in new_menu(s)] == [".New Space…", ".New Group"]
+    send(mut s, .AskSpace)
+    assert [m.text.clone() for m in new_menu(s)] == [".New Space…", "!New Group"]
+}

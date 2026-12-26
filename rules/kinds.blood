@@ -1,0 +1,71 @@
+/// What a file is, decided by name alone so a listing needs no extra reads.
+namespace strays
+
+/// `Other` is anything else, and in the Trash folders too.
+@derive(Copy, Eq) pub enum Kind { Photo, Video, Audio, Doc, Other }
+
+priv const PHOTO_EXTS: str = " jpg jpeg heic heif png gif tif tiff webp avif jxl bmp svg psd dng cr2 cr3 nef arw raf orf rw2 srw pef "
+priv const VIDEO_EXTS: str = " mp4 mov m4v avi mkv wmv 3gp webm mpg mpeg mts m2ts ts vob flv "
+priv const AUDIO_EXTS: str = " mp3 m4a aac wav flac aif aiff ogg opus wma m4b "
+priv const DOC_EXTS: str = " pdf doc docx xls xlsx ppt pptx pages numbers key rtf rtfd txt md csv epub odt ods odp zip rar 7z tar gz tgz dmg pkg iso "
+
+/// The lowercase extension of `name`, without the dot. Empty for `.hidden` and `no-extension`.
+pub fn extension(name: str) -> str {
+    let i = name.len()
+    while i > 1 {
+        i -= 1
+        if name.byte(i) == '.' {
+            let tail: str = name[i + 1..].clone()
+            return std.text.ascii_lower_str(tail)
+        }
+    }
+    ""
+}
+
+priv fn listed(exts: str, ext: str) -> bool { !ext.is_empty() && !ext.contains(" ") && exts.contains(" $ext ") }
+
+/// The kind of a file called `name`, or `.None` when it is none that people know by its name.
+/// `.ts` is also TypeScript: `rules.blood` looks inside those before trusting this.
+pub fn kind_of(name: str) -> Option<Kind> {
+    let ext = extension(name)
+    if listed(PHOTO_EXTS, ext) { return .Some(.Photo) }
+    if listed(VIDEO_EXTS, ext) { return .Some(.Video) }
+    if listed(AUDIO_EXTS, ext) { return .Some(.Audio) }
+    if listed(DOC_EXTS, ext) { return .Some(.Doc) }
+    .None
+}
+
+/// Photos, video and sound: what a space with Media Only shows.
+pub fn is_media(k: Kind) -> bool { k is .Photo | .Video | .Audio }
+
+/// Browsers write to these until a download is done.
+priv const UNDONE_EXTS: str = " crdownload part partial opdownload "
+
+/// Files that nobody put there: hidden, half downloaded, the locks of Office and the icons of folders.
+pub fn is_noise(name: str) -> bool { name.starts_with(".") || name.starts_with("~$") || name == "Icon\r" || listed(UNDONE_EXTS, extension(name)) }
+
+/// Video and sound that macOS cannot play by itself.
+priv const FOREIGN_EXTS: str = " mkv wmv webm vob flv wma "
+
+/// True when Strays shows this file itself. The rest open in their own app.
+pub fn opens_here(name: str, kind: Kind) -> bool {
+    match kind {
+        .Photo => true
+        .Video | .Audio => !listed(FOREIGN_EXTS, extension(name))
+        .Doc => is_pdf(name)
+        .Other => false
+    }
+}
+
+pub fn is_pdf(name: str) -> bool { extension(name) == "pdf" }
+
+/// Real transport streams repeat the sync byte 0x47 every packet: 188 bytes, or 192 with a timestamp first.
+pub fn is_transport_stream(head: [u8]) -> bool { synced(head, 0, 188) || synced(head, 4, 192) }
+
+priv fn synced(b: [u8], from: u64, packet: u64) -> bool {
+    for i in 0..3 {
+        let at = from + i * packet
+        if at >= b.len() || b[at] != 0x47 { return false }
+    }
+    true
+}

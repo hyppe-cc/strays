@@ -1,0 +1,171 @@
+/// What the user decided about folders. Kept apart from the library, which can always be rebuilt.
+namespace strays
+
+@derive(std.Json)
+pub struct SavedFolder {
+    pub path: str
+    pub pinned: bool
+    pub hide: bool
+    pub ask: bool
+    pub live: bool = false
+    pub then: Then = .Show
+    pub then_to: str = ""
+    pub temp: bool = false
+    /// The group it is in. Only counts when the groups were saved too.
+    pub group: u64 = 0
+    /// Unfolded in the sidebar.
+    pub open: bool = false
+}
+
+@derive(std.Json)
+pub struct SavedGroup { pub id: u64, pub name: str, pub shut: bool, pub path: str = "", pub emoji: str = "" }
+
+/// The first space has only its name and emoji here: what it holds is where it always was, in `Settings` itself.
+@derive(std.Json)
+pub struct SavedSpace {
+    pub id: u64
+    pub name: str = ""
+    pub emoji: str = ""
+    pub folders: Vec<SavedFolder> = []
+    pub groups: Vec<SavedGroup> = []
+    pub tops: Vec<str> = []
+    pub place: str = ""
+    /// See `theme_text`.
+    pub theme: str = ""
+    pub media: bool = false
+}
+
+@derive(std.Json)
+pub struct Settings {
+    pub version: u64
+    pub folders: Vec<SavedFolder>
+    /// How files are shown.
+    pub list: bool = false
+    pub size: u64 = 170
+    pub sort: Sort = .Newest
+    /// The welcome was shown.
+    pub welcomed: bool = false
+    /// How the sidebar is arranged, see `State.tops`. The folders are saved in its order.
+    pub groups: Vec<SavedGroup> = []
+    pub tops: Vec<str> = []
+    /// Every space, and which one was on screen.
+    pub spaces: Vec<SavedSpace> = []
+    pub space: u64 = 0
+}
+
+priv fn save_folders(folders: Vec<Folder>) -> Vec<SavedFolder> {
+    [SavedFolder { path: f.path.clone(), pinned: f.pinned, hide: f.hide, ask: f.ask, live: f.live, then: f.then, then_to: f.then_to.clone(), temp: f.temp, group: f.group, open: f.open } for f in folders]
+}
+priv fn save_groups(groups: Vec<SideGroup>) -> Vec<SavedGroup> {
+    [SavedGroup { id: g.id, name: g.name.clone(), shut: g.shut, path: g.path.clone(), emoji: g.emoji.clone() } for g in groups]
+}
+/// The first one is named after this Mac, which may have changed.
+priv fn read_groups(groups: Vec<SavedGroup>) -> Vec<SideGroup> {
+    [SideGroup { id: g.id, name: if g.id == HOME { "" } else { g.name.clone() }, shut: g.shut, path: g.path.clone(), emoji: g.emoji.clone() } for g in groups]
+}
+
+pub fn encode_settings(s: State) -> str {
+    let spaces: Vec<SavedSpace> = []
+    for i in 0..s.spaces.len() {
+        // One that is still being made starts over next time.
+        if s.spaces[i].draft { continue }
+        let p = SavedSpace { id: s.spaces[i].id, name: s.spaces[i].name.clone(), emoji: s.spaces[i].emoji.clone(), theme: theme_text(s.spaces[i].theme.clone()), media: s.spaces[i].media }
+        // The app opens on All Files of the space on screen; the others keep their place.
+        if i != s.space { p.place = s.spaces[i].place.clone() }
+        if i > 0 {
+            p.folders = save_folders(if i == s.space { s.folders.clone() } else { s.spaces[i].folders.clone() })
+            p.groups = save_groups(if i == s.space { s.groups.clone() } else { s.spaces[i].groups.clone() })
+            p.tops = if i == s.space { s.tops.clone() } else { s.spaces[i].tops.clone() }
+        }
+        spaces.push(move p)
+    }
+    let first = s.space == 0
+    std.json.encode(Settings {
+        version: 2, list: s.list, size: s.want.to_u64(), sort: s.query.sort, welcomed: s.welcomed, spaces: move spaces, space: if s.drafting() { s.space_at(s.draft_from) ?? 0 } else { s.space }
+        folders: save_folders(if first { s.folders.clone() } else { s.spaces[0].folders.clone() })
+        groups: save_groups(if first { s.groups.clone() } else { s.spaces[0].groups.clone() })
+        tops: if first { s.tops.clone() } else { s.spaces[0].tops.clone() }
+    })
+}
+
+/// Adds saved folders and guards to the standard ones. Answers false when the text is damaged.
+pub fn restore_settings(text: str, mut st: State) -> bool {
+    let read = try std.json.decode<Settings>(text)
+    let .Ok(saved) = read else { return false }
+    st.list = saved.list
+    st.want = std.num.clamp<f32>(saved.size.to_f32(), TILE_MIN, TILE_MAX)
+    st.query.sort = saved.sort
+    st.welcomed = saved.welcomed
+    let grouped = !saved.groups.is_empty()
+    if grouped {
+        st.groups = read_groups(saved.groups)
+        if st.group(HOME) is .None { st.groups.push(SideGroup { id: HOME, name: "" }) }
+        st.tops = saved.tops.clone()
+    }
+    for s in saved.folders {
+        let known = false
+        for f in st.folders { if f.path == s.path { known = true } }
+        if !known && (s.pinned || s.temp) { st.folders.push(Folder { pinned: s.pinned, temp: !s.pinned, ..own_folder(s.path) }) }
+        for f in mut st.folders {
+            if f.path != s.path { continue }
+            f.hide = s.hide
+            f.ask = s.ask
+            f.live = s.live
+            f.then = s.then
+            f.then_to = s.then_to.clone()
+            f.open = s.open
+            if grouped { f.group = s.group }
+        }
+    }
+    let all: Vec<Folder> = []
+    for s in saved.folders { for f in st.folders { if f.path == s.path { all.push(f.clone()) } } }
+    for f in st.folders { let known = false; for g in all { if g.path == f.path { known = true } }; if !known { all.push(f.clone()) } }
+    if grouped { st.folders = move all }
+    st.arrange()
+    if !saved.spaces.is_empty() { read_spaces(mut st, saved) }
+    true
+}
+
+/// The other spaces, and the one that was on screen.
+priv fn read_spaces(mut st: State, saved: Settings) {
+    let out: Vec<Space> = []
+    for i in 0..saved.spaces.len() {
+        let p = Space { id: saved.spaces[i].id, name: saved.spaces[i].name.clone(), emoji: saved.spaces[i].emoji.clone(), place: saved.spaces[i].place.clone(), theme: read_theme(saved.spaces[i].theme)
+            // Before there was a choice, the first space starts as a new one does.
+            media: if i == 0 && saved.version < 2 { true } else { saved.spaces[i].media } }
+        if i > 0 {
+            for f in saved.spaces[i].folders {
+                p.folders.push(Folder { pinned: !f.temp, temp: f.temp, hide: f.hide, ask: f.ask, live: f.live, then: f.then, then_to: f.then_to.clone(), group: f.group, open: f.open, ..own_folder(f.path) })
+                // The folders of the system have names and icons of their own.
+                let last = p.folders.len() - 1
+                for g in st.folders { if g.path == f.path { p.folders[last].name = g.name.clone(); p.folders[last].icon = g.icon.clone() } }
+            }
+            p.groups = read_groups(saved.spaces[i].groups)
+            p.tops = saved.spaces[i].tops.clone()
+        }
+        out.push(move p)
+    }
+    st.spaces = move out
+    st.space = 0
+    st.swap_space(saved.space)
+    st.spaces[0].place = saved.spaces[0].place.clone()
+    // It opens on All Files, as ever.
+    st.query.folder = ""
+}
+
+/// Takes over from Strays 1.3: its pinned folders, which asked before deleting unless they were `loose`, and its live ones.
+pub fn State.adopt(mut st: State, pins: Vec<str>, live: Vec<str>, loose: Vec<str>) {
+    for path in pins {
+        let known = false
+        for f in st.folders { if f.path == path { known = true } }
+        if !known { st.folders.push(Folder { pinned: true, ..own_folder(path) }) }
+        for f in mut st.folders { if f.path == path { f.ask = !loose.contains(path) } }
+    }
+    for f in mut st.folders { if live.contains(f.path) { f.live = true } }
+    st.arrange()
+}
+
+/// A folder the person chose.
+pub fn own_folder(path: str) -> Folder {
+    Folder { path: path.clone(), name: std.path.file_name(path) ?? path.clone(), icon: "folder" }
+}

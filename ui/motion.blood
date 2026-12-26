@@ -1,0 +1,30 @@
+/// How things move. Everything here is short, and nothing ever makes anyone wait: a press counts while things still move.
+namespace strays
+
+/// How long the viewer takes to come in over the files and to leave them, in milliseconds.
+pub const OPEN_MS: i64 = 320
+pub const CLOSE_MS: i64 = 260
+
+/// Small things that appear or change where the eye already is, and the viewer over the files.
+const SOFT: ui.motion.Spring = ui.motion.SNAP.enter
+/// Answers to the pointer.
+const QUICK: ui.motion.Spring = ui.motion.INSTANT.enter
+
+/// The viewer comes in over the files. They stay under it until it covers them.
+fn fade_in(mut s: State) {
+    s.opening = !s.alone
+    s.closing = false
+}
+
+/// The viewer goes. It is only a picture from now on: the files under it take the clicks and the keys at once.
+/// A tile that was half out of view is whole when it comes back into sight.
+fn fade_out(mut s: State) {
+    if !s.viewing { return }
+    s.viewing = false
+    s.opening = false
+    s.closing = true
+    s.scroll = s.grid().reveal(s.cursor_at, s.scroll)
+}
+
+/// Whether the viewer is drawn: while it is open, and while it fades out.
+pub fn State.in_sight(s: State) -> bool { (s.viewing || s.closing) && s.cursor_at < s.shown.len() }

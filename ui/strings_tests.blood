@@ -1,0 +1,17 @@
+namespace strays
+
+test "sizes read like Finder's" {
+    assert size_text(261) == "261 B"
+    assert size_text(148_900) == "149 KB"
+    assert size_text(3_700_000) == "3.7 MB"
+    assert size_text(42_100_000) == "42 MB"
+    assert size_text(2_260_000_000) == "2.3 GB"
+}
+
+test "times, lists and languages" {
+    assert clock_text(65.4) == "1:05"
+    assert clock_text(-1.0) == "0:00"
+    assert listed_text(.En, ["A", "B", "C"]) == "A, B and C"
+    assert listed_text(.Es, ["A", "B"]) == "A y B"
+    assert lang_of("es-MX") == .Es && lang_of("fr") == .En
+}

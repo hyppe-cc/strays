@@ -1,0 +1,117 @@
+/// The colours of a space. They lie on the translucent shell, under the sidebar and around the files.
+namespace strays
+
+/// How bright the shell is: as its colours ask for, always light, or always dark.
+@derive(Copy, Eq, Show) pub enum Shade { Auto, Light, Dark }
+
+@derive(Eq, Show) pub struct Theme {
+    /// One to three, as 0xRRGGBB, from the top of the window to the bottom.
+    pub colors: Vec<u32>
+    /// How much they cover what is behind the window, and how much grain lies on them. From 0 to 1.
+    pub strength: f32 = 0.6
+    pub noise: f32 = 0.0
+    pub look: Shade = .Auto
+}
+
+/// What the bridge paints: the colours made light or dark enough, and whether the words on them are dark.
+@derive(Eq, Show) pub struct Shell {
+    pub colors: Vec<u32> = []
+    pub strength: f32 = 0.0
+    pub noise: f32 = 0.0
+    pub light: bool = false
+}
+
+pub const COLORS_MOST: u64 = 3
+/// Words on a shell with colours, dark or light. Without colours they are in `INK`.
+pub const WHITE_INK: u32 = 0xffffff
+pub const DARK_INK: u32 = 0x18181b
+/// About what the material of macOS looks like without colours.
+priv const MATERIAL: u32 = 0x46464a
+
+/// "look strength noise RRGGBB…": how a theme is saved, and how it goes to its editor and back. Nothing for none.
+pub fn theme_text(theme: Option<Theme>) -> str {
+    let .Some(t) = theme else { return "" }
+    let out: str = "${match t.look { .Auto => 0u64, .Light => 1, .Dark => 2 }} ${(t.strength * 1000.0 + 0.5).to_u64()} ${(t.noise * 1000.0 + 0.5).to_u64()}"
+    for c in t.colors { out.push(" "); out.push(hex(c)) }
+    out
+}
+
+/// `.None` for no theme, and for a text that is not one.
+pub fn read_theme(text: str) -> Option<Theme> {
+    let words = text.split(" ")
+    if words.len() < 4 || words.len() > 3 + COLORS_MOST { return .None }
+    let n: Vec<u64> = []
+    for i in 0u64..3 {
+        let k: Option<u64> = try std.num.parse_u64(words[i])
+        if k is .Some(k) { n.push(k) } else { return .None }
+    }
+    if n[0] > 2 || n[1] > 1000 || n[2] > 1000 { return .None }
+    let colors: Vec<u32> = []
+    for i in 3..words.len() { let .Some(c) = read_hex(words[i]) else { return .None }; colors.push(c) }
+    .Some(Theme { colors, strength: n[1].to_f32() / 1000.0, noise: n[2].to_f32() / 1000.0, look: if n[0] == 1 { .Light } else if n[0] == 2 { .Dark } else { .Auto } })
+}
+
+priv const DIGITS: str = "0123456789abcdef"
+priv fn hex(c: u32) -> str {
+    let out = ""
+    for i in 0u32..6 {
+        let d = (c / pow16(5 - i) % 16).to_u64()
+        out.push(DIGITS[d..d + 1])
+    }
+    out
+}
+priv fn pow16(n: u32) -> u32 { let out: u32 = 1; for _i in 0..n { out *= 16 }; out }
+priv fn read_hex(text: str) -> Option<u32> {
+    if text.len() != 6 { return .None }
+    let out: u32 = 0
+    for i in 0u64..6 {
+        let one: str = text[i..i + 1].clone()
+        let .Ok(d) = try DIGITS.find(one) else { return .None }
+        out = out * 16 + d.to_u32()
+    }
+    .Some(out)
+}
+
+/// `t` of the way from one colour to another, as the eye sees it.
+fn blend(a: u32, b: u32, t: f32) -> u32 {
+    let out: u32 = 0
+    for shift in [0x10000u32, 0x100, 1] {
+        let (x, y) = ((a / shift % 256).to_f32(), (b / shift % 256).to_f32())
+        out += (x + (y - x) * t + 0.5).to_u32() * shift
+    }
+    out
+}
+
+/// How bright a colour is, from 0 to 1, and how well two can be told apart, from 1 to 21, as WCAG counts it.
+priv fn glow(c: u32) -> f32 { let k = ui.Color.from_rgb(c, 1.0); 0.2126 * k.r + 0.7152 * k.g + 0.0722 * k.b }
+fn contrast(a: u32, b: u32) -> f32 {
+    let (x, y) = (glow(a), glow(b))
+    (std.num.max<f32>(x, y) + 0.05) / (std.num.min<f32>(x, y) + 0.05)
+}
+
+pub fn Theme.shell(t: Theme) -> Shell {
+    let colors: Vec<u32> = [match t.look { .Auto => c, .Light => blend(c, 0xffffff, 0.55), .Dark => blend(c, 0x1c1c1e, 0.66) } for c in t.colors]
+    // The words have one ink, so what counts is where it reads worst.
+    let (white, black) = (21.0f32, 21.0f32)
+    for c in colors {
+        let under = blend(MATERIAL, c, t.strength)
+        white = std.num.min<f32>(white, contrast(WHITE_INK, under))
+        black = std.num.min<f32>(black, contrast(DARK_INK, under))
+    }
+    Shell { colors, strength: t.strength, noise: t.noise, light: match t.look { .Auto => black > white, .Light => true, .Dark => false } }
+}
+
+/// The theme a space shows: its own, or else the one of the first space.
+pub fn State.theme_of(s: State, at: u64) -> Option<Theme> { if s.spaces[at].theme.is_some() { s.spaces[at].theme.clone() } else { s.spaces[0].theme.clone() } }
+pub fn State.shell(s: State) -> Shell { if s.theme_of(s.space) is .Some(t) { t.shell() } else { Shell {} } }
+/// The colour of words and symbols on the shell.
+fn State.ink(s: State) -> u32 {
+    let shell = s.shell()
+    if shell.colors.is_empty() { INK } else if shell.light { DARK_INK } else { WHITE_INK }
+}
+
+fn State.set_theme(mut s: State, id: u64, text: str) {
+    let .Some(at) = s.space_at(id) else { return }
+    s.spaces[at].theme = read_theme(text)
+    s.todo.push(.Keep)
+}

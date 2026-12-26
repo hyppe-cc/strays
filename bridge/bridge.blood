@@ -1,0 +1,334 @@
+/// Blood side of `bridge/strays_bridge.m`: macOS features that `ui` does not offer.
+/// The rest of the app uses `Mac.*`, so only this file knows how the C calls look.
+namespace strays
+
+pub extern service Native {
+    fn start() -> i32 = "strays_start"
+    fn launched() -> i32 = "strays_launched"
+    fn next(mut kind: u32, mut a: u64, mut b: u64, mut len: u64) -> i32 = "strays_next"
+    fn payload(mut out: [u8]) -> u64 = "strays_payload"
+    fn watch(paths: [u8], since: u64) -> i32 = "strays_watch"
+    fn event_id() -> u64 = "strays_event_id"
+    fn journal(path: [u8], mut out: [u8]) -> u64 = "strays_journal"
+    fn thumb(request: u64, path: [u8], px: u32, square: u32) = "strays_thumb"
+    fn thumb_cancel(request: u64) = "strays_thumb_cancel"
+    fn shape(path: [u8], mut w: f32, mut h: f32) = "strays_shape"
+    fn play_open(path: [u8]) -> i32 = "strays_play_open"
+    fn play_close() = "strays_play_close"
+    fn play_set(playing: u32) = "strays_play_set"
+    fn play_mute(on: u32) = "strays_play_mute"
+    fn play_seek(seconds: f64) = "strays_play_seek"
+    fn play_info(mut at: f64, mut duration: f64, mut w: u32, mut h: u32, mut playing: u32) -> i32 = "strays_play_info"
+    fn play_frame() -> u64 = "strays_play_frame"
+    fn track_clicks(host: u64) -> i32 = "strays_track_clicks"
+    fn menu(host: u64, items: [u8], x: f32, y: f32, w: f32, h: f32, roomy: u32) -> u64 = "strays_menu"
+    fn drag(host: u64, paths: [u8]) -> i32 = "strays_drag"
+    fn drop_rows(host: u64, spans: [f32], plain: u64) = "strays_drop_rows"
+    fn bar_make(host: u64, labels: [u8], left: f32, right: f32, mid: f32) = "strays_bar_make"
+    fn bar_set(shown: u32, list: u32, selecting: u32, media: u32, size: f32, sort: u32, text: [u8]) = "strays_bar_set"
+    fn bar_focus() = "strays_bar_focus"
+    fn pdf_show(host: u64, path: [u8], x: f32, y: f32, w: f32, h: f32) -> i32 = "strays_pdf_show"
+    fn pdf_hide(softly: u32) = "strays_pdf_hide"
+    fn pdf_zoom(way: i32) = "strays_pdf_zoom"
+    fn pdf_pages(mut at: u32) -> u32 = "strays_pdf_pages"
+    fn confirm(title: [u8], info: [u8], ok: [u8], cancel: [u8]) -> i32 = "strays_confirm"
+    fn ask_name(title: [u8], info: [u8], value: [u8], ok: [u8], cancel: [u8], mut out: [u8]) -> u64 = "strays_ask_name"
+    fn emoji_words(words: [u8], spanish: u32) = "strays_emoji_words"
+    fn emoji_pick(host: u64, x: f32, y: f32, w: f32, h: f32, can_clear: u32) = "strays_emoji_pick"
+    fn cards(mut out: [u8], w: u32, h: u32) = "strays_cards"
+    fn folder(mut out: [u8], w: u32, h: u32, part: u32, hue: u32) = "strays_folder"
+    fn focus_canvas(host: u64) = "strays_focus_canvas"
+    fn shell(host: u64, colors: [u32], strength: f32, noise: f32, light: u32) = "strays_shell"
+    fn theme_edit(host: u64, x: f32, y: f32, w: f32, h: f32, words: [u8], now: [u8], base: [u8], own: u32) = "strays_theme_edit"
+    fn has_grant(path: [u8]) -> i32 = "strays_has_grant"
+    fn own_app() = "strays_own_app"
+    fn activate() = "strays_activate"
+    fn login_item(title: [u8]) = "strays_login_item"
+    fn opener_item(title: [u8]) = "strays_opener_item"
+    fn screen(mut w: f32, mut h: f32) = "strays_screen"
+    fn shelf_show(words: [u8], path: [u8], stamp: i64, look: u32) = "strays_shelf_show"
+    fn shelf_hide() = "strays_shelf_hide"
+    fn intro_veil(host: u64) = "strays_intro_veil"
+    fn intro_show(host: u64, words: [u8], granted: u32, aside: u32) = "strays_intro_show"
+    fn intro_answer(state: i32) = "strays_intro_answer"
+    fn intro_found(count: u64, paths: [u8]) = "strays_intro_found"
+    fn welcome_item(title: [u8]) = "strays_welcome_item"
+    fn calm() -> u32 = "strays_calm"
+    fn open(path: [u8]) -> i32 = "strays_open"
+    fn open_in(paths: [u8], app: [u8]) -> i32 = "strays_open_in"
+    fn folder_apps(path: [u8], mut out: [u8]) -> u64 = "strays_folder_apps"
+    fn open_trash() -> i32 = "strays_open_trash"
+    fn open_folder(path: [u8]) -> i32 = "strays_open_folder"
+    fn open_url(url: [u8]) -> i32 = "strays_open_url"
+    fn airdrop(paths: [u8]) -> i32 = "strays_airdrop"
+    fn home(mut out: [u8]) -> u64 = "strays_home"
+    fn support(mut out: [u8]) -> u64 = "strays_support"
+    fn sandboxed() -> u32 = "strays_sandboxed"
+    fn can_read(path: [u8]) -> i32 = "strays_can_read"
+    fn pick_folder(dir: [u8], message: [u8], prompt: [u8], mut out: [u8]) -> u64 = "strays_pick_folder"
+    fn keep_access(path: [u8]) = "strays_keep_access"
+    fn old_list(key: [u8], mut out: [u8]) -> u64 = "strays_old_list"
+    fn restore_access() -> u64 = "strays_restore_access"
+    fn language(mut out: [u8]) -> u64 = "strays_language"
+    fn mac_name(mut out: [u8]) -> u64 = "strays_mac_name"
+    fn now() -> i64 = "strays_now"
+    fn zone(i: u32, mut from: i64, mut offset: i64) -> i32 = "strays_zone"
+}
+
+/// The one bridge call that is safe from any thread: it wakes the UI loop.
+pub shareable extern service Waker {
+    fn wake() = "strays_wake"
+}
+
+/// Bridge calls that change files. Safe from any thread, and they never write over another file.
+pub shareable extern service Mover {
+    fn move_to(from: [u8], to: [u8]) -> i32 = "strays_move"
+    fn make_folder(path: [u8]) -> i32 = "strays_make_folder"
+    fn drop_folder(path: [u8]) -> i32 = "strays_drop_folder"
+    fn erase(path: [u8], folders: u32) -> i32 = "strays_erase"
+    fn trash(path: [u8], mut out: [u8]) -> u64 = "strays_trash"
+}
+
+/// Longest path the bridge gives back.
+const PATH_CAP: u64 = 4096
+
+/// One change on disk.
+pub struct FileEvent {
+    pub path: str
+    pub id: u64
+    pub dir: bool
+    pub arrived: bool
+    pub replay: bool
+    pub lost: bool
+}
+
+/// What the bridge reports through its wake descriptor.
+pub enum NativeEvent {
+    File { event: FileEvent }
+    HistoryDone { id: u64 }
+    /// `own_w` and `own_h` are the size of the picture itself, or 0.
+    Thumb { request: u64, w: u64, h: u64, own_w: f32, own_h: f32, rgba: std.bytes.Bytes }
+    ThumbFailed { request: u64 }
+    RightClick { host: u64, x: f32, y: f32 }
+    PlayEnded
+    Reopen
+    /// The pointer began to drag from this point.
+    Drag { host: u64, x: f32, y: f32 }
+    /// Files were dropped on a sidebar folder.
+    /// `dirs`: there are folders among them.
+    Drop { row: u64, paths: Vec<str>, dirs: bool }
+    /// The controls of the bar.
+    Search { text: str }
+    Layout { list: bool }
+    Size { ratio: f32 }
+    Sort { which: u64 }
+    Select { on: bool }
+    Media { on: bool }
+    /// Files and folders opened from Finder or with the `stray` command. `in_app` asks for the main window.
+    Opened { paths: Vec<str>, in_app: bool }
+    Pinch { host: u64, by: f32, x: f32, y: f32 }
+    NotDefault
+    /// The welcome: it wants the home folder, it ended, or it is wanted again.
+    /// `live` has a bit for each folder whose switch was on, when the switches were shown.
+    IntroAllow
+    IntroDone { live: Option<u64> }
+    IntroAgain
+    /// A button of the live panel, or the pointer came to it or left.
+    Shelf { act: ShelfAct }
+    /// A side button of the mouse or a swipe, and how far from the left of the window the pointer is.
+    Side { host: u64, forward: bool, x: f32 }
+    /// Control and a number, from 1 to 9.
+    Number { host: u64, n: u64 }
+    /// Chosen in the emoji picker. Empty for none.
+    Emoji { face: str }
+    /// A menu closed. `at` is the place of the choice, or nothing for none.
+    Menu { host: u64, no: u64, at: Option<u64> }
+    /// Changed in the editor of a theme, see `read_theme`.
+    Theme { text: str }
+}
+
+/// The next waiting event, or `.None` when the queue is empty.
+pub fn next_event() -> Option<NativeEvent> needs { Native } {
+    loop {
+        let kind: u32 = 0
+        let a: u64 = 0
+        let b: u64 = 0
+        let len: u64 = 0
+        if Native.next(mut kind, mut a, mut b, mut len) == 0 { return .None }
+        if kind == 1 {
+            // A name that is not UTF-8 cannot be shown or opened by path: skip it.
+            let path = payload_text(len) ?? ""
+            if path.is_empty() { continue }
+            return .Some(.File { event: FileEvent {
+                path, id: b, dir: a & 1 != 0, arrived: a & 2 != 0, replay: a & 4 != 0, lost: a & 8 != 0
+            } })
+        }
+        if kind == 2 { return .Some(.HistoryDone { id: b }) }
+        if kind == 3 {
+            let rgba = payload(len)
+            if len < 8 { return .Some(.ThumbFailed { request: a }) }
+            let (own_w, own_h) = (number_at(rgba, len - 8), number_at(rgba, len - 4))
+            rgba.truncate(len - 8)
+            return .Some(.Thumb { request: a, w: b >> 32, h: b & 0xffff_ffff, own_w, own_h, rgba })
+        }
+        if kind == 4 { return .Some(.ThumbFailed { request: a }) }
+        if kind == 5 {
+            return .Some(.RightClick { host: a, x: (b >> 32).to_f32() / 64.0, y: (b & 0xffff_ffff).to_f32() / 64.0 })
+        }
+        if kind == 6 { return .Some(.PlayEnded) }
+        if kind == 7 { return .Some(.Reopen) }
+        if kind == 8 { return .Some(.Drag { host: a, x: (b >> 32).to_f32() / 64.0, y: (b & 0xffff_ffff).to_f32() / 64.0 }) }
+        if kind == 9 {
+            let all = payload_text(len) ?? ""
+            if !all.is_empty() { return .Some(.Drop { row: a, paths: all.split("\0"), dirs: b == 1 }) }
+        }
+        if kind == 10 {
+            if a == 1 { return .Some(.Search { text: payload_text(len) ?? "" }) }
+            if a == 2 { return .Some(.Layout { list: b == 1 }) }
+            if a == 3 { return .Some(.Size { ratio: b.to_f32() / 65536.0 }) }
+            if a == 4 { return .Some(.Sort { which: b }) }
+            if a == 5 { return .Some(.Select { on: b == 1 }) }
+            if a == 6 { return .Some(.Media { on: b == 1 }) }
+        }
+        if kind == 11 {
+            let all = payload_text(len) ?? ""
+            if !all.is_empty() { return .Some(.Opened { paths: all.split("\0"), in_app: a == 1 }) }
+        }
+        if kind == 12 { return .Some(.Pinch { host: a, by: (std.num.parse_f64(payload_text(len) ?? "") ?? 65536.0).to_f32() / 65536.0, x: (b >> 32).to_f32() / 64.0, y: (b & 0xffff_ffff).to_f32() / 64.0 }) }
+        if kind == 13 { return .Some(.NotDefault) }
+        if kind == 14 {
+            if a == 1 { return .Some(.IntroAllow) }
+            if a == 2 { return .Some(.IntroDone { live: .Some(b) }) }
+            if a == 3 { return .Some(.IntroDone { live: .None }) }
+            if a == 4 { return .Some(.IntroAgain) }
+        }
+        if kind == 16 { return .Some(.Side { host: a, forward: len > 0, x: (b >> 32).to_f32() / 64.0 }) }
+        if kind == 20 { let n = b & 0xffff_ffff; return .Some(.Menu { host: a, no: b >> 32, at: if n == 0 { .None } else { .Some(n - 1) } }) }
+        if kind == 19 { return .Some(.Number { host: a, n: b }) }
+        if kind == 17 { return .Some(.Emoji { face: if len == 0 { "" } else { payload_text(len) ?? "" } }) }
+        if kind == 18 { return .Some(.Theme { text: if len == 0 { "" } else { payload_text(len) ?? "" } }) }
+        if kind == 15 {
+            if a == 1 { return .Some(.Shelf { act: .View }) }
+            if a == 2 { return .Some(.Shelf { act: .AirDrop }) }
+            if a == 3 { return .Some(.Shelf { act: .Undo }) }
+            if a == 4 { return .Some(.Shelf { act: .Close }) }
+            if a == 5 { return .Some(.Shelf { act: if b == 1 { .Over } else { .Out } }) }
+        }
+    }
+}
+
+priv fn number_at(b: [u8], at: u64) -> f32 {
+    (b[at].to_u32() | b[at + 1].to_u32() << 8 | b[at + 2].to_u32() << 16 | b[at + 3].to_u32() << 24).to_f32()
+}
+
+priv fn payload(len: u64) -> std.bytes.Bytes needs { Native } {
+    let raw = std.bytes.Bytes.zeroed(len)
+    let dst: [u8] = raw.slice_mut(0, len)
+    let _ = Native.payload(mut dst)
+    raw
+}
+
+priv fn payload_text(len: u64) -> str needs { Native } fails { std.Malformed } { payload(len).to_str()? }
+
+/// Joins paths the way the bridge reads them: separated by NUL.
+pub fn nul_joined(paths: [str]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for i in 0..paths.len() {
+        if i > 0 { out.push_byte(0) }
+        out.push_str(paths[i])
+    }
+    out
+}
+
+/// The real home folder, also inside the sandbox.
+pub fn home_dir() -> str needs { Native } {
+    let raw = std.bytes.Bytes.zeroed(PATH_CAP)
+    let dst: [u8] = raw.slice_mut(0, PATH_CAP)
+    let n = Native.home(mut dst)
+    raw.truncate(n)
+    raw.to_str() ?? ""
+}
+
+/// The folder where the app keeps its index and settings.
+pub fn support_dir() -> str needs { Native } {
+    let raw = std.bytes.Bytes.zeroed(PATH_CAP)
+    let dst: [u8] = raw.slice_mut(0, PATH_CAP)
+    let n = Native.support(mut dst)
+    raw.truncate(n)
+    raw.to_str() ?? ""
+}
+
+/// A list of folders that Strays 1.3 kept under this name. Empty when it was never here.
+pub fn old_list(key: str) -> Vec<str> needs { Native } {
+    let raw = std.bytes.Bytes.zeroed(PATH_CAP * 16)
+    let dst: [u8] = raw.slice_mut(0, PATH_CAP * 16)
+    let n = Native.old_list(key, mut dst)
+    raw.truncate(n)
+    let text = raw.to_str() ?? ""
+    if text.is_empty() { [] } else { text.split("\0") }
+}
+
+/// Which event journal the disk under `path` uses. Empty when it has none.
+pub fn journal_of(path: str) -> str needs { Native } {
+    let raw = std.bytes.Bytes.zeroed(64)
+    let dst: [u8] = raw.slice_mut(0, 64)
+    let n = Native.journal(path, mut dst)
+    raw.truncate(n)
+    raw.to_str() ?? ""
+}
+
+/// The user's first language, such as "en" or "es".
+pub fn language() -> str needs { Native } {
+    let raw = std.bytes.Bytes.zeroed(64)
+    let dst: [u8] = raw.slice_mut(0, 64)
+    let n = Native.language(mut dst)
+    raw.truncate(n)
+    raw.to_str() ?? "en"
+}
+
+/// What this Mac is called in System Settings.
+pub fn full_mac_name() -> str needs { Native } {
+    let raw = std.bytes.Bytes.zeroed(256)
+    let dst: [u8] = raw.slice_mut(0, 256)
+    let n = Native.mac_name(mut dst)
+    raw.truncate(n)
+    raw.to_str() ?? ""
+}
+
+/// How local time ran over the years, oldest first.
+pub fn zones() -> Vec<Zone> needs { Native } {
+    let out: Vec<Zone> = []
+    let from: i64 = 0
+    let offset: i64 = 0
+    while Native.zone(out.len().to_u32(), mut from, mut offset) != 0 { out.push(Zone { from, offset }) }
+    out
+}
+
+/// Asks for a folder with the system panel. `.None` when the user cancels.
+pub fn pick_folder(dir: str, message: str, prompt: str) -> Option<str> needs { Native } {
+    let raw = std.bytes.Bytes.zeroed(PATH_CAP)
+    let dst: [u8] = raw.slice_mut(0, PATH_CAP)
+    let n = Native.pick_folder(dir, message, prompt, mut dst)
+    if n == 0 { return .None }
+    raw.truncate(n)
+    let path = raw.to_str() ?? ""
+    if path.is_empty() { .None } else { .Some(path) }
+}
+
+/// Asks for the name of something new. `.None` when the user cancels.
+/// The apps on this Mac that open a folder, by name.
+pub fn folder_apps(path: str) -> Vec<str> needs { Native } {
+    let raw = std.bytes.Bytes.zeroed(PATH_CAP)
+    let dst: [u8] = raw.slice_mut(0, PATH_CAP)
+    raw.truncate(Native.folder_apps(path, mut dst))
+    [a.clone() for a in (raw.to_str() ?? "").split("\0") if !a.is_empty()]
+}
+
+pub fn ask_name(title: str, info: str, value: str, ok: str, cancel: str) -> Option<str> needs { Native } {
+    let raw = std.bytes.Bytes.zeroed(PATH_CAP)
+    let dst: [u8] = raw.slice_mut(0, PATH_CAP)
+    let n = Native.ask_name(title, info, value, ok, cancel, mut dst)
+    if n == 0 { return .None }
+    raw.truncate(n)
+    .Some(raw.to_str() ?? "")
+}

@@ -1,0 +1,249 @@
+/// The menus: what they offer, and the message each choice sends. `bridge/strays_menu.m` draws them.
+namespace strays
+
+/// The first letter of `text` says what it is, see `strays_menu`. `icon` is a symbol of macOS or an emoji, and `keys` do the same.
+pub struct MenuItem { pub text: str, pub msg: Msg, pub icon: str = "", pub keys: str = "" }
+
+priv fn item(mut m: Vec<MenuItem>, text: str, move msg: Msg, icon: str = "", keys: str = "") { m.push(MenuItem { text: text.clone(), msg: move msg, icon: icon.clone(), keys: keys.clone() }) }
+
+/// How it goes to the bridge.
+pub fn menu_line(m: MenuItem) -> str { "${m.text[..1]}${m.icon}\u{1f}${m.keys}\u{1f}${m.text[1..]}" }
+
+/// For the selected files, or the one in the viewer.
+pub fn file_menu(s: State) -> Vec<MenuItem> {
+    let l = s.lang
+    let m: Vec<MenuItem> = []
+    if !s.viewing && s.cursor_at < s.shown.len() && s.can_show(s.cursor_at) { item(mut m, ".${tr(l, .View)}", .View, "eye", "␣") }
+    if s.in_trash() {
+        item(mut m, ".${tr(l, .Reveal)}", .Do { act: .Reveal }, "magnifyingglass", "⌘R")
+        item(mut m, ">${tr(l, .MoveTo)}", .Wake, "arrow.right.square")
+        m.append_move(move_menu(s, s.targets()))
+        item(mut m, "<", .Wake)
+        item(mut m, "-", .Wake)
+        item(mut m, ".${tr(l, .Delete)}", .Do { act: .Delete }, "xmark.bin", "⌥⌘⌫")
+        return m
+    }
+    item(mut m, ".${tr(l, .Open)}", .Do { act: .Open }, "arrow.up.forward.app", "⌘O")
+    let paths = s.targets()
+    if !s.alone && !paths.is_empty() { open_in(s, mut m, paths) }
+    item(mut m, ".${tr(l, .Reveal)}", .Do { act: .Reveal }, "magnifyingglass", "⌘R")
+    item(mut m, "-", .Wake)
+    item(mut m, ".${tr(l, .Copy)}", .Do { act: .Copy }, "doc.on.doc", "⌘C")
+    item(mut m, ".${tr(l, .AirDrop)}", .Do { act: .AirDrop }, "airplayaudio")
+    item(mut m, ">${tr(l, .MoveTo)}", .Wake, "arrow.right.square")
+    m.append_move(move_menu(s, s.targets()))
+    item(mut m, "<", .Wake)
+    if !s.viewing { item(mut m, ".${tr(l, .GroupItem)}", .Group, "folder.badge.plus") }
+    item(mut m, "-", .Wake)
+    item(mut m, ".${tr(l, .Trash)}", .Do { act: .Trash }, "trash", "⌘⌫")
+    m
+}
+
+/// Where to move `paths`: the sidebar folders, or any other.
+pub fn move_menu(s: State, paths: Vec<str>) -> Vec<MenuItem> {
+    let m: Vec<MenuItem> = []
+    for f in s.folders { item(mut m, ".${f.name}", .Into { paths: paths.clone(), to: f.path.clone() }, f.icon) }
+    item(mut m, "-", .Wake)
+    item(mut m, ".${tr(s.lang, .OtherFolder)}", .MoveOther { paths: paths.clone() }, "ellipsis")
+    m
+}
+
+/// For the live panel: what its two buttons leave out.
+pub fn shelf_menu(s: State) -> Vec<MenuItem> {
+    let m: Vec<MenuItem> = []
+    if s.shelf.paths.is_empty() { return m }
+    item(mut m, ".${tr(s.lang, .Copy)}", .OnShelf { act: .Copy }, "doc.on.doc")
+    item(mut m, ">${tr(s.lang, .MoveTo)}", .Wake, "arrow.right.square")
+    for i in move_menu(s, s.shelf.paths) { m.push(i.clone()) }
+    item(mut m, "<", .Wake)
+    item(mut m, "-", .Wake)
+    item(mut m, ".${tr(s.lang, .Reveal)}", .Show { path: s.shelf.paths[s.shelf.paths.len() - 1].clone() }, "magnifyingglass")
+    m
+}
+
+priv fn mark(on: bool) -> str { if on { "+" } else { "." } }
+
+/// For a folder in the sidebar.
+pub fn folder_menu(s: State, i: u64) -> Vec<MenuItem> {
+    let l = s.lang
+    let path = s.folders[i].path.clone()
+    let m: Vec<MenuItem> = []
+    if s.folders[i].temp {
+        item(mut m, ".${tr(l, .Pin)}", .Pin { path: path.clone() }, "pin")
+        item(mut m, ".${tr(l, .CloseFolder)}", .CloseFolder { path: path.clone() }, "xmark")
+        item(mut m, "-", .Wake)
+        group_items(s, mut m, i)
+        space_items(s, mut m, i)
+        item(mut m, "-", .Wake)
+        app_items(s, mut m, path)
+        item(mut m, ".${tr(l, .Reveal)}", .Show { path: path.clone() }, "magnifyingglass")
+        trash_item(s, mut m, path)
+        return m
+    }
+    let live = s.folders[i].live
+    let then = s.folders[i].then
+    item(mut m, "${mark(live)}${tr(l, .Live)}", .SetLive { path: path.clone(), on: !live, then }, "bolt")
+    item(mut m, ">${tr(l, .WhenArrives)}", .Wake, "tray.and.arrow.down")
+    for (t, name) in [(Then.Show, Text.JustShow), (Then.Open, Text.Open), (Then.Copy, Text.Copy)] {
+        item(mut m, "${mark(live && then == t)}${tr(l, name)}", .SetLive { path: path.clone(), on: true, then: t })
+    }
+    let to: str = if live && then == .Move { "${tr(l, .MoveTo)} ${std.path.file_name(s.folders[i].then_to) ?? ""}…" } else { tr(l, .MoveToDots) }
+    item(mut m, "${mark(live && then == .Move)}$to", .PickThen { path: path.clone() })
+    item(mut m, "<", .Wake)
+    item(mut m, "-", .Wake)
+    item(mut m, "${if s.folders[i].hide { "+" } else { "." }}${tr(l, .Hide)}", .Guard { path: path.clone(), what: .Hide }, "eye.slash")
+    item(mut m, "${if s.folders[i].ask { "+" } else { "." }}${tr(l, .AskFirst)}", .Guard { path: path.clone(), what: .Ask }, "lock")
+    item(mut m, "-", .Wake)
+    group_items(s, mut m, i)
+    space_items(s, mut m, i)
+    item(mut m, "-", .Wake)
+    app_items(s, mut m, path)
+    item(mut m, ".${tr(l, .Reveal)}", .Show { path: path.clone() }, "magnifyingglass")
+    if s.folders[i].pinned { item(mut m, ".${tr(l, .Unpin)}", .Unpin { path: path.clone() }, "pin.slash") }
+    trash_item(s, mut m, path)
+    m
+}
+
+/// For a folder above the files. One of the sidebar has there all that it has here.
+pub fn sub_menu(s: State, path: str) -> Vec<MenuItem> {
+    let m: Vec<MenuItem> = []
+    item(mut m, ".${tr(s.lang, .Open)}", .Enter { path: path.clone() }, "folder")
+    for i in 0..s.folders.len() {
+        if s.folders[i].path != path { continue }
+        item(mut m, "-", .Wake)
+        m.append_move(folder_menu(s, i))
+        return m
+    }
+    app_items(s, mut m, path)
+    item(mut m, ".${tr(s.lang, .Reveal)}", .Show { path: path.clone() }, "magnifyingglass")
+    item(mut m, "-", .Wake)
+    item(mut m, ".${tr(s.lang, .Pin)}", .Pin { path: path.clone() }, "pin")
+    trash_item(s, mut m, path)
+    m
+}
+
+/// The whole folder to the Trash, after a question. Those of macOS stay.
+priv fn trash_item(s: State, mut m: Vec<MenuItem>, path: str) {
+    if s.is_fixed(path) || s.in_trash() { return }
+    item(mut m, "-", .Wake)
+    item(mut m, ".${tr(s.lang, .Trash)}…", .Discard { paths: [path.clone()], dirs: true }, "trash")
+}
+
+/// Opens in the app that a `.strays` file names, when there is one.
+priv fn open_in(s: State, mut m: Vec<MenuItem>, paths: Vec<str>) {
+    let app = s.lib.app_for(paths[0])
+    if !app.is_empty() { item(mut m, ".${tr(s.lang, .OpenIn)} $app", .OpenIn { paths: paths.clone(), app: app.clone() }, "chevron.left.forwardslash.chevron.right") }
+}
+/// The same for a folder, and which app that is.
+priv fn app_items(s: State, mut m: Vec<MenuItem>, path: str) {
+    open_in(s, mut m, [path.clone()])
+    let now = s.lib.app_for(path)
+    // One that only the file knows is there too.
+    let apps: Vec<str> = s.apps.clone()
+    if !now.is_empty() && !apps.contains(now) { apps.push(now.clone()) }
+    if apps.is_empty() { return }
+    item(mut m, ">${tr(s.lang, .OpenWith)}", .Wake, "macwindow")
+    for a in apps { item(mut m, "${mark(a == now)}$a", .ChooseApp { path: path.clone(), app: a.clone() }) }
+    item(mut m, "-", .Wake)
+    item(mut m, "${mark(now.is_empty())}${tr(s.lang, .NoApp)}", .ChooseApp { path: path.clone(), app: "" })
+    item(mut m, "<", .Wake)
+}
+
+/// The groups a folder can go to, and a new one for it.
+priv fn group_items(s: State, mut m: Vec<MenuItem>, i: u64) {
+    let path = s.folders[i].path.clone()
+    let now = s.folders[i].group
+    item(mut m, ">${tr(s.lang, .ToGroup)}", .Wake, "tray")
+    for g in s.groups { item(mut m, "${mark(g.id == now)}${if g.id == HOME { s.home_name() } else { g.name.clone() }}", if g.id == now { .Wake } else { .Join { path: path.clone(), id: g.id } }, if !g.emoji.is_empty() { g.emoji.clone() } else { group_icon(g) }) }
+    if now != 0 { item(mut m, ".${tr(s.lang, .NoGroup)}", .Join { path: path.clone(), id: 0 }, "minus") }
+    item(mut m, "-", .Wake)
+    item(mut m, ".${tr(s.lang, .NewSideGroup)}", .NewGroup { path }, "plus.rectangle.on.folder")
+    item(mut m, "<", .Wake)
+    item(mut m, ".${tr(s.lang, .NewSideGroup)}", .NewGroup { path: "" }, "plus.rectangle.on.folder")
+}
+
+/// The other spaces a folder can be in as well. Those that keep it already are checked.
+priv fn space_items(s: State, mut m: Vec<MenuItem>, i: u64) {
+    if s.spaces.len() < 2 { return }
+    let path = s.folders[i].path.clone()
+    item(mut m, ">${tr(s.lang, .AddToSpace)}", .Wake, "square.on.square")
+    for k in 0..s.spaces.len() {
+        if k == s.space || s.spaces[k].draft { continue }
+        let there = s.space_has(k, path)
+        item(mut m, "${mark(there)}${s.space_name(k)}", if there { .Wake } else { .AddToSpace { path: path.clone(), id: s.spaces[k].id } }, s.space_emoji(k))
+    }
+    item(mut m, "<", .Wake)
+}
+
+/// For one space in the row.
+pub fn space_menu(s: State, i: u64) -> Vec<MenuItem> {
+    let id = s.spaces[i].id
+    // With more than fit, this is where all of them are.
+    let m: Vec<MenuItem> = if s.spaces.len() > SPACES_MOST { space_list(s) } else { [] }
+    if s.spaces[i].draft { item(mut m, ".${tr(s.lang, .Cancel)}", .CancelSpace, "xmark"); return m }
+    item(mut m, ".${tr(s.lang, .RenameSpace)}", .NameSpace { id, pressed: false }, "pencil")
+    item(mut m, ".${tr(s.lang, .ChangeIcon)}", .PickIcon { what: .Space { id } }, "face.smiling")
+    item(mut m, ".${tr(s.lang, .EditTheme)}", .PickTheme { id }, "paintbrush")
+    media_item(s, mut m, i)
+    if i > 0 { item(mut m, ".${tr(s.lang, .RemoveSpace)}", .RemoveSpace { id }, "minus.circle") }
+    item(mut m, "-", .Wake)
+    item(mut m, ".${tr(s.lang, .NewSpace)}", .AskSpace, "plus.square.on.square")
+    m
+}
+priv fn media_item(s: State, mut m: Vec<MenuItem>, i: u64) { item(mut m, "${mark(s.spaces[i].media)}${tr(s.lang, .MediaOnly)}", .MediaOnly { id: s.spaces[i].id, on: !s.spaces[i].media }, "photo.on.rectangle") }
+/// For the rest of the row.
+pub fn spaces_menu(s: State) -> Vec<MenuItem> {
+    let m = space_list(s)
+    item(mut m, ".${tr(s.lang, .NewSpace)}", .AskSpace, "plus.square.on.square")
+    m
+}
+priv fn space_list(s: State) -> Vec<MenuItem> {
+    let m: Vec<MenuItem> = []
+    for i in 0..s.spaces.len() { item(mut m, "${mark(i == s.space && !s.in_trash())}${s.space_name(i)}", .ToSpace { at: i }, s.space_emoji(i), if i < 9 && (i != s.space || s.in_trash()) { "⌃${i + 1}" } else { "" }) }
+    item(mut m, "-", .Wake)
+    m
+}
+
+/// For a group in the sidebar.
+pub fn group_menu(s: State, i: u64) -> Vec<MenuItem> {
+    let id = s.groups[i].id
+    let m: Vec<MenuItem> = []
+    if id != HOME && s.groups[i].path.is_empty() { item(mut m, ".${tr(s.lang, .Open)}", .Go { folder: group_place(id) }, "folder") }
+    item(mut m, ".${tr(s.lang, if s.groups[i].shut { .Unfold } else { .Fold })}", .Fold { id }, if s.groups[i].shut { "chevron.down" } else { "chevron.right" })
+    item(mut m, ".${tr(s.lang, .NewSideGroup)}", .NewGroup { path: "" }, "plus.rectangle.on.folder")
+    item(mut m, "-", .Wake)
+    if id == HOME { item(mut m, ".${tr(s.lang, .Reveal)}", .Show { path: s.home.clone() }, "magnifyingglass"); return m }
+    if !s.groups[i].path.is_empty() { item(mut m, ".${tr(s.lang, .Reveal)}", .Show { path: s.groups[i].path.clone() }, "magnifyingglass") }
+    item(mut m, ".${tr(s.lang, .RenameGroup)}", .NameGroup { id, pressed: false }, "pencil")
+    item(mut m, ".${tr(s.lang, .ChangeIcon)}", .PickIcon { what: .Group { id } }, "face.smiling")
+    let dir = s.new_place([])
+    if s.groups[i].path.is_empty() && !dir.is_empty() { item(mut m, ".${tr(s.lang, .RealFolder)} ${s.place_name(dir)}", .BackGroup { id, dir }, "folder.badge.plus") }
+    item(mut m, ".${tr(s.lang, .RemoveGroup)}", .DropGroup { id }, "minus.circle")
+    m
+}
+
+/// For the rest of the sidebar.
+pub fn side_menu(s: State) -> Vec<MenuItem> {
+    let m = new_menu(s)
+    item(mut m, "-", .Wake)
+    item(mut m, ".${tr(s.lang, .EditTheme)}", .PickTheme { id: s.spaces[s.space].id }, "paintbrush")
+    media_item(s, mut m, s.space)
+    m
+}
+
+/// For the `+` in the row of spaces. A space that is not made yet has no groups, and nor has the Trash.
+pub fn new_menu(s: State) -> Vec<MenuItem> {
+    let m: Vec<MenuItem> = []
+    item(mut m, ".${tr(s.lang, .NewSpace)}", .AskSpace, "plus.square.on.square")
+    item(mut m, "${if s.drafting() || s.in_trash() { "!" } else { "." }}${tr(s.lang, .NewSideGroup)}", .NewGroup { path: "" }, "plus.rectangle.on.folder")
+    m
+}
+
+/// For the Trash in the sidebar.
+pub fn trash_menu(s: State) -> Vec<MenuItem> {
+    let m: Vec<MenuItem> = []
+    item(mut m, ".${tr(s.lang, .Reveal)}", .FinderTrash, "magnifyingglass")
+    item(mut m, "-", .Wake)
+    item(mut m, "${if s.sync.trash == .Shut { "!" } else { "." }}${tr(s.lang, .EmptyTrash)}…", .EmptyTrash, "xmark.bin")
+    m
+}

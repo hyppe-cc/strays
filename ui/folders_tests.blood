@@ -1,0 +1,330 @@
+/// The folders above the files, and the way into them and back.
+namespace strays
+
+priv fn flow() -> ui.Id { ui.key("root").child("edge").child("body").child("files").child("main").child("grid").child("flow") }
+
+/// Two folders in the sidebar, folders in those, and one in the home folder that only Home knows.
+priv fn nested() -> State {
+    let s = State.new([Folder { path: "/u/Downloads", name: "Downloads", icon: "folder" }, Folder { path: "/u/Desktop", name: "My Desk", icon: "folder" }], .En)
+    s.home = "/u"
+    s.trash = "/u/.Trash"
+    s.spaces[0].media = false
+    let n: i64 = 0
+    for path in ["Downloads/a.jpg", "Downloads/Trip/b.jpg", "Downloads/Trip/Day 10/c.jpg", "Downloads/Trip/Day 2/d.jpg", "Downloads/Work/e.pdf", "Desktop/f.jpg", "Stuff/g.jpg", "Stuff/Old/h.jpg", ".Trash/Gone/i.jpg"] {
+        n += 1
+        let _ = s.lib.put(Found { path: "/u/$path", kind: if path.ends_with("pdf") { .Doc } else { .Photo }, size: 5, modified: 1000 - n })
+    }
+    s.refresh()
+    s
+}
+priv fn above(s: State) -> str { std.text.join(["${std.path.file_name(f.path) ?? ""}=${f.count}" for f in s.subs], " ") }
+
+test "each place shows the folders right inside it, and all the files at any depth" {
+    let s = nested()
+    assert above(s) == "Downloads=5 Desktop=1" && s.shown.len() == 6 && s.trail.is_empty()
+    send(mut s, .Enter { path: "/u/Downloads" })
+    assert above(s) == "Trip=3 Work=1" && s.shown.len() == 5 && s.trail.is_empty()
+    // Inside, that folder is where everything starts. Numbers go by their value.
+    send(mut s, .Enter { path: "/u/Downloads/Trip" })
+    assert above(s) == "Day 2=1 Day 10=1" && s.shown.len() == 3 && s.trail == ["/u/Downloads", "/u/Downloads/Trip"]
+    send(mut s, .Enter { path: "/u/Downloads/Trip/Day 2" })
+    assert s.subs.is_empty() && s.shown.len() == 1 && s.trail.len() == 3
+    // And back, with the keys on the folder it left, up to everything.
+    send(mut s, .Up)
+    assert s.query.folder == "/u/Downloads/Trip" && s.on_folder == .Some(0)
+    send(mut s, .Up)
+    send(mut s, .Up)
+    assert s.query.folder.is_empty() && s.on_folder == .Some(0)
+    send(mut s, .Up)
+    assert s.query.folder.is_empty()
+}
+
+test "Home has every folder in it, and those outside the sidebar have a way back too" {
+    let s = nested()
+    send(mut s, .Go { folder: "/u" })
+    assert above(s) == "Desktop=1 Downloads=5 Stuff=2" && s.shown.len() == 8
+    s.todo.clear()
+    send(mut s, .Enter { path: "/u/Stuff" })
+    assert above(s) == "Old=1" && s.trail == ["/u", "/u/Stuff"] && s.stand() == "/u"
+    // Nobody watches the home folder, so it is read again.
+    assert s.todo[0] is .ListHome && s.todo[1] is .ListInside
+    // One of the sidebar is itself again.
+    send(mut s, .Enter { path: "/u/Desktop" })
+    assert s.trail.is_empty() && s.stand() == "/u/Desktop"
+}
+
+test "guarded folders and the Trash stay out, and empty folders show" {
+    let s = nested()
+    s.folders.push(Folder { path: "/u/Downloads/Work", name: "Work", icon: "folder", pinned: true, hide: true })
+    s.refresh(true)
+    assert above(s) == "Downloads=4 Desktop=1"
+    send(mut s, .Enter { path: "/u/Downloads" })
+    assert above(s) == "Trip=3"
+    s.inside_of = "/u/Downloads"
+    s.inside = ["/u/Downloads/Empty", "/u/Downloads/Trip", "/u/Downloads/Work"]
+    s.refresh(true)
+    assert above(s) == "Empty=0 Trip=3"
+    // What was read of one folder says nothing of another.
+    send(mut s, .Enter { path: "/u/Desktop" })
+    assert s.subs.is_empty()
+    send(mut s, .Go { folder: "/u/.Trash" })
+    assert s.subs.is_empty() && s.trail.is_empty()
+}
+
+test "a search finds folders at any depth, and ends when one is opened" {
+    let s = nested()
+    send(mut s, .Find { text: "day" })
+    assert above(s) == "Day 2=1 Day 10=1" && s.shown.is_empty()
+    let r = rig(s)
+    let at = r.scene.rect_of(flow().child("folders").index(0).index(1)) ?? NOWHERE
+    assert at.w > 0.0 && r.scene.rect_of(flow().child("empty")).is_none()
+    click(mut r, mut s, at.x + at.w / 2.0, at.y + at.h / 2.0)
+    assert s.query.folder == "/u/Downloads/Trip/Day 10" && s.query.text.is_empty() && s.shown.len() == 1
+}
+
+test "folders are a grid above the files, also in a list, and a click goes in" {
+    for list in [false, true] {
+        let s = nested()
+        s.list = list
+        let r = rig(s)
+        let g = s.grid()
+        let one = r.scene.rect_of(flow().child("folders").index(0).index(0)) ?? NOWHERE
+        let two = r.scene.rect_of(flow().child("folders").index(0).index(1)) ?? NOWHERE
+        assert one.x == g.left && one.y == g.top - g.head && one.h == g.fold_h && two.y == one.y && two.x > one.x + one.w
+        assert g.folder_at(two.x + 5.0, two.y + 5.0, 0.0) == .Some(1) && g.at(two.x + 5.0, two.y + 5.0, 0.0) == .None
+        // The files start right under them, where clicks look for them.
+        let file = r.scene.rect_of(flow().child("rows").index(0).index(0)) ?? NOWHERE
+        assert file.y == g.top + g.lead && file.y > one.y + one.h && g.at(file.x + 5.0, file.y + 5.0, 0.0) == .Some(0)
+        if list {
+            let head = r.scene.rect_of(flow().child("head")) ?? NOWHERE
+            assert head.y == one.y + g.lead && head.y + head.h == file.y
+        }
+        click(mut r, mut s, one.x + 60.0, one.y + 20.0)
+        assert s.query.folder == "/u/Downloads" && !s.banding && s.list == list
+        // The way back is in reach.
+        let trip = r.scene.rect_of(flow().child("folders").index(0).index(0)) ?? NOWHERE
+        click(mut r, mut s, trip.x + 60.0, trip.y + 20.0)
+        assert s.trail.len() == 2
+        let step = r.scene.rect_of(ui.key("root").child("edge").child("body").child("files").child("trail").child("step 1")) ?? NOWHERE
+        assert step.w > 0.0
+        click(mut r, mut s, step.x + 5.0, step.y + step.h / 2.0)
+        assert s.query.folder == "/u/Downloads" && s.trail.is_empty()
+    }
+}
+
+test "folders scroll away with the files, and everything stays where clicks look for it" {
+    for list in [false, true] {
+        let s = nested()
+        s.list = list
+        for i in 0..60 { let _ = s.lib.put(Found { path: "/u/Downloads/F$i/x$i.jpg", kind: .Photo, size: 1, modified: 1 }) }
+        s.query.folder = "/u/Downloads"
+        s.refresh(true)
+        let r = rig(s)
+        let g = s.grid()
+        assert s.subs.len() == 62 && g.lead > g.view_h
+        for y in [0.0f32, 100.0, g.lead - 200.0, g.lead - 10.0, g.lead, g.lead + 90.0, g.max_scroll()] {
+            input(mut r, mut s, .Key { key: .Home })
+            assert s.scroll == 0.0
+            if y > 0.0 { input(mut r, mut s, .Wheel { x: g.left + 5.0, y: g.top + 40.0, dy: y }) }
+            assert s.scroll == g.clamp(y)
+            for i in 0..g.folders {
+                let at = r.scene.rect_of(flow().child("folders").index(i / g.fold_cols).index(i)) ?? NOWHERE
+                if at.w == 0.0 || at.y < g.top || at.y + 10.0 > g.top - g.head + g.above(s.scroll) { continue }
+                assert g.folder_at(at.x + 5.0, at.y + 5.0, s.scroll) == .Some(i)
+            }
+            for i in 0..g.count {
+                let at = r.scene.rect_of(flow().child("rows").index(i / g.cols).index(i)) ?? NOWHERE
+                if at.w == 0.0 || at.y < g.top || at.y + 5.0 > g.top + g.view_h { continue }
+                assert g.at(at.x + 5.0, at.y + 5.0, s.scroll) == .Some(i)
+            }
+        }
+    }
+}
+
+test "arrows reach the folders from the first files, and Return goes in" {
+    let s = nested()
+    let r = rig(s)
+    // As ever, the first arrow is for the files.
+    input(mut r, mut s, .Key { key: .Down })
+    assert s.cursor_at == 0 && s.on_folder.is_none()
+    input(mut r, mut s, .Key { key: .Up })
+    assert s.on_folder == .Some(0) && s.cursor.is_empty() && s.picked.is_empty()
+    input(mut r, mut s, .Key { key: .Right })
+    assert s.on_folder == .Some(1)
+    input(mut r, mut s, .Key { key: .Down })
+    assert s.on_folder.is_none() && s.cursor_at == 0
+    input(mut r, mut s, .Key { key: .Up })
+    input(mut r, mut s, .Key { key: .Enter })
+    assert s.query.folder == "/u/Downloads" && s.on_folder.is_none() && !s.viewing
+    input(mut r, mut s, .Key { key: .Up, mods: ui.Mods { cmd: true } })
+    assert s.query.folder.is_empty() && s.on_folder == .Some(0)
+    input(mut r, mut s, .Key { key: .Escape })
+    assert s.on_folder.is_none()
+}
+
+test "while selecting, a click on a folder loses nothing, and a drag over the files still picks" {
+    let s = nested()
+    send(mut s, .Selecting { on: true })
+    let r = rig(s)
+    let g = s.grid()
+    click(mut r, mut s, g.left + g.tile / 2.0, g.top + g.lead + 30.0)
+    assert s.picked.len() == 1
+    click(mut r, mut s, g.left + 60.0, g.top + 20.0)
+    assert s.query.folder.is_empty() && s.picked.len() == 1 && s.selecting
+    assert !s.may_band(Spot { x: g.left + 60.0, y: g.top + 20.0 }) && s.may_band(Spot { x: g.left - 6.0, y: g.top + 20.0 })
+    send(mut s, .Band { from: Spot { x: g.left - 6.0, y: g.top + 5.0 }, to: Spot { x: g.left + g.tile, y: g.top + 30.0 } })
+    assert s.picked.len() == 1
+    send(mut s, .Band { from: Spot { x: g.left - 6.0, y: g.top + 5.0 }, to: Spot { x: g.left + g.tile * 2.0, y: g.top + g.lead + 30.0 } })
+    assert s.picked.len() == 2
+}
+
+test "a space comes back to the folder inside a folder it was showing" {
+    let s = nested()
+    s.spaces.push(Space { id: 2, name: "Work", emoji: "💼" })
+    send(mut s, .Enter { path: "/u/Downloads/Trip" })
+    send(mut s, .ToSpace { at: 1 })
+    assert s.subs.is_empty() && s.trail.is_empty() && s.query.folder.is_empty()
+    send(mut s, .ToSpace { at: 0 })
+    assert s.query.folder == "/u/Downloads/Trip" && s.trail.len() == 2
+}
+
+priv fn path_names(s: State) -> str { std.text.join([if p.is_empty() { "All" } else { s.place_name(p) } for p in s.path()], " > ") }
+
+test "the path is always at the bottom, and each step of it goes there" {
+    let s = nested()
+    let r = rig(s)
+    let files = ui.key("root").child("edge").child("body").child("files")
+    let bar = r.scene.rect_of(files.child("trail")) ?? NOWHERE
+    assert path_names(s) == "All" && bar.y + bar.h == s.win_h - EDGE && s.grid().top + s.grid().view_h == bar.y - 1.0
+    send(mut s, .Enter { path: "/u/Downloads" })
+    assert path_names(s) == "All > Downloads"
+    send(mut s, .Enter { path: "/u/Downloads/Trip/Day 2" })
+    assert path_names(s) == "All > Downloads > Trip > Day 2"
+    send(mut s, .Selecting { on: true })
+    r = rig(s)
+    let foot = r.scene.rect_of(files.child("foot")) ?? NOWHERE
+    let low = r.scene.rect_of(files.child("trail")) ?? NOWHERE
+    assert low.y == bar.y && foot.y + foot.h == bar.y - 1.0
+    send(mut s, .Selecting { on: false })
+    r = rig(s)
+    let all = r.scene.rect_of(files.child("trail").child("step 0")) ?? NOWHERE
+    click(mut r, mut s, all.x + 5.0, all.y + 5.0)
+    assert s.query.folder.is_empty()
+    send(mut s, .Go { folder: s.trash.clone() })
+    assert path_names(s) == "Trash"
+}
+
+test "back and forward change the space over the sidebar, and the folder over the files" {
+    let s = nested()
+    let (side, main) = (SIDE_W - 1.0, SIDE_W + 1.0)
+    s.spaces.push(Space { id: 2, name: "Work", emoji: "💼" })
+    send(mut s, .Side { x: main, by: -1 })
+    assert s.query.folder.is_empty() && !s.in_trash()
+    send(mut s, .Enter { path: "/u/Downloads" })
+    send(mut s, .Enter { path: "/u/Downloads/Trip" })
+    send(mut s, .Go { folder: "/u/Desktop" })
+    send(mut s, .Side { x: main, by: -1 })
+    assert s.query.folder == "/u/Downloads/Trip"
+    send(mut s, .Side { x: main, by: -1 })
+    send(mut s, .Side { x: main, by: 1 })
+    assert s.query.folder == "/u/Downloads/Trip" && s.space == 0
+    // Each space has its own, which other spaces leave alone.
+    send(mut s, .Side { x: side, by: 1 })
+    assert s.space == 1 && s.behind.is_empty() && s.ahead.is_empty()
+    send(mut s, .Side { x: main, by: -1 })
+    assert s.space == 1
+    send(mut s, .Side { x: side, by: -1 })
+    assert s.space == 0 && s.query.folder == "/u/Downloads/Trip"
+    send(mut s, .Side { x: main, by: 1 })
+    assert s.query.folder == "/u/Desktop"
+    send(mut s, .Side { x: main, by: 1 })
+    assert s.query.folder == "/u/Desktop"
+    // Somewhere new, there is nothing ahead.
+    send(mut s, .Side { x: main, by: -1 })
+    send(mut s, .Go { folder: "" })
+    assert s.ahead.is_empty()
+    // Out of the Trash it goes to the folder that was there.
+    send(mut s, .Side { x: main, by: -1 })
+    send(mut s, .Side { x: side, by: -1 })
+    assert s.in_trash()
+    send(mut s, .Side { x: main, by: -1 })
+    assert !s.in_trash() && s.query.folder == "/u/Downloads/Trip"
+}
+
+test "back leaves the viewer first, and skips a folder that left" {
+    let s = nested()
+    send(mut s, .Peek { path: "/u/Stuff" })
+    s.home = ""
+    send(mut s, .Enter { path: "/u/Downloads" })
+    send(mut s, .Move { dx: 0, dy: 1, extend: false })
+    send(mut s, .View)
+    assert s.viewing
+    send(mut s, .StepPlace { by: -1 })
+    assert !s.viewing && s.query.folder == "/u/Downloads"
+    send(mut s, .CloseFolder { path: "/u/Stuff" })
+    send(mut s, .StepPlace { by: -1 })
+    assert s.query.folder.is_empty()
+}
+
+test "closing a folder leaves the ones inside it too" {
+    let s = nested()
+    send(mut s, .Peek { path: "/u/Stuff" })
+    send(mut s, .Enter { path: "/u/Stuff/Old" })
+    assert s.trail == ["/u/Stuff", "/u/Stuff/Old"]
+    send(mut s, .CloseFolder { path: "/u/Stuff" })
+    assert s.query.folder.is_empty()
+}
+
+test "going up from an empty folder waits for the disk to put the keys on it" {
+    let s = nested()
+    send(mut s, .Enter { path: "/u/Downloads/Empty" })
+    send(mut s, .Up)
+    assert s.query.folder == "/u/Downloads" && s.on_folder.is_none()
+    s.inside_of = "/u/Downloads"
+    s.inside = ["/u/Downloads/Empty"]
+    s.refresh(true)
+    assert s.on_folder == .Some(0)
+    send(mut s, .OpenIt)
+    assert s.query.folder == "/u/Downloads/Empty" && !s.viewing
+    // Whoever went on with a file meanwhile stays there.
+    s.inside_of = ""
+    send(mut s, .Up)
+    send(mut s, .Move { dx: 0, dy: 1, extend: false })
+    s.inside_of = "/u/Downloads"
+    s.refresh(true)
+    assert s.on_folder.is_none() && s.cursor_at == 0 && !s.cursor.is_empty()
+}
+
+test "the colour of a folder says what it mostly holds, and its words can be read" {
+    let s = State.new([Folder { path: "/u/D", name: "D", icon: "folder" }], .En)
+    s.spaces[0].media = false
+    for path in ["Trip/a.jpg", "Trip/b.mov", "Trip/c.png", "Trip/sub/d.txt", "Bills/a.pdf", "Mixed/a.pdf", "Mixed/a.jpg", "shop/a.jpg"] {
+        let _ = s.lib.put(Found { path: "/u/D/$path", kind: kind_of(path) ?? .Other, size: 5, modified: path.len().to_i64(), project: path.starts_with("shop") })
+    }
+    s.lib.set_up("/u", [Setup { dir: "/u/D/shop", project: true }])
+    send(mut s, .Go { folder: "/u/D" })
+    assert ["${std.path.file_name(s.subs[i].path) ?? ""} ${s.fold_hue(i).at()} ${s.subs[i].newest}" for i in 0..s.subs.len()] == ["Bills 3 11", "Mixed 0 11", "shop 1 10", "Trip 2 14"]
+    for h in [FoldHue.Any, .Dev, .Media, .Docs] { assert h.at() < FOLD_HUES }
+}
+
+test "the button on a folder opens its menu and does not go in" {
+    let s = nested()
+    let r = rig(s)
+    let b = s.grid().fold_more(1, s.scroll)
+    click(mut r, mut s, b.x + b.w / 2.0, b.y + b.h / 2.0)
+    assert s.query.folder.is_empty() && s.todo[s.todo.len() - 1] is .SubMenu { at } && at == 1
+    // While selecting it is not there.
+    s.todo.clear()
+    send(mut s, .Selecting { on: true })
+    let again = rig(s)
+    click(mut again, mut s, b.x + b.w / 2.0, b.y + b.h / 2.0)
+    assert s.query.folder.is_empty()
+    for t in s.todo { assert !(t is .SubMenu { .. }) }
+}
+
+test "how long ago reads well in both languages" {
+    let day: i64 = 86_400_000_000_000
+    assert updated_text(.En, 0, day) == "Updated 1 day ago" && updated_text(.Es, 0, 3 * day) == "Actualizado hace 3 días"
+    assert updated_text(.Es, 0, 70 * day) == "Actualizado hace 2 meses" && updated_text(.En, 0, 800 * day) == "Updated 2 years ago"
+    assert updated_text(.En, 5 * day, day) == "Updated just now" && updated_text(.En, 0, day / 24 * 5) == "Updated 5 hours ago"
+}

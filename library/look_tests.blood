@@ -1,0 +1,53 @@
+namespace strays
+
+priv fn fill_sample(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for name in ["shot 10.png", "shot 2.png", "Clip.mp4", "notes.md", "film.mkv", "data.json", "deep/b.jpg", "deep/a.pdf", "node_modules/x.png"] {
+        put(std.path.join(root, name))?
+    }
+}
+
+priv fn sight_names(s: Sight, root: str) -> Vec<str> { [std.path.relative(root, f.path) for f in s.files] }
+
+test "a folder shows everything Strays can show in it, folder by folder" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("strays")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        fill_sample(root)?
+        let s = look_into([root.clone()], [])
+        assert sight_names(s, root) == ["Clip.mp4", "shot 2.png", "shot 10.png", "deep/a.pdf", "deep/b.jpg"]
+        assert s.at == 0 && s.base == root
+        // Folders kept apart stay out.
+        assert look_into([root.clone()], [std.path.join(root, "deep")]).files.len() == 3
+        assert look_into([std.path.join(root, "gone")], []).files.is_empty()
+    }
+}
+
+test "one file shows among its neighbours, and several by themselves" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("strays")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        fill_sample(root)?
+        let ten = std.path.join(root, "shot 10.png")
+        let clip = std.path.join(root, "Clip.mp4")
+        for named in [false, true] {
+            let paths: Vec<str> = if named { [ten.clone(), root.clone()] } else { [ten.clone()] }
+            let s = look_into(paths, [])
+            assert sight_names(s, root) == ["Clip.mp4", "shot 2.png", "shot 10.png"] && s.at == 2 && s.base == root
+        }
+        // What was asked for shows even when Strays only has its icon.
+        let note = look_into([std.path.join(root, "notes.md")], [])
+        assert note.files.len() == 4 && note.files[note.at].kind == .Doc
+        let both = look_into([ten.clone(), clip.clone()], [])
+        assert sight_names(both, root) == ["shot 10.png", "Clip.mp4"] && both.base.is_empty()
+    }
+}
+
+test "names order as in Finder" {
+    assert natural("shot 2", "shot 10") == .Less
+    assert natural("a", "a/b") == .Less
+    assert natural("img007", "img7") != .Equal && natural("img007", "img8") == .Less
+    assert natural("b1", "a2") == .Greater && natural("x", "x") == .Equal
+    assert natural("99999999999999999999998", "99999999999999999999999") == .Less
+}

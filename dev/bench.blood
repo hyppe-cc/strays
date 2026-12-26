@@ -1,0 +1,32 @@
+/// Times the library with 100,000 files: `blood run --release strays.bench.main`.
+namespace strays.bench
+
+priv fn ms(from: u64) -> u64 { (std.perf.now_ns() - from) / 1_000_000 }
+
+pub fn main() {
+    provide { std.sys.Host } {
+        let l = strays.Library.new()
+        let t = std.perf.now_ns()
+        for i in 0u64..100_000 {
+            let ext = if i % 5 == 0 { "mov" } else if i % 7 == 0 { "pdf" } else { "jpg" }
+            let path = "/Users/someone/Pictures/Trip ${i / 200}/IMG_$i.$ext"
+            let _ = l.put(strays.Found { path, kind: strays.kind_of(path) ?? .Doc, size: i * 37 % 900_001, modified: (i * 7919 % 1_000_003).to_i64() })
+        }
+        std.sys.Stdio.eprintln("build ${ms(t)} ms")
+        t = std.perf.now_ns()
+        let raw = strays.encode_library(l, 1, "j", [], [])
+        std.sys.Stdio.eprintln("encode ${ms(t)} ms, ${raw.len()} bytes")
+        t = std.perf.now_ns()
+        let back = strays.decode_library(raw) catch { strays.Damaged { .. } => { return } }
+        std.sys.Stdio.eprintln("decode ${ms(t)} ms")
+        t = std.perf.now_ns()
+        let all = back.library.select(strays.Query {})
+        std.sys.Stdio.eprintln("select newest ${ms(t)} ms, ${all.len()} files")
+        t = std.perf.now_ns()
+        let hits = back.library.select(strays.Query { text: "img_99" })
+        std.sys.Stdio.eprintln("search ${ms(t)} ms, ${hits.len()} files")
+        t = std.perf.now_ns()
+        let named = back.library.select(strays.Query { sort: .Name })
+        std.sys.Stdio.eprintln("select by name ${ms(t)} ms, ${named.len()} files")
+    }
+}

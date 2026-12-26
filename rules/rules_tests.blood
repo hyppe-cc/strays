@@ -1,0 +1,127 @@
+namespace strays
+
+priv fn put(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.Fs.write(path, std.bytes.of_str("x"))?
+}
+
+/// What a listing finds; what lies in a project only when asked for.
+priv fn listed_names(r: Rules, root: str, projects: bool = false) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    let _ = list_tree(r, root, mut []) { batch =>
+        for f in batch { if projects || !f.project { names.push(std.path.relative(root, f.path)) } }
+        true
+    }
+    names.sort()
+    names
+}
+
+test "a listing has every file, knows which lie in a project, and leaves out app data and what tools make" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("strays")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        for p in ["a.jpg", "trip/b.mov", "trip/notes.txt", "code/package.json", "code/assets/logo.png", "code/readme.md",
+                  "Cache/c.jpg", "Lib.photoslibrary/d.jpg", ".hidden/e.jpg", "Tool.app/f.png", "trip/main.swift", "trip/target/t.txt", "code/target/x.png", "trip/.DS_Store", "trip/film.mkv.part"] {
+            put(std.path.join(root, p))?
+        }
+        let r = Rules { roots: [root.clone()] }
+        // An app is one file, and only in a project is `target` what a tool made.
+        assert listed_names(r, root) == ["Tool.app", "a.jpg", "trip/b.mov", "trip/main.swift", "trip/notes.txt", "trip/target/t.txt"]
+        assert listed_names(r, root, true).len() == 9 && listed_names(r, std.path.join(root, "code"), true) == ["assets/logo.png", "package.json", "readme.md"]
+        assert project_at(r, std.path.join(root, "trip")) == .Some(false)
+        assert project_at(r, std.path.join(root, "code/assets")) == .Some(true)
+        assert project_at(r, std.path.join(root, "code/target")) == .None
+        assert project_at(r, std.path.join(root, "Lib.photoslibrary")) == .None
+        assert project_at(r, "/somewhere/else") == .None
+    }
+}
+
+test "a .strays file takes part of a project out of it, and ignore beats include" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("strays")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        for p in ["code/.git/x", "code/logo.png", "code/art/no.png", "code/out/final.mp4", "code/out/raw/r.mp4", "code/out/raw/keep/k.mp4",
+                  "code/jobs/a/stills/1.png", "code/jobs/b/stills/2.png", "code/jobs/b/other/3.png"] { put(std.path.join(root, p))? }
+        let r = Rules { roots: [root.clone()] }
+        assert listed_names(r, root).is_empty()
+        std.sys.write_text(std.path.join(root, "code/.strays"), "# mine\ninclude out/\nIGNORE ./out/raw\ninclude out/raw/keep\ninclude jobs/*/stills\ninclude ../..\ninclude /etc\n")?
+        assert listed_names(r, root) == ["code/jobs/a/stills/1.png", "code/jobs/b/stills/2.png", "code/out/final.mp4"]
+        assert listed_names(r, std.path.join(root, "code/jobs/b")) == ["stills/2.png"]
+        assert project_at(r, std.path.join(root, "code/out")) == .Some(false)
+        assert project_at(r, std.path.join(root, "code/out/raw")) == .None
+        assert project_at(r, std.path.join(root, "code/art")) == .Some(true)
+        assert project_at(r, std.path.join(root, "code")) == .Some(true)
+    }
+}
+
+test "a chosen folder counts as its own wherever it is, and brings nothing hidden along" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("strays")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        for p in ["code/.git/x", "code/a.png", "code/art/b.png", ".vault/deep/c.png", ".vault/d.png"] { put(std.path.join(root, p))? }
+        let r = Rules { roots: [root.clone(), std.path.join(root, "code/art"), std.path.join(root, ".vault/deep")] }
+        assert listed_names(r, root) == [".vault/deep/c.png", "code/art/b.png"]
+        assert project_at(r, std.path.join(root, ".vault/deep")) == .Some(false)
+        assert project_at(r, std.path.join(root, ".vault")) == .None
+    }
+}
+
+test "a project is found by what is in it, never in the folders of macOS themselves" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("strays")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        for p in ["package.json", "shop/composer.json", "shop/packages/ui/package.json", "site/index.html", "Notes/Notes.xcodeproj/x", "own/.git/HEAD"] { put(std.path.join(root, p))? }
+        std.sys.write_text(std.path.join(root, ".strays"), "# mine\nOpen with  Visual Studio Code \n")?
+        let own = std.path.join(root, "own")
+        let r = Rules { roots: [root.clone(), own.clone()], plain: [root.clone()] }
+        let found: Vec<Setup> = []
+        let _ = list_tree(r, root, mut found) { _ => true }
+        found.sort_by { a, b => a.dir.cmp(b.dir) }
+        assert ["${if s.project { "+" } else { "" }}${if s.chosen { "*" } else { "" }}${std.path.file_name(s.dir) ?? ""}" for s in found if s.dir != root] == ["+Notes", "+*own", "+shop"]
+        assert found[0].dir == root && !found[0].project && found[0].app == "Visual Studio Code"
+        // With this line, everything right inside is one too.
+        std.sys.write_text(std.path.join(root, ".strays"), "projects")?
+        let all: Vec<Setup> = []
+        let _ = list_tree(r, root, mut all) { _ => true }
+        assert [s.dir.clone() for s in all if s.project].contains(std.path.join(root, "site"))
+    }
+}
+
+test "naming an app changes one line and leaves the rest" {
+    assert with_app("", "Zed") == "open with Zed\n" && with_app("# a\nignore x", "Zed") == "# a\nignore x\nopen with Zed\n"
+    assert with_app("Open With Code\nignore x\n", "Zed") == "open with Zed\nignore x\n"
+    assert with_app("a\nopen with Zed\nb\n", "") == "a\nb\n" && with_app("ignore x\n", "") == "ignore x\n"
+}
+
+test "patterns match names the way a shell does" {
+    for (p, n) in [("*", "a"), ("a*c", "abbc"), ("*.x*", "a.b.xy"), ("?-[0-9]", "ñ-7"), ("[!a]b", "cb"), ("[]", "[]"), ("día*", "día 1")] { assert matches(p, n) }
+    for (p, n) in [("a*c", "abd"), ("?", ""), ("?", "ab"), ("[0-9]", "a"), ("[!a]b", "ab")] { assert !matches(p, n) }
+}
+
+test "a folder that cannot be read says so" {
+    provide { std.sys.Host } { assert !list_tree(Rules { roots: ["/no/such/folder"] }, "/no/such/folder", mut []) { _ => true } }
+}
+
+test "is_under compares whole folder names" {
+    assert is_under("/a/b", "/a")
+    assert is_under("/a", "/a")
+    assert !is_under("/ab", "/a")
+}
+
+test "the folders right inside one show when files in them would, empty ones too" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("strays")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        for p in ["a.jpg", "trip/day/b.mov", "code/package.json", "code/logo.png", ".hidden/e.jpg", "Tool.app/f.png", "Library/x.jpg"] { put(std.path.join(root, p))? }
+        std.sys.Fs.make_dir_all(std.path.join(root, "empty"))?
+        let found = folders_in(Rules { roots: [root.clone()], skip: [std.path.join(root, "Library")] }, root)
+        found.sort()
+        assert [std.path.relative(root, p) for p in found] == ["code", "empty", "trip"]
+        assert folders_in(Rules { roots: [root.clone()] }, std.path.join(root, "trip")) == [std.path.join(root, "trip/day")]
+    }
+}

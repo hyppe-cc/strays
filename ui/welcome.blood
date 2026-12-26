@@ -1,0 +1,55 @@
+/// The welcome: what it says, and what follows from what people choose there. `strays_intro.m` draws it.
+namespace strays
+
+/// How many of the first folders get a switch to make them live.
+const SWITCHES: u64 = 2
+/// How many files it shows once it can see some.
+const SAMPLES: u64 = 7
+
+/// The words in the order the bridge knows, then each folder of the system as "symbol/Name", with "+" when it is live.
+pub fn State.welcome_words(s: State) -> Vec<str> {
+    let order: [Text; 19] = [
+        .Tagline, .GetStarted, .StaysHere, .Skip, .SoundOn, .SoundOff
+        .Access, .AccessWhy, .AllowAccess, .NotNow, .WrongFolder, .FoundOne, .Found, .FoundWhy, .Continue
+        .LiveTitle, .LiveWhy, .LiveHint, .OpenStrays
+    ]
+    let out: Vec<str> = [tr(s.lang, t) for t in order]
+    for f in s.folders {
+        if !f.system() { continue }
+        out.push("${if f.live { "+" } else { "" }}${f.icon}/${f.name}")
+    }
+    out
+}
+
+/// Reading folders makes macOS ask for permission, so it waits while the welcome has not explained why.
+pub fn State.holds_back(s: State) -> bool { s.welcoming && !s.home_allowed }
+
+/// A few of the files found so far that are worth looking at.
+pub fn State.samples(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    // A document looks like a blank page when it is this small, so it only fills in.
+    for docs in [false, true] {
+        for i in 0..s.shown.len() {
+            if out.len() == SAMPLES { break }
+            let k = s.kind_at(i)
+            if if docs { k is .Doc } else { k is .Photo | .Video } { out.push(s.path_at(i)) }
+        }
+    }
+    out
+}
+
+/// It ended. The switches count only when they were seen.
+fn end_welcome(mut s: State, live: Option<u64>) {
+    s.welcoming = false
+    s.welcomed = true
+    s.todo.push(.Keep)
+    let .Some(bits) = live else { return }
+    // Only the first space has the folders of the system.
+    s.to_space(0)
+    let i: u64 = 0
+    for f in mut s.folders {
+        if !f.system() || i == SWITCHES { continue }
+        f.live = bits >> i & 1 == 1
+        i += 1
+    }
+}

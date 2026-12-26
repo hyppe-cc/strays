@@ -1,0 +1,32 @@
+namespace strays
+
+priv fn want(path: str, modified: i64 = 1) -> Wanted { Wanted { path: path.clone(), modified, crop: 1 } }
+
+test "a preview is asked for once, again when the file changes, and cancelled when it scrolls away" {
+    let p = Pics.new(2)
+    let next: u64 = 0
+    let (send, stop) = p.plan([want("a"), want("b")], 320, mut next)
+    assert send == [(1, 0), (2, 1)] && stop.is_empty()
+    let _ = p.arrived(1, ui.ImageId.none(), 10.0, 10.0)
+    let (again, _) = p.plan([want("a"), want("b")], 320, mut next)
+    assert again.is_empty()
+    let (changed, _) = p.plan([want("a", 2), want("b")], 320, mut next)
+    assert changed == [(3, 0)]
+    let (_, gone) = p.plan([want("a", 2)], 320, mut next)
+    assert gone == [2] && !p.expects(2) && p.expects(3)
+    let (back, _) = p.plan([want("a", 2), want("b")], 320, mut next)
+    assert back.len() == 1
+}
+
+test "the cache forgets what was seen longest ago, never what is on screen" {
+    let p = Pics.new(2)
+    let next: u64 = 0
+    let _ = p.plan([want("a")], 320, mut next)
+    let _ = p.plan([want("b")], 320, mut next)
+    let _ = p.plan([want("c")], 320, mut next)
+    let _ = p.trim()
+    assert !p.map.contains("a") && p.map.contains("b") && p.map.contains("c")
+    let _ = p.plan([want("d"), want("e"), want("f")], 320, mut next)
+    let _ = p.trim()
+    assert p.map.len() == 3
+}

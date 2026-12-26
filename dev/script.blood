@@ -1,0 +1,255 @@
+/// Development only: `STRAYS_SCRIPT` drives the app and saves pictures of its own window.
+/// Steps run one per second, separated by commas, such as `view,shot:/tmp/a.png,next,close`.
+/// `peeked:` before a step sends it to the preview window. A script that starts with `open:` begins as Finder would.
+namespace strays
+
+/// False in what is released: `tools/release.sh` turns it off in its own copy of the source. No test switch works then.
+pub const DEV: bool = true
+
+/// A test switch from the environment, such as `STRAYS_ROOTS`.
+pub fn test_switch(name: str) -> Option<str> needs { std.sys.Env } { if DEV { std.sys.Env.var(name) } else { .None } }
+
+pub enum ScriptStep {
+    Send { msg: Msg }
+    Shot { path: str }
+    /// The live panel: a picture of it, or a real press on it.
+    ShotPanel { path: str }
+    PressPanel { x: f32, y: f32, mods: u32 }
+    HideMain
+    Welcome
+    /// In the welcome: a switch, -1 for the main button, -2 for Skip.
+    WelcomePress { which: i32 }
+    /// `count` pictures, one each `every` milliseconds, as PATH-MILLISECONDS.png, `of` the main window, the welcome or the floating panel.
+    Film { path: str, count: u32, every: u32, of: str }
+    Answer { yes: bool }
+    /// What to call the next new folder.
+    Name { text: str }
+    /// A real press at one point, let go at another. `mods`: 1 = Command, 2 = Shift, 4 = twice.
+    Press { x: f32, y: f32, to_x: f32, to_y: f32, mods: u32 }
+    Hover { x: f32, y: f32 }
+    /// A side button of the mouse, that far from the left: over the sidebar unless it says so.
+    Side { forward: bool, x: f32 }
+    /// The emoji picker: a picture of it, a real press on it, text for its search, or a key.
+    ShotEmoji { path: str }
+    PressEmoji { x: f32, y: f32 }
+    KeyEmoji { chars: str, code: u32 }
+    /// The same for the editor of a theme, with drags.
+    ShotTheme { path: str }
+    PressTheme { x: f32, y: f32, to_x: f32, to_y: f32 }
+    KeyTheme { chars: str, code: u32 }
+    Key { chars: str, code: u32, mods: u32 }
+    /// Choose from the sort menu, counting from 1.
+    Choose { item: u32 }
+    /// A picture of the menu, a press on it, or a key.
+    ShotMenu { path: str }
+    PressMenu { x: f32, y: f32 }
+    KeyMenu { chars: str, code: u32 }
+    /// Take a picture of the next menu that opens, and choose from it, counting from 0.
+    NextMenu { item: u32, path: str }
+    /// What Finder does when it opens files with Strays.
+    FromFinder { paths: Vec<str> }
+    /// Print where the window is and what the app shows.
+    Say
+    Wait
+    Quit
+}
+
+/// Real macOS events for our own window, from `strays_dev.m`.
+pub extern service Dev {
+    fn press(host: u64, x: f32, y: f32, to_x: f32, to_y: f32, mods: u32) = "strays_dev_press"
+    fn hover(host: u64, x: f32, y: f32) = "strays_dev_hover"
+    fn side(host: u64, forward: u32, x: f32) = "strays_dev_side"
+    fn key(host: u64, chars: [u8], code: u32, mods: u32) = "strays_dev_key"
+    fn aside(host: u64) = "strays_dev_aside"
+    fn place(host: u64, mut x: f32, mut y: f32) = "strays_dev_place"
+    fn choose(host: u64, item: u32) = "strays_dev_choose"
+    fn next_menu(item: u32, path: [u8]) = "strays_dev_next_menu"
+    fn intro_press(which: i32) = "strays_intro_press"
+    fn film(host: u64, path: [u8], count: u32, every: u32) = "strays_dev_film"
+    fn shot(host: u64, path: [u8]) = "strays_dev_shot"
+}
+
+/// The numbers in "10/20/-3".
+priv fn numbers(text: str) -> Vec<f32> { [(std.num.parse_f64(p) ?? 0.0).to_f32() for p in text.split("/")] }
+
+pub fn script_step(s: State, text: str) -> ScriptStep {
+    let at = text.find(":") ?? text.len()
+    let word: str = text[..at].clone()
+    let rest: str = if at < text.len() { text[at + 1..].clone() } else { "" }
+    if word == "open" { return .FromFinder { paths: rest.split("+") } }
+    if word == "shot" { return .Shot { path: rest } }
+    if word == "panel" { return .ShotPanel { path: rest } }
+    if word == "paneltap" || word == "panelmenu" {
+        let n = numbers(rest)
+        return .PressPanel { x: n[0], y: n[1], mods: if word == "paneltap" { 0 } else { 16 } }
+    }
+    if word == "welcome" { return .Welcome }
+    if word == "welcomepress" { return .WelcomePress { which: -1 } }
+    if word == "welcomeskip" { return .WelcomePress { which: -2 } }
+    if word == "welcomeswitch" { return .WelcomePress { which: numbers(rest)[0].to_i32() } }
+    // film:PATH>24/50
+    if word == "film" || word == "introfilm" || word == "panelfilm" {
+        let at = rest.find(">") ?? 0
+        let n = numbers(rest[at + 1..])
+        return .Film { path: rest[..at].clone(), count: n[0].to_u32(), every: n[1].to_u32(), of: word }
+    }
+    if word == "hidemain" { return .HideMain }
+    if word == "quit" { return .Quit }
+    if word == "say" { return .Say }
+    if word == "tap" || word == "cmdtap" || word == "shifttap" {
+        let n = numbers(rest)
+        return .Press { x: n[0], y: n[1], to_x: n[0], to_y: n[1], mods: if word == "tap" { 0 } else if word == "cmdtap" { 1 } else { 2 } }
+    }
+    if word == "twice" { let n = numbers(rest); return .Press { x: n[0], y: n[1], to_x: n[0], to_y: n[1], mods: 4 } }
+    if word == "drag" { let n = numbers(rest); return .Press { x: n[0], y: n[1], to_x: n[2], to_y: n[3], mods: 0 } }
+    if word == "righttap" { let n = numbers(rest); return .Press { x: n[0], y: n[1], to_x: n[0], to_y: n[1], mods: 16 } }
+    if word == "slowdrag" { let n = numbers(rest); return .Press { x: n[0], y: n[1], to_x: n[2], to_y: n[3], mods: 8 } }
+    if word == "hover" { let n = numbers(rest); return .Hover { x: n[0], y: n[1] } }
+    if word == "back" || word == "forward" { return .Side { forward: word == "forward", x: if rest.is_empty() { 100.0 } else { numbers(rest)[0] } } }
+    if word == "emojishot" { return .ShotEmoji { path: rest } }
+    if word == "emojitap" { let n = numbers(rest); return .PressEmoji { x: n[0], y: n[1] } }
+    if word == "emojitype" { return .KeyEmoji { chars: rest, code: 0 } }
+    if word == "emojikey" { return .KeyEmoji { chars: "", code: numbers(rest)[0].to_u32() } }
+    if word == "themeshot" { return .ShotTheme { path: rest } }
+    if word == "themetap" { let n = numbers(rest); return .PressTheme { x: n[0], y: n[1], to_x: n[0], to_y: n[1] } }
+    if word == "themedrag" { let n = numbers(rest); return .PressTheme { x: n[0], y: n[1], to_x: n[2], to_y: n[3] } }
+    if word == "themetype" { return .KeyTheme { chars: rest, code: 0 } }
+    if word == "themekey" { return .KeyTheme { chars: "", code: numbers(rest)[0].to_u32() } }
+    if word == "ctrl" { return .Key { chars: rest, code: 0, mods: 32 } }
+    if word == "type" { return .Key { chars: rest, code: 0, mods: 0 } }
+    if word == "cmd" { return .Key { chars: rest, code: 0, mods: 1 } }
+    if word == "esc" { return .Key { chars: "\u{1b}", code: 53, mods: 0 } }
+    if word == "choose" { return .Choose { item: numbers(rest)[0].to_u32() } }
+    if word == "menushot" { return .ShotMenu { path: rest } }
+    if word == "menutap" { let n = numbers(rest); return .PressMenu { x: n[0], y: n[1] } }
+    if word == "menutype" { return .KeyMenu { chars: rest, code: 0 } }
+    if word == "menukey" { return .KeyMenu { chars: "", code: numbers(rest)[0].to_u32() } }
+    if word == "nextmenu" { let at = rest.find(">") ?? 0; return .NextMenu { item: numbers(rest[..at])[0].to_u32(), path: rest[at + 1..].clone() } }
+    if word == "cmdkey" { return .Key { chars: "", code: numbers(rest)[0].to_u32(), mods: 1 } }
+    if word == "key" { return .Key { chars: "", code: numbers(rest)[0].to_u32(), mods: 0 } }
+    if word == "yes" || word == "no" { return .Answer { yes: word == "yes" } }
+    if word == "name" { return .Name { text: rest } }
+    let number = std.num.parse_i64(rest) ?? 0
+    let msg: Msg = if word == "view" {
+        .View
+    } else if word == "next" {
+        .Step { by: 1 }
+    } else if word == "tostrays" {
+        .InStrays
+    } else if word == "close" {
+        .Close
+    } else if word == "find" {
+        .Find { text: rest }
+    } else if word == "go" {
+        .Go { folder: rest }
+    } else if word == "press" {
+        .Press { at: number.to_u64(), extend: false, toggle: false, again: false }
+    } else if word == "all" {
+        .SelectAll
+    } else if word == "select" {
+        .Selecting { on: rest != "off" }
+    } else if word == "band" {
+        let n = numbers(rest)
+        .Band { from: Spot { x: n[0], y: n[1] }, to: Spot { x: n[2], y: n[3] } }
+    } else if word == "group" {
+        .Group
+    } else if word == "newspace" {
+        .AskSpace
+    } else if word == "createspace" {
+        .MakeSpace
+    } else if word == "cancelspace" {
+        .CancelSpace
+    } else if word == "namespace" {
+        .NameSpace { id: number.to_u64(), pressed: false }
+    } else if word == "unfold" {
+        .Unfold { path: rest }
+    } else if word == "moreof" {
+        .MoreOf { at: number.to_u64() }
+    } else if word == "steps" {
+        .FoldFolder { path: rest }
+    } else if word == "media" {
+        .MediaOnly { id: s.spaces[s.space].id, on: rest != "off" }
+    } else if word == "theme" {
+        .PickTheme { id: number.to_u64() }
+    } else if word == "settheme" {
+        // Of the space on screen, with + for each space between: 0+600+150+e5a3c0.
+        .SetTheme { id: s.spaces[s.space].id, text: rest.replace("+", " ") }
+    } else if word == "space" {
+        .ToSpace { at: number.to_u64() }
+    } else if word == "dropspace" {
+        .RemoveSpace { id: number.to_u64() }
+    } else if word == "addto" {
+        let at = rest.find(">") ?? 0
+        let path: str = rest[..at].clone()
+        let id: str = rest[at + 1..].clone()
+        .AddToSpace { path, id: std.num.parse_u64(id) ?? 0 }
+    } else if word == "spaceicon" {
+        .PickIcon { what: .Space { id: number.to_u64() } }
+    } else if word == "groupicon" {
+        .PickIcon { what: .Group { id: number.to_u64() } }
+    } else if word == "newfolder" {
+        .NewFolder
+    } else if word == "trash" {
+        .Do { act: .Trash }
+    } else if word == "trashfolder" {
+        .Discard { paths: [s.subs[number.to_u64()].path.clone()], dirs: true }
+    } else if word == "drop" {
+        // drop:ROW>FOLDER
+        let at = rest.find(">") ?? 0
+        .Dropped { row: std.num.parse_u64(rest[..at]) ?? 0, paths: [rest[at + 1..].clone()], dirs: true }
+    } else if word == "emptytrash" {
+        .EmptyTrash
+    } else if word == "delete" {
+        .Do { act: .Delete }
+    } else if word == "into" {
+        .Into { paths: s.targets(), to: rest }
+    } else if word == "live" {
+        .SetLive { path: rest, on: true, then: .Show }
+    } else if word == "livecopy" {
+        .SetLive { path: rest, on: true, then: .Copy }
+    } else if word == "livemove" {
+        let at = rest.find(">") ?? 0
+        let from: str = rest[..at].clone()
+        let to: str = rest[at + 1..].clone()
+        .ThenMove { path: from, to }
+    } else if word == "peek" {
+        .Peek { path: rest }
+    } else if word == "clear" {
+        .ClearFolders
+    } else if word == "list" {
+        .Layout { list: true }
+    } else if word == "grid" {
+        .Layout { list: false }
+    } else if word == "closer" {
+        .Closer { by: 2.0, x: s.win_w / 2.0, y: s.win_h / 2.0 }
+    } else if word == "enter" {
+        .OpenIt
+    } else if word == "shelfclose" {
+        .OnShelf { act: .Close }
+    } else if word == "shelfview" {
+        .OnShelf { act: .View }
+    } else if word == "shelfundo" {
+        .OnShelf { act: .Undo }
+    } else if word == "undo" {
+        .Undo
+    } else if word == "fold" {
+        .Fold { id: number.to_u64() }
+    } else if word == "sidegroup" {
+        .NewGroup { path: rest }
+    } else if word == "pin" {
+        .Pin { path: rest }
+    } else if word == "unpin" {
+        .Unpin { path: rest }
+    } else if word == "hide" {
+        .Guard { path: rest, what: .Hide }
+    } else if word == "ask" {
+        .Guard { path: rest, what: .Ask }
+    } else if word == "scroll" {
+        .Scroll { dy: number.to_f32() }
+    } else if word == "zoom" {
+        .Zoom { want: number.to_f32() }
+    } else {
+        return .Wait
+    }
+    .Send { msg }
+}

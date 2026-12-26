@@ -1,0 +1,127 @@
+namespace strays
+
+priv const NONE: ui.Size = ui.Size { w: 0.0, h: 0.0 }
+priv const SCREEN: ui.Size = ui.Size { w: 1500.0, h: 900.0 }
+
+priv fn photo(path: str) -> Found { Found { path: path.clone(), kind: .Photo, size: 1, modified: 1 } }
+
+priv fn home() -> State {
+    let s = State.new([Folder { path: "/u/Downloads", name: "Downloads", icon: "folder", ask: true }], .En)
+    for i in 0..4 { let _ = s.lib.put(photo("/u/Downloads/f$i")) }
+    s.refresh()
+    s
+}
+
+test "a preview leaves the main window as it was" {
+    let s = home()
+    send(mut s, .Move { dx: 1, dy: 0, extend: false })
+    let at = s.cursor.clone()
+    s.preview([photo("/x/b.png"), photo("/x/a.png")], NONE, SCREEN)
+    assert !s.viewing && s.cursor == at && s.shown.len() == 4 && s.lib.files.len() == 4
+    // In the order they came.
+    assert s.peek[0].viewing && s.peek[0].cursor == "/x/b.png" && s.peek[0].reel.len() == 2
+    send(mut s, .Peeked { msg: .Step { by: 1 } })
+    assert s.peek[0].cursor == "/x/a.png" && s.cursor == at
+    send(mut s, .Peeked { msg: .Close })
+    assert s.peek.is_empty() && s.cursor == at
+}
+
+test "another file takes the place of the one in the preview, and the window keeps its size" {
+    let s = home()
+    s.preview([photo("/x/a.png")], ui.Size { w: 1000.0, h: 500.0 }, SCREEN)
+    assert s.peek[0].open_w == 1000.0 && s.peek[0].open_h == 500.0 + TOP + ACTS_H
+    s.peek[0].win_w = 700.0
+    s.preview([photo("/x/b.png")], ui.Size { w: 300.0, h: 300.0 }, SCREEN)
+    assert s.peek.len() == 1 && s.peek[0].cursor == "/x/b.png" && s.peek[0].win_w == 700.0
+}
+
+test "the preview opens as large as the picture, within the screen" {
+    // Its picture fills the window under the bar.
+    let s = home()
+    s.preview([photo("/x/a.png")], ui.Size { w: 6000.0, h: 4000.0 }, SCREEN)
+    let at = s.peek[0].stage()
+    let pic = fit_in(6000.0, 4000.0, at.w, at.h)
+    assert at.w - pic.w < 2.0 && at.h - pic.h < 2.0 && s.peek[0].open_h <= 900.0 * 0.88
+    assert peek_size(.Photo, 20.0, 20.0, SCREEN) == ui.Size { w: PEEK_W, h: PEEK_H }
+    assert peek_size(.Doc, 0.0, 0.0, SCREEN).h <= SCREEN.h
+    // The size is there before anything has loaded.
+    assert s.peek[0].shape("/x/a.png") == ui.Size { w: 6000.0, h: 4000.0 }
+}
+
+test "what leaves the preview can come back" {
+    let s = home()
+    s.preview([photo("/x/a.png")], NONE, SCREEN)
+    send(mut s, .Peeked { msg: .Do { act: .Trash } })
+    assert s.peek[0].todo.len() == 1
+    let gone = Outcome { deed: .Trashed, trips: [Trip { from: "/x/a.png", to: "/t/a.png" }] }
+    assert s.peek[0].follow(gone, []) && !s.peek[0].viewing && !s.peek[0].done
+    s.finished(move gone)
+    // Undo lives in the main state, wherever it is pressed.
+    s.todo.clear()
+    send(mut s, .Peeked { msg: .Undo })
+    assert s.todo.len() == 1 && s.todo[0] is .Run { .. }
+    let back = Outcome { deed: .Undone, trips: [Trip { from: "/t/a.png", to: "/x/a.png" }] }
+    assert s.peek[0].follow(back, [photo("/x/a.png")]) && s.peek[0].viewing && s.peek[0].cursor == "/x/a.png"
+    // Moved elsewhere, it stays in sight.
+    let moved = Outcome { deed: .Moved, trips: [Trip { from: "/x/a.png", to: "/y/a.png" }] }
+    assert s.peek[0].follow(moved, [photo("/y/a.png")]) && s.peek[0].viewing && s.peek[0].cursor == "/y/a.png"
+    // When it is gone for good and the message left, so does the window.
+    assert s.peek[0].follow(Outcome { deed: .Deleted, trips: [Trip { from: "/y/a.png", to: "" }] }, [])
+    send(mut s, .Peeked { msg: .HideToast })
+    assert s.peek.is_empty()
+}
+
+test "the preview respects the guards, and hands its file to the main window" {
+    let s = home()
+    s.preview([photo("/u/Downloads/f2")], NONE, SCREEN)
+    send(mut s, .Peeked { msg: .Do { act: .Trash } })
+    match s.peek[0].todo[0] { .Run { ask, .. } => assert ask.is_some(), _ => assert false }
+    send(mut s, .Peeked { msg: .InStrays })
+    assert s.peek.is_empty() && s.todo[s.todo.len() - 1] is .InStrays { .. }
+    s.look_at("/u/Downloads/f2")
+    assert s.viewing && s.cursor == "/u/Downloads/f2" && s.query.folder == "/u/Downloads" && s.reel.len() == 4
+}
+
+test "a folder is walked with the buttons, and goes on in the main window" {
+    let s = home()
+    s.preview([photo("/tmp/scratch/a.png"), photo("/tmp/scratch/in/b.png")], NONE, SCREEN, 0, "/tmp/scratch")
+    send(mut s, .Peeked { msg: .Step { by: 1 } })
+    send(mut s, .Peeked { msg: .InStrays })
+    match s.todo[s.todo.len() - 1] { .InStrays { path, dir } => assert path == "/tmp/scratch/in/b.png" && dir == "/tmp/scratch", _ => assert false }
+    s.home = "/u"
+    s.bring(["/tmp/scratch/in/b.png"], ["/tmp/scratch"])
+    let last = s.folders.len() - 1
+    assert s.main_on && s.folders[last].temp && s.folders[last].path == "/tmp/scratch" && s.sought == "/tmp/scratch/in/b.png"
+    let _ = s.lib.put(photo("/tmp/scratch/a.png"))
+    let _ = s.lib.put(photo("/tmp/scratch/in/b.png"))
+    s.look_at("/tmp/scratch/in/b.png")
+    assert s.viewing && s.reel.len() == 2 && s.cursor == "/tmp/scratch/in/b.png"
+}
+
+test "folders open in the main window, and a file there needs its folder" {
+    let s = home()
+    s.home = "/u"
+    s.bring([], ["/tmp/a", "/tmp/b"])
+    assert s.query.folder == "/tmp/a" && s.folders.len() == 3 && s.sought.is_empty()
+    s.bring(["/u/Downloads/f1"], [])
+    assert s.folders.len() == 3 && s.sought == "/u/Downloads/f1"
+    s.bring(["/tmp/c/x.png"], [])
+    assert s.folders[3].path == "/tmp/c" && s.query.folder == "/tmp/c"
+}
+
+test "neighbours that come later leave the file on screen where it is" {
+    let s = home()
+    s.preview([photo("/x/b.png")], NONE, SCREEN)
+    assert s.peek[0].reel.len() == 1
+    s.peek[0].join([photo("/x/a.png"), photo("/x/b.png"), photo("/x/c.png")], "/x")
+    assert s.peek[0].viewing && s.peek[0].cursor == "/x/b.png" && s.peek[0].reel_at() == 1 && s.peek[0].reel.len() == 3
+}
+
+test "a folder with nothing to show says so, and closes" {
+    let s = home()
+    s.preview([], NONE, SCREEN, 0, "/tmp/empty")
+    assert s.peek.len() == 1 && !s.peek[0].viewing && s.peek[0].open_w >= PEEK_W
+    send(mut s, .Peeked { msg: .Step { by: 1 } })
+    send(mut s, .Peeked { msg: .Close })
+    assert s.peek.is_empty()
+}

@@ -1,0 +1,300 @@
+/// Every word the interface shows, in English and Spanish.
+namespace strays
+
+@derive(Copy, Eq) pub enum Lang { En, Es }
+
+@derive(Copy, Eq) pub enum Text {
+    AllFiles, HomePlace, Desktop, Documents, Downloads, Pictures, Movies, Music
+    Search, Newest, Oldest, Largest, Name, Size
+    Empty, NoMatch, NoPreview
+    Allow, AllowWhy, OpenSettings, CannotSee, And
+    View, Open, Reveal, Copy, AirDrop
+    MoveTo, OtherFolder, MoveHere, Trash, Undo, PutBack, Deleted, Files, Failed
+    EmptyTrash, AskEmpty, AllItems, Items, OneItem, OneFile, NotDeleted
+    AskTrash, AskDelete, NoWayBack, Delete, Cancel, Protected
+    Live, WhenArrives, JustShow, MoveToDots, Copied, OpenAtLogin, Landed, LandedIn
+    OpenFolder, Pin, Unpin, CloseFolder, Clear, Hide, AskFirst, TooWide
+    SortBy, Grid, List, Folder, Date, SizeOnDisk, NameOnly, Today, Yesterday
+    Select, Done, Selected, SelectedOne, All, None, Group, GroupInfo, NewFolder, NewFolderInfo, GroupItem, NewSideGroup, RealFolder, RenameGroup, RemoveGroup, ToGroup, NoGroup, Fold, Unfold, Rename, Create, Created, NoFolder
+    TrashPlace, TrashShut, TrashWhy, TrashEmpty, TrashInfo, OpenerItem, NotDefault, CantPlay, OpenInApp
+    Close, Previous, Next, Pause, Play, Back15, Ahead15, Of, InStrays, NothingHere, NoFiles
+    WelcomeItem, Tagline, GetStarted, StaysHere, Skip, SoundOn, SoundOff
+    Access, AccessWhy, AllowAccess, NotNow, WrongFolder, FoundOne, Found, FoundWhy, Continue
+    LiveTitle, LiveWhy, LiveHint, OpenStrays
+    FirstSpace, NewSpace, NewSpaceInfo, RenameSpace, RemoveSpace, AskSpaceGone, SpaceGone, SpaceGuards, RemoveIt, AddToSpace, EmptySpace, EmptyGroup
+    NewItem, MakeSpace, MakeIt, SpaceName, ChooseTheme, EditTheme, LookAuto, LookLight, LookDark, Opacity, Noise, AddColor, DropColor, ColorCode, SameAs, NoColor
+    MediaOnly, MediaInfo, NoMedia, OnlyOthers, ShowAll
+    Project, FolderMenu, OpenIn, OpenWith, NoApp, AppGone, NotWritten, StaysPut
+    ChangeIcon, NoIcon, FindEmoji, Recent, Smileys, People, Animals, Food, Travel, Activities, Objects, Symbols, Flags
+}
+
+pub fn lang_of(code: str) -> Lang { if code.starts_with("es") { .Es } else { .En } }
+
+pub fn tr(l: Lang, t: Text) -> str {
+    let (en, es) = match t {
+        .AllFiles => ("All Files", "Todo")
+        .Desktop => ("Desktop", "Escritorio")
+        .Documents => ("Documents", "Documentos")
+        .HomePlace => ("Home", "Inicio")
+        .Downloads => ("Downloads", "Descargas")
+        .Pictures => ("Pictures", "Imágenes")
+        .Movies => ("Movies", "Películas")
+        .Music => ("Music", "Música")
+        .Search => ("Search", "Buscar")
+        .Newest => ("Newest first", "Más nuevos primero")
+        .Oldest => ("Oldest first", "Más viejos primero")
+        .Largest => ("Largest first", "Más pesados primero")
+        .Name => ("By name", "Por nombre")
+        .Size => ("Thumbnail size", "Tamaño de miniatura")
+        .Empty => ("New files show up here by themselves", "Los archivos nuevos aparecen aquí solos")
+        .NoMatch => ("Nothing matches", "Nada coincide")
+        .NoPreview => ("No preview", "Sin vista previa")
+        .Allow => ("Allow", "Permitir")
+        .AllowWhy => ("Choose your home folder so Strays can show your files.", "Elige tu carpeta de inicio para que Strays muestre tus archivos.")
+        .OpenSettings => ("Open Settings", "Abrir Ajustes")
+        .CannotSee => ("Strays can't see", "Strays no puede ver")
+        .And => ("and", "y")
+        .View => ("View", "Ver")
+        .Open => ("Open", "Abrir")
+        .Reveal => ("Show in Finder", "Mostrar en Finder")
+        .Copy => ("Copy", "Copiar")
+        .AirDrop => ("AirDrop", "AirDrop")
+        .MoveTo => ("Move to", "Mover a")
+        .OtherFolder => ("Other folder…", "Otra carpeta…")
+        .MoveHere => ("Move Here", "Mover aquí")
+        .Trash => ("Move to Trash", "Mover a la Papelera")
+        .Undo => ("Undo", "Deshacer")
+        .PutBack => ("put back", "de vuelta en su lugar")
+        .Deleted => ("deleted", "borrado")
+        .Files => ("files", "archivos")
+        .Failed => ("could not be moved", "no se pudo mover")
+        .AskTrash => ("Move to Trash?", "¿Mover a la Papelera?")
+        .EmptyTrash => ("Empty Trash", "Vaciar Papelera")
+        .AskEmpty => ("Empty the Trash?", "¿Vaciar la Papelera?")
+        .AllItems => ("Everything in it will be deleted.", "Se borrará todo lo que contiene.")
+        .Items => ("items", "elementos")
+        .OneItem => ("item", "elemento")
+        .OneFile => ("file", "archivo")
+        .NotDeleted => ("could not be deleted", "no se pudo borrar")
+        .AskDelete => ("Delete forever?", "¿Borrar para siempre?")
+        .NoWayBack => ("This can't be undone.", "No se puede deshacer.")
+        .Delete => ("Delete", "Borrar")
+        .Cancel => ("Cancel", "Cancelar")
+        .Protected => ("This folder is protected.", "Esta carpeta está protegida.")
+        .Live => ("Live", "En vivo")
+        .WhenArrives => ("When a file arrives", "Cuando llega un archivo")
+        .JustShow => ("Just show it", "Solo mostrarlo")
+        .MoveToDots => ("Move to…", "Mover a…")
+        .Copied => ("Copied", "Copiado")
+        .Landed => ("Just landed", "Recién llegado")
+        .LandedIn => ("Just landed in", "Nuevo en")
+        .OpenAtLogin => ("Open at Login", "Abrir al iniciar sesión")
+        .OpenFolder => ("Open folder", "Abrir carpeta")
+        .Pin => ("Pin", "Fijar")
+        .Unpin => ("Unpin", "Dejar de fijar")
+        .CloseFolder => ("Close folder", "Cerrar carpeta")
+        .Clear => ("Clear", "Limpiar")
+        .Hide => ("Hide from All Files", "Ocultar de Todo")
+        .AskFirst => ("Ask before deleting", "Preguntar antes de borrar")
+        .TooWide => ("Choose a folder inside your home folder", "Elige una carpeta dentro de tu carpeta de inicio")
+        .SortBy => ("Sort by", "Ordenar por")
+        .Grid => ("Grid", "Cuadrícula")
+        .List => ("List", "Lista")
+        .Folder => ("Folder", "Carpeta")
+        .Date => ("Date", "Fecha")
+        .SizeOnDisk => ("Size", "Tamaño")
+        .NameOnly => ("Name", "Nombre")
+        .Today => ("Today", "Hoy")
+        .Yesterday => ("Yesterday", "Ayer")
+        .Select => ("Select", "Seleccionar")
+        .Done => ("Done", "Listo")
+        .Selected => ("selected", "seleccionados")
+        .SelectedOne => ("selected", "seleccionado")
+        .All => ("Select All", "Todo")
+        .None => ("Select None", "Nada")
+        .Group => ("Group", "Agrupar")
+        .GroupInfo => ("They move into a new folder in", "Se mueven a una carpeta nueva en")
+        .NewFolder => ("New Folder", "Nueva carpeta")
+        .NewFolderInfo => ("An empty folder in", "Una carpeta vacía en")
+        .GroupItem => ("Group in a new folder…", "Agrupar en una carpeta nueva…")
+        .Create => ("Create", "Crear")
+        .NewSideGroup => ("New Group", "Grupo nuevo")
+        .RealFolder => ("Create Folder in", "Crear carpeta en")
+        .RenameGroup => ("Rename Group", "Renombrar grupo")
+        .RemoveGroup => ("Remove Group, Keep Its Folders", "Quitar grupo, conservar sus carpetas")
+        .ToGroup => ("Put in Group", "Poner en grupo")
+        .NoGroup => ("No Group", "Sin grupo")
+        .Fold => ("Collapse", "Contraer")
+        .Unfold => ("Expand", "Expandir")
+        .Rename => ("Rename", "Renombrar")
+        .Created => ("created", "creada")
+        .NoFolder => ("The folder could not be created", "No se pudo crear la carpeta")
+        .TrashPlace => ("Trash", "Papelera")
+        .TrashShut => ("macOS keeps the Trash private. To see it here, turn on Strays in Full Disk Access.", "macOS mantiene privada la Papelera. Para verla aquí, activa Strays en Acceso total al disco.")
+        .TrashWhy => ("macOS keeps the Trash private. To see it here, allow your home folder, then turn on Full Disk Access.", "macOS mantiene privada la Papelera. Para verla aquí, permite tu carpeta de inicio y luego activa Acceso total al disco.")
+        .FirstSpace => ("Personal", "Personal")
+        .NewSpace => ("New Space…", "Espacio nuevo…")
+        .NewSpaceInfo => ("Separate your files for life, work, projects, and more.", "Separa tus archivos: personal, trabajo, proyectos y más.")
+        .RenameSpace => ("Rename Space", "Renombrar espacio")
+        .MediaOnly => ("Media Only", "Solo multimedia")
+        .MediaInfo => ("Show only photos, videos and audio in this space", "Mostrar solo fotos, videos y audio en este espacio")
+        .Project => ("Project", "Proyecto")
+        .FolderMenu => ("Folder options", "Opciones de la carpeta")
+        .OpenIn => ("Open in", "Abrir en")
+        .OpenWith => ("Open With", "Abrir con")
+        .NoApp => ("No App", "Ninguna app")
+        .AppGone => ("is not on this Mac", "no está en este Mac")
+        .StaysPut => ("macOS needs this folder where it is", "macOS necesita esta carpeta donde está")
+        .NotWritten => ("could not write its .strays file", "no se pudo escribir su archivo .strays")
+        .NoMedia => ("No media", "Sin multimedia")
+        .OnlyOthers => ("No photos, videos or audio here. Media Only hides", "Aquí no hay fotos, videos ni audio. Solo multimedia oculta")
+        .ShowAll => ("Show All Files", "Mostrar todos los archivos")
+        .RemoveSpace => ("Remove Space…", "Quitar espacio…")
+        .AskSpaceGone => ("Remove", "Quitar")
+        .SpaceGone => ("Its folders leave this sidebar. Nothing on disk changes.", "Sus carpetas salen de esta barra lateral. Nada cambia en el disco.")
+        .SpaceGuards => ("Some of them are guarded or live, and that ends too.", "Algunas están protegidas o en vivo, y eso también termina.")
+        .RemoveIt => ("Remove", "Quitar")
+        .AddToSpace => ("Add to Space", "Agregar a un espacio")
+        .NewItem => ("New", "Nuevo")
+        .MakeSpace => ("Create a Space", "Crea un espacio")
+        .MakeIt => ("Create Space", "Crear espacio")
+        .SpaceName => ("Space name…", "Nombre…")
+        .ChooseTheme => ("Choose a Theme", "Elige un tema")
+        .EditTheme => ("Edit Theme…", "Editar tema…")
+        .LookAuto => ("Automatic", "Automático")
+        .LookLight => ("Light", "Claro")
+        .LookDark => ("Dark", "Oscuro")
+        .Opacity => ("Opacity", "Opacidad")
+        .Noise => ("Noise", "Ruido")
+        .AddColor => ("Add a color", "Agregar un color")
+        .DropColor => ("Remove this color", "Quitar este color")
+        .ColorCode => ("Color code", "Código del color")
+        .SameAs => ("Same as", "Igual que")
+        .NoColor => ("No Color", "Sin color")
+        .EmptyGroup => ("This group has no folders yet. Drag one onto it in the sidebar.", "Este grupo aún no tiene carpetas. Arrastra una sobre él en la barra lateral.")
+        .EmptySpace => ("This space has no folders yet", "Este espacio aún no tiene carpetas")
+        .ChangeIcon => ("Change Icon…", "Cambiar icono…")
+        .NoIcon => ("No Icon", "Sin icono")
+        .FindEmoji => ("Search emoji", "Buscar emoji")
+        .Recent => ("Recent", "Recientes")
+        .Smileys => ("Smileys", "Caras")
+        .People => ("People", "Personas")
+        .Animals => ("Animals and Nature", "Animales y naturaleza")
+        .Food => ("Food and Drink", "Comida y bebida")
+        .Travel => ("Travel and Places", "Viajes y lugares")
+        .Activities => ("Activities", "Actividades")
+        .Objects => ("Objects", "Objetos")
+        .Symbols => ("Symbols", "Símbolos")
+        .Flags => ("Flags", "Banderas")
+        .TrashInfo => ("What you delete waits here until you empty it", "Lo que eliminas espera aquí hasta que la vacíes")
+        .TrashEmpty => ("The Trash is empty", "La Papelera está vacía")
+        .OpenerItem => ("Open Images and PDFs with Strays", "Abrir imágenes y PDF con Strays")
+        .NotDefault => ("macOS didn't allow it. In Finder, choose Get Info on a file, then Open with", "macOS no lo permitió. En Finder, elige Obtener información y luego Abrir con")
+        .CantPlay => ("macOS can't play this file", "macOS no puede reproducir este archivo")
+        .OpenInApp => ("Open in its app", "Abrir en su app")
+        .Close => ("Close", "Cerrar")
+        .Previous => ("Previous", "Anterior")
+        .Next => ("Next", "Siguiente")
+        .Pause => ("Pause", "Pausa")
+        .Play => ("Play", "Reproducir")
+        .Back15 => ("Back 15 seconds", "Atrás 15 segundos")
+        .Ahead15 => ("Forward 15 seconds", "Adelante 15 segundos")
+        .Of => ("of", "de")
+        .InStrays => ("Show in Strays", "Ver en Strays")
+        .NoFiles => ("No files", "Sin archivos")
+        .NothingHere => ("Nothing here that Strays can show", "Aquí no hay nada que Strays pueda mostrar")
+        .WelcomeItem => ("Welcome to Strays", "Bienvenida a Strays")
+        .Tagline => ("All your scattered files, in one place.", "Todos tus archivos regados, en un solo lugar.")
+        .GetStarted => ("Get Started", "Empezar")
+        .StaysHere => ("Nothing leaves your Mac.", "Nada sale de tu Mac.")
+        .Skip => ("Skip", "Omitir")
+        .SoundOn => ("Turn on sound", "Activar sonido")
+        .SoundOff => ("Mute", "Silenciar")
+        .Access => ("Let Strays see your files", "Deja que Strays vea tus archivos")
+        .AccessWhy => ("macOS will open your home folder. Click Allow there, and the files in these folders show up together.", "macOS abrirá tu carpeta de inicio. Haz clic en Permitir ahí, y los archivos de estas carpetas aparecerán juntos.")
+        .AllowAccess => ("Allow Access", "Permitir acceso")
+        .NotNow => ("Not Now", "Ahora no")
+        .WrongFolder => ("That was a different folder. Strays needs your home folder.", "Esa era otra carpeta. Strays necesita tu carpeta de inicio.")
+        .FoundOne => ("file found", "archivo encontrado")
+        .Found => ("files found", "archivos encontrados")
+        .FoundWhy => ("They stay where they are. Strays only shows them together.", "Siguen en su lugar. Strays solo los muestra juntos.")
+        .Continue => ("Continue", "Continuar")
+        .LiveTitle => ("See new files as they land", "Mira los archivos nuevos al llegar")
+        .LiveWhy => ("Turn on a folder, and a small panel shows each file that arrives there, ready to open, copy or move.", "Activa una carpeta, y un panel pequeño muestra cada archivo que llega ahí, listo para abrir, copiar o mover.")
+        .LiveHint => ("To change this later, right-click a folder in the sidebar.", "Para cambiarlo después, haz clic derecho en una carpeta de la barra lateral.")
+        .OpenStrays => ("Open Strays", "Abrir Strays")
+    }
+    if l == .Es { es } else { en }
+}
+
+/// "3.7 MB", counting in thousands as Finder does.
+pub fn size_text(bytes: u64) -> str {
+    if bytes < 1000 { return "$bytes B" }
+    let (unit, name): (u64, str) = if bytes < 999_500 {
+        (1000, "KB")
+    } else if bytes < 999_950_000 {
+        (1_000_000, "MB")
+    } else {
+        (1_000_000_000, "GB")
+    }
+    let tenths = (bytes + unit / 20) / (unit / 10)
+    if tenths >= 100 || name == "KB" { return "${(tenths + 5) / 10} $name" }
+    "${tenths / 10}.${tenths % 10} $name"
+}
+
+/// From second `from` on, local clocks ran `offset` seconds ahead of UTC.
+@derive(Copy) pub struct Zone { pub from: i64, pub offset: i64 }
+
+priv fn local(ns: i64, zones: Vec<Zone>) -> std.time.DateTime {
+    let offset: i64 = 0
+    for z in zones { if z.from <= ns / 1_000_000_000 { offset = z.offset } }
+    std.time.at_offset(std.time.Timestamp { ns }, offset)
+}
+
+priv const MONTHS_EN: str = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec"
+priv const MONTHS_ES: str = "ene feb mar abr may jun jul ago sep oct nov dic"
+
+/// "Today 14:05", "Yesterday 9:30", "Dec 3, 2026".
+pub fn when_text(l: Lang, ns: i64, now: i64, zones: Vec<Zone>) -> str {
+    let t = local(ns, zones)
+    let ago = std.time.days_from_civil(local(now, zones).date) - std.time.days_from_civil(t.date)
+    if ago == 0 || ago == 1 {
+        let minute = t.time.minute.to_u64()
+        return "${tr(l, if ago == 0 { .Today } else { .Yesterday })} ${t.time.hour.to_u64()}:${if minute < 10 { "0" } else { "" }}$minute"
+    }
+    let day = t.date.day.to_u64()
+    let names: str = if l == .Es { MONTHS_ES } else { MONTHS_EN }
+    let month = names.split(" ")[t.date.month.to_u64() - 1].clone()
+    if l == .Es { "$day $month ${t.date.year}" } else { "$month $day, ${t.date.year}" }
+}
+
+/// "Updated 3 days ago".
+pub fn updated_text(l: Lang, ns: i64, now: i64) -> str {
+    let mins = std.num.max<i64>(now - ns, 0) / 60_000_000_000
+    if mins < 1 { return if l == .Es { "Actualizado ahora" } else { "Updated just now" } }
+    let (n, en, es): (i64, str, str) = if mins < 60 { (mins, "minute", "minuto") } else if mins < 1440 { (mins / 60, "hour", "hora") } else if mins < 43_200 { (mins / 1440, "day", "día") } else if mins < 525_600 { (mins / 43_200, "month", "mes") } else { (mins / 525_600, "year", "año") }
+    if l == .Es { return "Actualizado hace $n $es${if n == 1 { "" } else if es == "mes" { "es" } else { "s" }}" }
+    "Updated $n $en${if n == 1 { "" } else { "s" }} ago"
+}
+
+/// After the name of a folder: ", with 3 files inside".
+pub fn holding_text(l: Lang, n: u64) -> str {
+    if l == .Es { ", con $n ${if n == 1 { "archivo" } else { "archivos" }} dentro" } else { ", with $n ${if n == 1 { "file" } else { "files" }} inside" }
+}
+
+/// "1:05".
+pub fn clock_text(seconds: f64) -> str {
+    let s: u64 = if seconds > 0.0 { seconds.to_u64() } else { 0 }
+    let pad = if s % 60 < 10 { "0" } else { "" }
+    "${s / 60}:$pad${s % 60}"
+}
+
+/// "Desktop", "Desktop and Documents", "Desktop, Documents and Music".
+pub fn listed_text(l: Lang, names: [str]) -> str {
+    let out = ""
+    for i in 0..names.len() {
+        if i > 0 { out.push(if i + 1 == names.len() { " ${tr(l, .And)} " } else { ", " }) }
+        out.push(names[i])
+    }
+    out
+}

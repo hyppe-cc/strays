@@ -1,0 +1,990 @@
+/// Starts Strays and runs its loop: system events in, requests out.
+namespace strays
+
+const VIDEO_SLOT: u32 = 1
+const LARGE_PX: u32 = 2048
+/// How long a file waits for its neighbours before it shows without them.
+priv const LOOK_WAIT: i64 = 250_000_000
+/// For a picture looked at from close.
+const CLOSE_PX: u32 = 6000
+priv const SETTINGS_URL: str = "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"
+priv const TRASH_URL: str = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+/// The order of the sort menu.
+priv const SORTS: [Sort; 4] = [.Newest, .Oldest, .Largest, .Name]
+
+fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
+    // macOS says why it opened the app only once a window is being made, so this one starts out hidden.
+    if s.main_on || s.starting {
+        sh.window_with(.Main, "Strays", ui.app.WindowSpec {
+            kind: .Standard {
+                initial_size: ui.app.Size.new(1120.0, 740.0)
+                min: .Some(ui.app.Size.new(900.0, 520.0))
+                // The sidebar's material under the whole window: it is the shell around the files.
+                toolbar: .Unified { sidebar_w: 10000.0 }
+                close: .Hide
+                visible: s.main_on
+            }
+            capacity: 2048
+            motion: s.pace()
+        })
+    }
+    if !s.peek.is_empty() {
+        sh.window_with(.Peek, std.path.file_name(s.peek[0].cursor) ?? "Strays", ui.app.WindowSpec {
+            kind: .Standard {
+                initial_size: ui.app.Size.new(s.peek[0].open_w, s.peek[0].open_h)
+                min: .Some(ui.app.Size.new(PEEK_W, PEEK_H))
+                toolbar: .Unified { sidebar_w: 0.0 }
+                close: .Ask
+            }
+            capacity: 512
+            motion: s.pace()
+        })
+        sh.on_close(.Peeked { msg: .Close })
+        if !s.peek[0].toast.text.is_empty() { sh.every("peek toast ${s.peek[0].toast.no}", std.time.seconds(6), .Peeked { msg: .HideToast }) }
+        if s.peek[0].clip.playing { sh.every("peek frame", std.time.millis(if s.peek[0].is_video() { 16 } else { 250 }), .Frame) }
+    }
+    if s.looking.is_some() { sh.every("looking", std.time.millis(50), .Wake) }
+    if s.starting { sh.every("starting", std.time.millis(20), .Wake) }
+    // The live panel is native and no window of `ui`: with two of those it would poll every 16 ms.
+    // It waits while its menu is open.
+    if !s.shelf.paths.is_empty() && !s.shelf.held && s.offered.is_empty() { sh.every("shelf ${s.shelf.no}", std.time.seconds(12), .OnShelf { act: .Close }) }
+    if s.band_pull() != 0.0 { sh.every("pull", std.time.millis(16), .BandPull) }
+    if !s.settling.is_empty() { sh.every("settle", std.time.seconds(1), .Settle) }
+    if s.fd >= 0 { sh.fd(s.fd, .Wake) }
+    if s.unsaved { sh.every("save", std.time.seconds(5), .Save) }
+    if s.clip.playing { sh.every("frame", std.time.millis(if s.is_video() { 16 } else { 250 }), .Frame) }
+    if !s.script.is_empty() { sh.every("script", std.time.seconds(1), .Script) }
+    if !s.toast.text.is_empty() { sh.every("toast ${s.toast.no}", std.time.seconds(6), .HideToast) }
+    if s.opening { sh.every("opening", std.time.millis(OPEN_MS), .Faded) }
+    if s.closing { sh.every("closing", std.time.millis(CLOSE_MS), .Faded) }
+    if s.fresh { sh.every("calm ${s.step_no}", std.time.millis(450), .Calm) }
+}
+
+/// The folders to show: the standard ones, or those named in `STRAYS_ROOTS` for testing.
+priv fn pick_folders(home: str, l: Lang) -> Vec<Folder> needs { std.sys.Env } {
+    let test_roots = test_switch("STRAYS_ROOTS") ?? ""
+    if !test_roots.is_empty() {
+        return [Folder { path: p.clone(), name: std.path.file_name(p) ?? "", icon: "folder" } for p in test_roots.split(":")]
+    }
+    // Listed in this order, so what people save most often shows first.
+    [
+        Folder { path: std.path.join(home, "Downloads"), name: tr(l, .Downloads), icon: "arrow.down.circle" }
+        Folder { path: std.path.join(home, "Desktop"), name: tr(l, .Desktop), icon: "menubar.dock.rectangle" }
+        Folder { path: std.path.join(home, "Documents"), name: tr(l, .Documents), icon: "doc" }
+        Folder { path: std.path.join(home, "Pictures"), name: tr(l, .Pictures), icon: "photo" }
+        Folder { path: std.path.join(home, "Movies"), name: tr(l, .Movies), icon: "film" }
+        Folder { path: std.path.join(home, "Music"), name: tr(l, .Music), icon: "music.note" }
+    ]
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, ui.MacUnsafeHost, ui.desktop.Host.Live, Native, Dev, Waker, Mover, std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let lister: std.sync.Channel<Job> = std.sync.Channel.unbounded()
+        let live: std.sync.Channel<Job> = std.sync.Channel.unbounded()
+        let news: std.sync.Channel<Update> = std.sync.Channel.unbounded()
+        let errands: std.sync.Channel<Errand> = std.sync.Channel.unbounded()
+        let done: std.sync.Channel<Outcome> = std.sync.Channel.unbounded()
+        scope {
+            // Two workers, so a change shows at once even while the first listing runs.
+            let a = fork { work(lister, news) }
+            let b = fork { work(live, news) }
+            // And one that moves files, which can take long between disks.
+            let c = fork { carry(errands, done) }
+            run(lister, live, news, errands, done)
+            std.sync.Channel.close(lister)
+            std.sync.Channel.close(live)
+            std.sync.Channel.close(errands)
+            std.tasks.Task.join_ok(move a)
+            std.tasks.Task.join_ok(move b)
+            std.tasks.Task.join_ok(move c)
+        }
+        std.sync.Channel.release(move lister)
+        std.sync.Channel.release(move live)
+        std.sync.Channel.release(move news)
+        std.sync.Channel.release(move errands)
+        std.sync.Channel.release(move done)
+    }
+    0
+}
+
+priv fn work(jobs: std.sync.Channel<Job>, news: std.sync.Channel<Update>) needs { std.sys.Fs, Waker } {
+    while (try jobs.recv()).ok() is .Some(job) {
+        let last = run_job(job) { move u => tell(news, move u) }
+        tell(news, move last)
+    }
+}
+
+priv fn carry(errands: std.sync.Channel<Errand>, done: std.sync.Channel<Outcome>) needs { std.sys.Fs, Mover, Waker } {
+    while (try errands.recv()).ok() is .Some(e) {
+        let _ = done.try_send(run_errand(e))
+        Waker.wake()
+    }
+}
+
+priv fn tell(news: std.sync.Channel<Update>, move u: Update) needs { Waker } {
+    let _ = news.try_send(move u)
+    Waker.wake()
+}
+
+priv fn support_file(name: str) -> str needs { Native, std.sys.Env } {
+    std.path.join(test_switch("STRAYS_SUPPORT") ?? support_dir(), name)
+}
+
+/// The folders of macOS are places, not projects, whatever lies in them.
+priv fn plain_dirs(st: State) -> Vec<str> {
+    let out: Vec<str> = [f.path.clone() for f in st.everywhere() if f.system()]
+    out.push(st.home.clone())
+    out
+}
+
+/// The folders for macOS to watch. One inside another would report every change twice.
+priv fn watch(st: State, since: u64) needs { Native } {
+    let tops: Vec<str> = []
+    let all = st.everywhere()
+    for f in all {
+        let inner = false
+        for g in all { if g.path != f.path && is_under(f.path, g.path) { inner = true } }
+        if !inner { tops.push(f.path.clone()) }
+    }
+    if !st.trash.is_empty() { tops.push(st.trash.clone()) }
+    let _ = Native.watch(nul_joined(tops), since)
+}
+
+priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: std.sync.Channel<Update>
+    errands: std.sync.Channel<Errand>, done: std.sync.Channel<Outcome>)
+    needs { ui.WindowHost, ui.MacUnsafeHost, ui.desktop.Host, Native, Dev, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let home = test_switch("STRAYS_HOME") ?? home_dir()
+    let lang = lang_of(language())
+    let st = State.new(pick_folders(home, lang), lang)
+    st.home = home.clone()
+    st.trash = test_switch("STRAYS_TRASH") ?? std.path.join(home, ".Trash")
+    st.zones = zones()
+    let settings = support_file("settings.json")
+    let saved_text = std.sys.Fs.read_text(settings) ?? ""
+    if saved_text.is_empty() { st.adopt(old_list("pinnedFolders"), old_list("liveFolders"), old_list("unguardedFolders")) }
+    if !saved_text.is_empty() && !restore_settings(saved_text, mut st) {
+        // Keep the damaged file: it says which folders were guarded.
+        let _ = try std.sys.Fs.rename(settings, "$settings.damaged")
+    }
+    st.name_mac(mac_name(test_switch("STRAYS_MAC") ?? full_mac_name()))
+    let rules = Rules { roots: [f.path.clone() for f in st.everywhere()], plain: plain_dirs(st) }
+    let file = support_file("library")
+    let journal = journal_of(home)
+    st.fd = Native.start()
+    let _ = Native.restore_access()
+    st.home_allowed = Native.has_grant(home) != 0
+
+    // Reading and watching folders waits until the main window is wanted: a preview needs none of it.
+    let started = false
+    let live_from: u64 = std.u64.MAX
+    st.starting = true
+    let began = Native.now()
+    let script = test_switch("STRAYS_SCRIPT") ?? ""
+    if !script.is_empty() { st.script = script.split(",") }
+    let scripted = !script.is_empty()
+    let saved_rev = st.lib.rev
+    let request: u64 = 0
+    let ready = false
+    // The one video or sound that is open, and the window it is in.
+    let playing = Playing { win: .Main, path: "" }
+    let peek_host: u64 = 0
+    // The welcome waits for the main window, and hears how many files there are.
+    let welcome_due = false
+    let told: u64 = 0
+    // The live panel as the bridge last heard of it.
+    let card: Option<ShelfCard> = .None
+    let dressed = false
+    // The sidebar as the bridge last heard of it, for files dropped there.
+    let dropping: Vec<f32> = []
+    // The native bar and the PDF as the bridge last heard of them.
+    let bar = Bar { shown: false, list: 0, selecting: false, media: 0, size: -1.0, sort: .Newest, text: "" }
+    let paper = Paper { win: .Main, path: "", at: ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+    // What the emoji picker was opened for.
+    let icon_for: Option<IconOf> = .None
+    // The space whose theme is being edited, and the shell as the bridge last heard of it.
+    let theme_for: u64 = 0
+    let painted = Shell {}
+    // How files are shown changed since the last save.
+    let keep = false
+
+    let r = ui.app.Runner.open<Win, Msg>()
+    defer r.close()
+    r.set_quit_policy(.Explicit)
+    while r.next(mut st, shell, draw, on) {
+        if !dressed && r.open_count() > 0 {
+            dressed = true
+            Native.own_app()
+            Native.login_item(tr(lang, .OpenAtLogin))
+            Native.opener_item(tr(lang, .OpenerItem))
+            Native.welcome_item(tr(lang, .WelcomeItem))
+            Native.emoji_words(nul_joined([tr(lang, t) for t in [Text.FindEmoji, Text.NoIcon, Text.Recent, Text.Smileys, Text.People, Text.Animals, Text.Food, Text.Travel, Text.Activities, Text.Objects, Text.Symbols, Text.Flags]]), if lang == .Es { 1 } else { 0 })
+        }
+        if !ready && st.main_on && r.is_open(.Main) {
+            ready = true
+            let _ = Native.track_clicks(r.window_handle(.Main))
+            if scripted { Dev.aside(r.window_handle(.Main)) }
+            let names: Vec<str> = [tr(lang, t) for t in [Text.Search, Text.Grid, Text.List, Text.Size, Text.SortBy, Text.Select, Text.Done, Text.MediaOnly, Text.MediaInfo, Text.Newest, Text.Oldest, Text.Largest, Text.Name]]
+            Native.bar_make(r.window_handle(.Main), nul_joined(names), SIDE_W + 14.0, EDGE + 12.0, EDGE + BAR_H / 2.0)
+        }
+        if r.window(.Main) is .Some(info) { st.win_w = info.w; st.win_h = info.h }
+        if !st.peek.is_empty() {
+            if r.window(.Peek) is .Some(info) { st.peek[0].win_w = info.w; st.peek[0].win_h = info.h }
+            let host = if r.is_open(.Peek) { r.window_handle(.Peek) } else { 0 }
+            if host != 0 && host != peek_host {
+                let _ = Native.track_clicks(host)
+                if scripted { Dev.aside(host) }
+            }
+            peek_host = host
+        }
+        st.now = Native.now()
+        st.calm = Native.calm() != 0
+        let trash_moved = false
+        let inside_moved = false
+        let tree_moved = false
+
+        let events: Vec<FileEvent> = []
+        let last: u64 = 0
+        while next_event() is .Some(ev) {
+            match move ev {
+                .File { event } => {
+                    last = std.num.max<u64>(last, event.id)
+                    // Making, moving or renaming a folder touches no file.
+                    if event.dir && !st.query.folder.is_empty() && is_under(event.path, st.query.folder) { inside_moved = true }
+                    if !tree_moved && !st.project().is_empty() && is_under(event.path, st.query.folder) {
+                        // Git and tools write all the time in places that are folded.
+                        let around = std.path.parent(event.path) ?? ""
+                        for b in st.tree.branches { if b.dir == around || b.dir == event.path { tree_moved = true } }
+                    }
+                    if is_under(event.path, st.trash) { trash_moved = true } else { events.push(event) }
+                }
+                .HistoryDone { id } => {
+                    last = std.num.max<u64>(last, id)
+                    live_from = std.num.min<u64>(live_from, id)
+                }
+                .Thumb { request: n, w, h, own_w, own_h, rgba } => {
+                    let win = window_for(st, n)
+                    if !is_wanted(st, n) { continue }
+                    let id = ui.ImageId.none()
+                    let _ = r.with_window(win) { mut w1 => id = w1.upload_image(rgba, w, h) }
+                    if scripted { std.sys.Stdio.eprintln("preview $n") }
+                    let old = place_pic(mut st, n, id, w.to_f32(), h.to_f32(), own_w, own_h)
+                    if !old.is_none() { let _ = r.with_window(win) { mut w1 => let _ = w1.release_image(old) } }
+                    r.invalidate(win)
+                }
+                .ThumbFailed { request: n } => {
+                    let win = window_for(st, n)
+                    let old = place_pic(mut st, n, ui.ImageId.none(), 0.0, 0.0, 0.0, 0.0)
+                    if !old.is_none() { let _ = r.with_window(win) { mut w1 => let _ = w1.release_image(old) } }
+                    r.invalidate(win)
+                }
+                .Drag { host, x, y } => {
+                    let paths = if host == 0 { st.shelf.paths.clone() } else if host == peek_host && !st.peek.is_empty() { dragged(mut st.peek[0], x, y) } else { dragged(mut st, x, y) }
+                    st.held = .None
+                    if !paths.is_empty() { let _ = Native.drag(host, nul_joined(paths)) }
+                }
+                .Drop { row, paths, dirs } => { send(mut st, .Dropped { row, paths, dirs }); r.invalidate(.Main) }
+                .RightClick { host, x, y } => {
+                    if host == 0 { choose(mut st, shelf_menu(st), host, x, y) } else if host == peek_host && !st.peek.is_empty() { right_click(mut st.peek[0], host, x, y) } else { right_click(mut st, host, x, y) }
+                    r.invalidate_all()
+                }
+                .Menu { host, no, at } => {
+                    if host == peek_host && !st.peek.is_empty() { chosen(mut st.peek[0], no, at) } else { chosen(mut st, no, at) }
+                    r.invalidate_all()
+                }
+                .PlayEnded => {
+                    st.clip.playing = false
+                    if !st.peek.is_empty() { st.peek[0].clip.playing = false }
+                    r.invalidate_all()
+                }
+                .Search { text } => { send(mut st, .Find { text }); r.invalidate(.Main) }
+                .Layout { list } => { send(mut st, .Layout { list }); r.invalidate(.Main) }
+                .Size { ratio } => { send(mut st, .Zoom { want: TILE_MIN + ratio * (TILE_MAX - TILE_MIN) }); r.invalidate(.Main) }
+                .Sort { which } => { if which < SORTS.len() { send(mut st, .SortBy { sort: SORTS[which] }); r.invalidate(.Main) } }
+                .Select { on } => { send(mut st, .Selecting { on }); r.invalidate(.Main) }
+                .Media { on } => { send(mut st, .MediaOnly { id: st.spaces[st.space].id, on }); r.invalidate(.Main) }
+                .Opened { paths, in_app } => st.todo.push(if in_app { .Bring { paths } } else { .Preview { paths } })
+                .Pinch { host, by, x, y } => {
+                    if host == peek_host && !st.peek.is_empty() {
+                        if st.peek[0].can_zoom() { send(mut st.peek[0], .Closer { by, x, y }); st.peek[0].glide = false }
+                    } else if st.can_zoom() {
+                        send(mut st, .Closer { by, x, y })
+                        st.glide = false
+                    }
+                    r.invalidate_all()
+                }
+                .Shelf { act } => { send(mut st, .OnShelf { act }); r.invalidate_all() }
+                .Side { host, forward, x } => {
+                    if host != peek_host { send(mut st, .Side { x, by: if forward { 1 } else { -1 } }); r.invalidate(.Main) }
+                }
+                .Number { host, n } => {
+                    if host != peek_host && n > 0 { send(mut st, .ToSpace { at: n - 1 }); r.invalidate(.Main) }
+                }
+                .Emoji { face } => {
+                    if icon_for is .Some(what) { send(mut st, .SetIcon { what, emoji: face }); r.invalidate(.Main) }
+                    icon_for = .None
+                }
+                .Theme { text } => { send(mut st, .SetTheme { id: theme_for, text }); r.invalidate(.Main) }
+                .IntroAllow => st.todo.push(.WelcomeAllow)
+                .IntroDone { live } => { send(mut st, .Welcomed { live }); r.invalidate(.Main) }
+                .IntroAgain => {
+                    st.main_on = true
+                    let _ = r.with_window(.Main) { mut win => win.set_visible(true) }
+                    send(mut st, .Welcome)
+                }
+                .NotDefault => { say(mut st, tr(lang, .NotDefault), false); r.invalidate(.Main) }
+                .Reopen => {
+                    st.main_on = true
+                    let _ = r.with_window(.Main) { mut win => win.set_visible(true) }
+                    Native.activate()
+                }
+            }
+        }
+        if trash_moved && st.in_trash() { st.todo.push(.ListTrash) }
+        if inside_moved && !st.in_trash() { st.todo.push(.ListInside) }
+        if tree_moved { st.todo.push(.ListTree) }
+        if last > 0 { let _ = live.try_send(.Check { events: move events, last, rules: rules.clone() }) }
+
+        while news.try_recv() is .Ok(u) {
+            if u is .Looked { sight, no } {
+                let waiting = if st.looking is .Some(l) { l.no == no } else { false }
+                if !waiting { continue }
+                let shown = if st.looking is .Some(l) { l.shown } else { false }
+                st.looking = .None
+                if scripted { std.sys.Stdio.eprintln("found ${sight.files.len()} in ${sight.base}") }
+                if !shown {
+                    show_preview(mut st, mut r, sight)
+                } else if !st.peek.is_empty() {
+                    st.peek[0].join(sight.files, sight.base)
+                }
+                r.invalidate_all()
+                continue
+            }
+            if u is .Inside { dir, folders } {
+                if dir == st.query.folder && !(st.inside_of == dir && st.inside == folders) {
+                    st.inside_of = dir.clone()
+                    st.inside = folders.clone()
+                    st.refresh(true)
+                    r.invalidate(.Main)
+                }
+                continue
+            }
+            if u is .Tree { root, branches } { st.grow(root, branches); r.invalidate(.Main); continue }
+            let door = st.sync.trash
+            let fresh = apply(mut st.lib, mut st.sync, move u)
+            if st.sync.trash != door { r.invalidate(.Main) }
+            // A folder open for now that no longer exists, such as a scratch folder, needs no permission: it just leaves.
+            for path in st.sync.blocked.clone() {
+                let temp = false
+                for f in st.everywhere() { if f.temp && f.path == path { temp = true } }
+                if temp && !(std.sys.Fs.exists(path) ?? true) { send(mut st, .Gone { path: path.clone() }) }
+            }
+            if fresh.is_empty() { continue }
+            if scripted { for path in fresh { std.sys.Stdio.eprintln("added $path") } }
+            if st.sync.event_id < live_from { continue }
+            st.arrived(fresh)
+            if scripted && !st.shelf.paths.is_empty() { std.sys.Stdio.eprintln("panel ${st.shelf.paths.len()}") }
+            r.invalidate_all()
+        }
+        while done.try_recv() is .Ok(o) {
+            if scripted { std.sys.Stdio.eprintln("did ${o.trips.len()} failed ${o.failed}") }
+            let ours = o.failed > 0 || !st.main_on
+            if !st.peek.is_empty() {
+                let back: Vec<Found> = []
+                if o.deed is .Moved | .Undone { for t in o.trips { if inspect_file(t.to) is .Some(f) { back.push(f.clone()) } } }
+                if st.peek[0].follow(o, back) { ours = true }
+            }
+            st.finished(move o)
+            if ours && !st.peek.is_empty() { st.peek[0].toast = Toast { text: st.toast.text.clone(), undo: st.toast.undo, no: st.toast.no } }
+            if st.in_trash() { st.todo.push(.ListTrash) }
+            if st.from_home() { st.todo.push(.ListHome) }
+            if !st.query.folder.is_empty() && !st.in_trash() { st.todo.push(.ListInside); st.todo.push(.ListTree) }
+            r.invalidate_all()
+        }
+        st.unsaved = (started && st.lib.rev != saved_rev) || keep
+        if st.save_due {
+            st.save_due = false
+            saved_rev = st.lib.rev
+            st.unsaved = false
+            if keep { save_settings(st, live, settings); keep = false }
+            if started {
+                let bytes = encode_library(st.lib, st.sync.event_id, journal, st.sync.listed, rules.roots)
+                let _ = live.try_send(.Save { path: file.clone(), bytes: move bytes })
+            }
+        }
+        if st.is_stale() { st.refresh(); r.invalidate(.Main) }
+
+        // The preview asks for the same things as the main window.
+        if !st.peek.is_empty() { st.todo.append_move(std.mem.take(mut st.peek[0].todo)) }
+        for task in std.mem.take(mut st.todo) {
+            match task {
+                .Open { path } => { let _ = Native.open(path) }
+                .OpenIn { paths, app } => {
+                    // A script must not open other apps over someone's work.
+                    if scripted { std.sys.Stdio.eprintln("open ${st.what(paths)} in $app"); continue }
+                    if Native.open_in(nul_joined(paths), app) != 0 { say(mut st, "$app ${tr(st.lang, .AppGone)}", false); r.invalidate(.Main) }
+                }
+                .Reveal { path } => if Native.open_folder(path) == 0 { let _ = try ui.desktop.reveal_file(path) }
+                .Copy { paths } => { let _ = try ui.desktop.clipboard_write_files(paths) }
+                .AirDrop { paths } => {
+                    // A script must not open the window of macOS over someone's work.
+                    if scripted { std.sys.Stdio.eprintln("airdrop ${st.what(paths)}"); continue }
+                    Native.activate()
+                    let _ = Native.airdrop(nul_joined(paths))
+                }
+                .Allow => {
+                    if st.home_allowed {
+                        let _ = Native.open_url(SETTINGS_URL)
+                    } else if pick_folder(home, tr(st.lang, .AllowWhy), tr(st.lang, .Allow)) is .Some(_) {
+                        st.home_allowed = Native.has_grant(home) != 0
+                        watch(st, st.sync.event_id)
+                        for root in st.sync.blocked.clone() { list_root(mut st, lister, root, rules) }
+                    }
+                }
+                .PlaySet { on } => {
+                    let clip = if playing.win == .Peek && !st.peek.is_empty() { st.peek[0].clip } else { st.clip }
+                    if on && clip.at + 0.05 >= clip.duration { Native.play_seek(0.0) }
+                    Native.play_set(if on { 1 } else { 0 })
+                    if playing.win == .Peek && !st.peek.is_empty() { st.peek[0].clip.playing = on } else { st.clip.playing = on }
+                }
+                .Run { errand, ask } => {
+                    let go = true
+                    if ask is .Some(q) {
+                        if scripted {
+                            std.sys.Stdio.eprintln("ask ${q.title} ${q.info}")
+                            go = st.answer
+                        } else {
+                            go = Native.confirm(q.title, q.info, q.ok, tr(st.lang, .Cancel)) == 1
+                        }
+                    }
+                    if go {
+                        st.quiet.push(landing(errand))
+                        let _ = errands.try_send(errand.clone())
+                    }
+                }
+                .MoveOut { paths } => {
+                    if pick_folder(home, "${tr(st.lang, .MoveTo)}…", tr(st.lang, .MoveHere)) is .Some(to) { send(mut st, .Into { paths: paths.clone(), to: to.clone() }) }
+                }
+                .PickThen { path } => {
+                    if pick_folder(home, tr(st.lang, .WhenArrives), tr(st.lang, .MoveHere)) is .Some(to) { send(mut st, .ThenMove { path: path.clone(), to: to.clone() }) }
+                }
+                .Recheck { paths } => {
+                    let events: Vec<FileEvent> = [FileEvent { path: p.clone(), id: 0, dir: false, arrived: false, replay: false, lost: false } for p in paths]
+                    let _ = live.try_send(.Check { events: move events, last: 0, rules: rules.clone() })
+                }
+                .NameFolder { paths, dir } => {
+                    let place = st.place_name(dir)
+                    let title: str = if paths.is_empty() { tr(st.lang, .NewFolder) } else { "${tr(st.lang, .Group)}: ${st.what(paths)}" }
+                    let info: str = "${tr(st.lang, if paths.is_empty() { .NewFolderInfo } else { .GroupInfo })} $place."
+                    let typed: Option<str> = if scripted {
+                        std.sys.Stdio.eprintln("name $title. $info")
+                        .Some(st.named.clone())
+                    } else {
+                        ask_name(title, info, tr(st.lang, .NewFolder), tr(st.lang, .Create), tr(st.lang, .Cancel))
+                    }
+                    let .Some(said) = typed else { continue }
+                    let name = folder_name(said)
+                    if !name.is_empty() { st.todo.push(.Run { errand: .Group { paths: paths.clone(), dir: dir.clone(), name }, ask: .None }) }
+                }
+                .TypeName => {
+                    // The toolkit cannot tilt what it draws, so the cards are a picture.
+                    if st.drafting() && st.cards.is_none() {
+                        let (w, h) = ((CARDS_W * 2.0).to_u64(), (CARDS_H * 2.0).to_u64())
+                        let rgba = std.bytes.Bytes.zeroed(w * h * 4)
+                        let dst: [u8] = rgba.slice_mut(0, w * h * 4)
+                        Native.cards(mut dst, w.to_u32(), h.to_u32())
+                        let _ = r.with_window(.Main) { mut win => st.cards = win.upload_image(rgba, w, h) }
+                    }
+                    Native.focus_canvas(r.window_handle(.Main));
+                    let _ = r.send(mut st, .Main, .TypeName { tries: 0 }, on)
+                }
+                .SubMenu { at } => {
+                    if at >= st.subs.len() { continue }
+                    if st.apps.is_empty() { st.apps = folder_apps(st.home) }
+                    let menu = sub_menu(st, st.subs[at].path)
+                    let b = st.grid().fold_more(at, st.scroll)
+                    choose(mut st, menu, r.window_handle(.Main), b.x, b.y, b.w, b.h)
+                }
+                .NewMenu => { let menu = new_menu(st); choose(mut st, menu, r.window_handle(.Main), SIDE_W - SIDE_PAD - SPACE_END, spaces_top(st.win_h), SPACE_END, SPACE_H, true) }
+                .PickTheme { id } => {
+                    let .Some(at) = st.space_at(id) else { continue }
+                    theme_for = id
+                    let spot = st.theme_spot(id)
+                    let words: Vec<str> = [tr(st.lang, t) for t in [Text.LookAuto, Text.LookLight, Text.LookDark, Text.Opacity, Text.Noise, Text.AddColor, Text.DropColor, Text.ColorCode]]
+                    // Without its own it has the one of the first space, which can only have none.
+                    words.push(if at == 0 { tr(st.lang, .NoColor) } else { "${tr(st.lang, .SameAs)} ${st.space_emoji(0)} ${st.space_name(0)}" })
+                    Native.theme_edit(r.window_handle(.Main), spot.x, spot.y, spot.w, spot.h, nul_joined(words), theme_text(st.theme_of(at)), if at == 0 { "" } else { theme_text(st.theme_of(0)) }, if st.spaces[at].theme.is_some() { 1 } else { 0 })
+                }
+                .AskDrop { id, ask } => {
+                    if scripted { std.sys.Stdio.eprintln("ask ${ask.title} ${ask.info}") }
+                    if if scripted { st.answer } else { Native.confirm(ask.title, ask.info, ask.ok, tr(st.lang, .Cancel)) == 1 } { send(mut st, .DropSpace { id }) }
+                }
+                .PickIcon { what } => {
+                    icon_for = .Some(what)
+                    let at = st.icon_spot(what)
+                    Native.emoji_pick(r.window_handle(.Main), at.x, at.y, at.w, at.h, if what is .Group { .. } { 1 } else { 0 })
+                }
+                .MoveMenu { paths, win, x, y, w } => {
+                    let menu = move_menu(st, paths)
+                    if win == .Peek && !st.peek.is_empty() { choose(mut st.peek[0], menu, r.window_handle(win), x, y, w, 36.0) } else { choose(mut st, menu, r.window_handle(win), x, y, w, 36.0) }
+                }
+                .ShowMain => {
+                    let _ = r.with_window(.Main) { mut win => win.set_visible(true) }
+                    Native.activate()
+                }
+                .PickFolder => {
+                    if pick_folder(home, tr(st.lang, .OpenFolder), tr(st.lang, .Open)) is .Some(path) { send(mut st, .Peek { path: path.clone() }) }
+                }
+                .Welcome => welcome_due = true
+                .WelcomeAllow => {
+                    let picked = if scripted { st.answer } else { pick_folder(home, tr(st.lang, .AllowWhy), tr(st.lang, .Allow)).is_some() }
+                    if picked { st.home_allowed = scripted || Native.has_grant(home) != 0 }
+                    Native.intro_answer(if st.home_allowed { 1 } else if picked { 2 } else { 0 })
+                    // Folders refused before are read now.
+                    if st.home_allowed && started {
+                        watch(st, st.sync.event_id)
+                        for root in st.sync.blocked.clone() { list_root(mut st, lister, root, rules) }
+                    }
+                }
+                .FinderTrash => { let _ = Native.open_trash() }
+                .AllowTrash => { let _ = Native.open_url(TRASH_URL) }
+                .ListHome => {
+                    if st.sync.home_due { continue }
+                    st.sync.home_due = true
+                    let skip: Vec<str> = [f.path.clone() for f in st.everywhere()]
+                    skip.push(st.trash.clone())
+                    // What apps keep for themselves.
+                    skip.push(std.path.join(home, "Library"))
+                    let _ = lister.try_send(.Home { dir: home.clone(), skip })
+                }
+                .ListInside => {
+                    // The home folder is no root: what is personal in it is decided from there.
+                    let from: Rules = if st.from_home() { Rules { roots: [home.clone()], skip: [st.trash.clone(), std.path.join(home, "Library")], plain: plain_dirs(st) } } else { rules.clone() }
+                    if !st.query.folder.is_empty() { let _ = live.try_send(.Inside { dir: st.query.folder.clone(), rules: move from }) }
+                }
+                .ListTree => { if !st.project().is_empty() { let _ = live.try_send(.Tree { root: st.query.folder.clone(), dirs: st.tree_dirs() }) } }
+                .ListTrash => { let _ = live.try_send(.Trash { dir: st.trash.clone() }) }
+                .FocusSearch => Native.bar_focus()
+                .PdfZoom { way } => Native.pdf_zoom(way)
+                .Keep => keep = true
+                .Folders => {
+                    let old = rules.roots.clone()
+                    rules.roots = [f.path.clone() for f in st.everywhere()]
+                    watch(st, st.sync.event_id)
+                    for root in rules.roots.clone() { if !old.contains(root) { list_root(mut st, lister, root, rules) } }
+                    for gone in old {
+                        if rules.roots.contains(gone) { continue }
+                        let _ = st.lib.remove_under(gone, Set.new())
+                        st.sync.listed.retain { p => p != gone }
+                        st.sync.blocked.retain { p => p != gone }
+                        // What was in it may also belong to a folder that stays.
+                        for root in rules.roots.clone() {
+                            if is_under(root, gone) || is_under(gone, root) { list_root(mut st, lister, root, rules) }
+                        }
+                    }
+                    save_settings(st, live, settings)
+                }
+                .PlayMute { on } => {
+                    Native.play_mute(if on { 1 } else { 0 })
+                    // One player for both windows.
+                    st.muted = on
+                    if !st.peek.is_empty() { st.peek[0].muted = on }
+                }
+                .PlaySeek { seconds } => {
+                    Native.play_seek(seconds)
+                    if playing.win == .Peek && !st.peek.is_empty() { st.peek[0].clip.at = seconds } else { st.clip.at = seconds }
+                }
+                .Preview { paths } => {
+                    st.look_no += 1
+                    st.looking = .Some(Look { no: st.look_no, paths: paths.clone(), since: st.now })
+                    // What apps keep for themselves in the home folder.
+                    let _ = live.try_send(.Look { paths: paths.clone(), apart: [std.path.join(home, "Library")], no: st.look_no })
+                }
+                .Bring { paths } => {
+                    let files: Vec<str> = []
+                    let dirs: Vec<str> = []
+                    for p in paths { if is_dir(p) { dirs.push(p.clone()) } else { files.push(p.clone()) } }
+                    for d in dirs { Native.keep_access(d) }
+                    st.home_allowed = Native.has_grant(home) != 0
+                    st.bring(files, dirs)
+                    let _ = r.with_window(.Main) { mut win => win.set_visible(true) }
+                    Native.activate()
+                }
+                .InStrays { path, dir } => {
+                    if st.home_of(path) is .None && !dir.is_empty() { Native.keep_access(dir) }
+                    st.bring([path.clone()], if dir.is_empty() { [] } else { [dir.clone()] })
+                    st.peek.clear()
+                    let _ = r.with_window(.Main) { mut win => win.set_visible(true) }
+                    Native.activate()
+                }
+            }
+            r.invalidate_all()
+        }
+        // A folder that is slow to read must not keep the file itself from showing.
+        if st.looking is .Some(l) {
+            if !l.shown && st.now - l.since > LOOK_WAIT {
+                let files: Vec<Found> = []
+                for p in l.paths { if inspect_file(p) is .Some(f) { files.push(f.clone()) } }
+                if !files.is_empty() {
+                    st.looking = .Some(Look { shown: true, paths: l.paths.clone(), no: l.no, since: l.since })
+                    show_preview(mut st, mut r, Sight { files: move files })
+                    r.invalidate_all()
+                }
+            }
+        }
+        // Closing a folder takes its files out of the library, and what follows reads the list on screen.
+        if st.is_stale() { st.refresh(); r.invalidate(.Main) }
+
+        if st.starting {
+            // Opened to show a file, or to be used. Without an answer it is the second.
+            let waits = scripted && !st.script.is_empty() && st.script[0].starts_with("open:")
+            if !st.peek.is_empty() {
+                st.starting = false
+            } else if st.looking.is_some() {
+                // The preview is on its way.
+            } else if (Native.launched() == 1 && !waits) || st.now - began > 3_000_000_000 {
+                st.starting = false
+                st.main_on = true
+                // The first time, the welcome comes before the window it leads to.
+                let first = if scripted { !st.script.is_empty() && st.script[0] == "welcome" } else { !st.welcomed }
+                if first { Native.intro_veil(r.window_handle(.Main)); send(mut st, .Welcome) }
+            }
+        }
+        if welcome_due && ready {
+            welcome_due = false
+            told = 0
+            Native.intro_show(r.window_handle(.Main), nul_joined(st.welcome_words()), if st.home_allowed { 1 } else { 0 }, if !scripted { 0 } else if test_switch("STRAYS_OTHER_SCREEN").is_some() { 2 } else { 1 })
+        }
+        if st.welcoming && st.total != told {
+            told = st.total
+            Native.intro_found(told, nul_joined(st.samples()))
+        }
+        if st.main_on && !started && !st.holds_back() {
+            started = true
+            // The saved library paints first; the event journal then fills in what changed since.
+            let raw = try std.sys.Fs.read(file)
+            if raw is .Ok(bytes) {
+                let old = try decode_library(std.bytes.Bytes.from_vec(bytes.clone()))
+                if old is .Ok(saved) {
+                    if saved.journal == journal && !journal.is_empty() {
+                        st.lib = saved.library.clone()
+                        st.sync.event_id = saved.event_id
+                        for p in saved.listed { if rules.roots.contains(p) { st.sync.listed.push(p.clone()) } }
+                    }
+                }
+            }
+            let since = st.sync.event_id
+            if since == 0 { st.sync.event_id = Native.event_id() }
+            // What happened while the app was closed is caught up quietly: live folders start after it.
+            if since == 0 { live_from = 0 }
+            saved_rev = st.lib.rev
+            watch(st, since)
+            for root in rules.roots.clone() {
+                if !st.sync.listed.contains(root) { list_root(mut st, lister, root, rules) }
+            }
+            st.refresh(true)
+            r.invalidate_all()
+        }
+        if started && !st.sought.is_empty() {
+            let path = std.mem.take(mut st.sought)
+            // The first listing may still be on its way.
+            if st.lib.find(path) is .None { if inspect_file(path) is .Some(f) { let _ = st.lib.put(Found { project: project_at(rules, std.path.parent(path) ?? "/") ?? false, ..f.clone() }) } }
+            st.look_at(path)
+            r.invalidate_all()
+        }
+
+        if ready {
+            let main = r.window_handle(.Main)
+            let now_shell = st.shell()
+            if now_shell != painted { Native.shell(main, now_shell.colors, now_shell.strength, now_shell.noise, if now_shell.light { 1 } else { 0 }); painted = move now_shell }
+            if st.folds.is_empty() {
+                // At twice the size of a wide one: smaller ones stay sharp.
+                let (w, h): (u64, u64) = (560, 420)
+                for n in 0..2 * FOLD_HUES + 1 {
+                    let (part, hue): (u64, u64) = if n < FOLD_HUES { (0, n) } else if n < 2 * FOLD_HUES { (2, n - FOLD_HUES) } else { (1, 0) }
+                    let rgba = std.bytes.Bytes.zeroed(w * h * 4)
+                    let dst: [u8] = rgba.slice_mut(0, w * h * 4)
+                    Native.folder(mut dst, w.to_u32(), h.to_u32(), part.to_u32(), hue.to_u32())
+                    let _ = r.with_window(.Main) { mut win => st.folds.push(win.upload_image(rgba, w, h)) }
+                }
+                r.invalidate(.Main)
+            }
+            // The form for a new space has no rows.
+            let side: Vec<SideRow> = if st.in_trash() { [] } else { st.side() }
+            let rows: Vec<f32> = if st.drafting() { [] } else { drop_spans(side, st.win_h, st.side_scroll) }
+            // Those that only take folders come last.
+            let plain = rows.len() / 4
+            if !st.drafting() { for n in pin_spans(side, st.win_h, st.side_scroll) { rows.push(n) } }
+            if rows != dropping { Native.drop_rows(main, rows, plain); dropping = move rows }
+            let now = Bar { shown: !st.viewing, list: if st.in_tree() { 2 } else if st.list { 1 } else { 0 }, selecting: st.selecting, media: if st.in_trash() || !st.project().is_empty() { 2 } else if st.query.media { 1 } else { 0 }, size: (st.want - TILE_MIN) / (TILE_MAX - TILE_MIN), sort: st.query.sort, text: st.query.text.clone() }
+            if now != bar {
+                let which: u32 = match now.sort { .Newest => 0, .Oldest => 1, .Largest => 2, .Name => 3 }
+                Native.bar_set(if now.shown { 1 } else { 0 }, now.list, if now.selecting { 1 } else { 0 }, now.media, now.size, which, now.text)
+                bar = move now
+            }
+        }
+        // There is one PDF view and one player. The preview window has them while it needs them.
+        let peeking = !st.peek.is_empty() && r.is_open(.Peek)
+        let page = if peeking && st.peek[0].is_pdf_open() {
+            Paper { win: .Peek, path: st.peek[0].cursor.clone(), at: st.peek[0].paper() }
+        } else if st.viewing && st.is_pdf_open() {
+            Paper { win: .Main, path: st.cursor.clone(), at: st.paper() }
+        } else {
+            Paper { win: .Main, path: "", at: ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+        }
+        if page != paper {
+            // When it is not really a PDF its preview stays in sight.
+            if page.path.is_empty() || Native.pdf_show(r.window_handle(page.win), page.path, page.at.x, page.at.y, page.at.w, page.at.h) != 0 { Native.pdf_hide(if st.viewing { 0 } else { 1 }) }
+            paper = move page
+        }
+
+        // Open or close the player as the viewer moves.
+        let clip = if peeking && st.peek[0].is_clip() {
+            Playing { win: .Peek, path: st.peek[0].cursor.clone() }
+        } else {
+            Playing { win: .Main, path: if st.is_clip() { st.cursor.clone() } else { "" } }
+        }
+        if clip != playing {
+            if !playing.path.is_empty() { Native.play_close() }
+            st.clip = Clip {}
+            if !st.peek.is_empty() { st.peek[0].clip = Clip {} }
+            if !clip.path.is_empty() && Native.play_open(clip.path) == 0 {
+                // When the preview gives the player back, the main window does not start to sound by itself.
+                let go = clip.win == .Peek || playing.win == .Main
+                if go { Native.play_set(1) }
+                let now = Clip { open: true, playing: go }
+                if clip.win == .Peek { st.peek[0].clip = now } else { st.clip = now }
+            }
+            playing = move clip
+            r.invalidate_all()
+        }
+        if st.clip.open { follow_clip(mut st, mut r, .Main) }
+        if peeking { if st.peek[0].clip.open { follow_clip(mut st.peek[0], mut r, .Peek) } }
+
+        if st.main_on { load_previews(mut st, mut request) }
+        if peeking {
+            load_previews(mut st.peek[0], mut request)
+            for id in st.peek[0].tiles.trim() { let _ = r.with_window(.Peek) { mut win => let _ = win.release_image(id) } }
+            for id in st.peek[0].large.trim() { let _ = r.with_window(.Peek) { mut win => let _ = win.release_image(id) } }
+        }
+        let now_card = st.shelf_card()
+        if now_card != card {
+            if now_card is .Some(c) {
+                Native.shelf_show(nul_joined(c.words), c.path, c.stamp, (if c.plays { 1u32 } else { 0u32 }) | (if c.undo { 2u32 } else { 0u32 }))
+            } else {
+                Native.shelf_hide()
+            }
+            card = move now_card
+        }
+        if st.script_due && !st.script.is_empty() {
+            st.script_due = false
+            let words = st.script.remove(0) ?? ""
+            let win: Win = if words.starts_with("peeked:") && !st.peek.is_empty() { .Peek } else { .Main }
+            let step = if win == .Peek { let rest: str = words[7..].clone(); script_step(st.peek[0], rest) } else { script_step(st, words) }
+            match step {
+                .Send { msg } => { send(mut st, if win == .Peek { .Peeked { msg: msg.clone() } } else { msg.clone() }); r.invalidate_all() }
+                .FromFinder { paths } => st.todo.push(.Preview { paths })
+                .Answer { yes } => st.answer = yes
+                .Name { text } => st.named = text
+                .ShotPanel { path } => Dev.shot(1, path)
+                .PressPanel { x, y, mods } => Dev.press(1, x, y, x, y, mods)
+                .Welcome => { send(mut st, .Welcome); r.invalidate_all() }
+                .WelcomePress { which } => Dev.intro_press(which)
+                .Film { path, count, every, of } => Dev.film(if of == "introfilm" { 0 } else if of == "panelfilm" { 1 } else { r.window_handle(win) }, path, count, every)
+                .HideMain => { let _ = r.with_window(.Main) { mut win => win.set_visible(false) } }
+                .Shot { path } => Dev.shot(r.window_handle(win), path)
+                .Press { x, y, to_x, to_y, mods } => Dev.press(r.window_handle(win), x, y, to_x, to_y, mods)
+                .Side { forward, x } => Dev.side(r.window_handle(win), if forward { 1 } else { 0 }, x)
+                .ShotEmoji { path } => Dev.shot(2, path)
+                .PressEmoji { x, y } => Dev.press(2, x, y, x, y, 0)
+                .KeyEmoji { chars, code } => Dev.key(2, chars, code, 0)
+                .ShotTheme { path } => Dev.shot(3, path)
+                .PressTheme { x, y, to_x, to_y } => Dev.press(3, x, y, to_x, to_y, 0)
+                .KeyTheme { chars, code } => Dev.key(3, chars, code, 0)
+                .Hover { x, y } => Dev.hover(r.window_handle(win), x, y)
+                .Key { chars, code, mods } => Dev.key(r.window_handle(win), chars, code, mods)
+                .ShotMenu { path } => Dev.shot(4, path)
+                .PressMenu { x, y } => Dev.press(4, x, y, x, y, 0)
+                .KeyMenu { chars, code } => Dev.key(4, chars, code, 0)
+                .NextMenu { item, path } => Dev.next_menu(item, path)
+                .Choose { item } => Dev.choose(r.window_handle(win), item)
+                .Say => {
+                    let x: f32 = 0.0
+                    let y: f32 = 0.0
+                    let page: u32 = 0
+                    let pages = Native.pdf_pages(mut page)
+                    Dev.place(r.window_handle(win), mut x, mut y)
+                    std.sys.Stdio.eprintln("windows main ${r.is_open(.Main)} ${st.main_on} started $started preview ${r.is_open(.Peek)}")
+                    if !st.peek.is_empty() { std.sys.Stdio.eprintln("preview of ${st.peek[0].shown.len()} at ${st.peek[0].cursor} size ${st.peek[0].win_w.to_f64()} ${st.peek[0].win_h.to_f64()}") }
+                    if pages > 0 { std.sys.Stdio.eprintln("page $page of $pages") }
+                    std.sys.Stdio.eprintln("space ${st.space} of ${st.spaces.len()} holds ${st.folders.len()} name ${st.space_name(st.space)} theme ${theme_text(st.theme_of(st.space))} light ${st.shell().light}")
+                    std.sys.Stdio.eprintln("panel of ${st.shelf.paths.len()} held ${st.shelf.held} no ${st.shelf.no}")
+                    std.sys.Stdio.eprintln("window ${x.to_f64()} ${y.to_f64()} folder ${st.query.folder} above ${std.text.join(["${std.path.file_name(f.path) ?? ""}=${f.count}" for f in st.subs], "+")} trail ${st.trail.len()} shown ${st.shown.len()} picked ${st.picked.len()} viewing ${st.viewing} selecting ${st.selecting} at ${st.cursor} scroll ${st.scroll.to_f64()} size ${st.want.to_f64()} list ${st.list} trash ${match st.sync.trash { .Unknown => "?", .Open => "open", .Shut => "shut" }} zoom ${st.zoom.to_f64()} text ${st.query.text}")
+                }
+                .Wait => {}
+                .Quit => r.request_quit()
+            }
+        }
+        for id in st.tiles.trim() { let _ = r.with_window(.Main) { mut win => let _ = win.release_image(id) } }
+        for id in st.large.trim() { let _ = r.with_window(.Main) { mut win => let _ = win.release_image(id) } }
+        // It was opened only to show a file, and that is over.
+        if st.peek.is_empty() && st.looking.is_none() && st.todo.is_empty() && !st.main_on && !st.starting { r.request_quit() }
+    }
+    if keep { save_settings(st, live, settings) }
+    Native.play_close()
+}
+
+/// Opens the preview window on these files, or shows them in the one that is open.
+priv fn show_preview(mut st: State, mut r: ui.app.Runner<Win, Msg>, sight: Sight) needs { ui.WindowHost, ui.MacUnsafeHost, Native } {
+    if !st.peek.is_empty() {
+        // The window stays, so the images it holds must be let go one by one.
+        let (gone, stop) = st.peek[0].tiles.empty()
+        let (more, stop_too) = st.peek[0].large.empty()
+        for id in stop { Native.thumb_cancel(id) }
+        for id in stop_too { Native.thumb_cancel(id) }
+        for id in gone { let _ = r.with_window(.Peek) { mut win => let _ = win.release_image(id) } }
+        for id in more { let _ = r.with_window(.Peek) { mut win => let _ = win.release_image(id) } }
+    }
+    let own = ui.Size { w: 0.0, h: 0.0 }
+    let screen = ui.Size { w: 0.0, h: 0.0 }
+    if sight.at < sight.files.len() { Native.shape(sight.files[sight.at].path, mut own.w, mut own.h) }
+    Native.screen(mut screen.w, mut screen.h)
+    st.preview(sight.files, own, screen, sight.at, sight.base)
+    let _ = r.with_window(.Peek) { mut win => win.set_visible(true) }
+    Native.activate()
+}
+
+/// Takes in where the open video or sound is, and its latest frame.
+priv fn follow_clip(mut s: State, mut r: ui.app.Runner<Win, Msg>, win: Win) needs { ui.WindowHost, ui.MacUnsafeHost, Native } {
+    let frame = Native.play_frame()
+    if frame != 0 && ui.ExternalSlot.new(VIDEO_SLOT) is .Some(slot) {
+        let _ = r.with_window(win) { mut w1 => s.clip.frame = w1.bind_external(slot, .PixelBuffer, frame, true) }
+    }
+    let w: u32 = 0
+    let h: u32 = 0
+    let on: u32 = 0
+    if Native.play_info(mut s.clip.at, mut s.clip.duration, mut w, mut h, mut on) >= 0 {
+        s.clip.w = w.to_f32()
+        s.clip.h = h.to_f32()
+    } else if !s.clip.bad {
+        s.clip = Clip { open: true, bad: true }
+        r.invalidate(win)
+    }
+    if s.clip.playing { r.invalidate(win) }
+}
+
+/// What the native bar shows.
+@derive(Eq) priv struct Bar { shown: bool, list: u32, selecting: bool, media: u32, size: f32, sort: Sort, text: str }
+/// The PDF over the viewer, and where it lies.
+@derive(Eq) priv struct Paper { win: Win, path: str, at: ui.Rect }
+@derive(Eq) priv struct Playing { win: Win, path: str }
+
+priv fn save_settings(st: State, live: std.sync.Channel<Job>, path: str) {
+    let _ = live.try_send(.Save { path: path.clone(), bytes: std.bytes.Bytes.from_vec(std.bytes.of_str(encode_settings(st))) })
+}
+
+/// Images belong to the window they were loaded into.
+priv fn window_for(st: State, n: u64) -> Win {
+    if !st.peek.is_empty() && (st.peek[0].tiles.expects(n) || st.peek[0].large.expects(n)) { .Peek } else { .Main }
+}
+priv fn is_wanted(st: State, n: u64) -> bool { st.tiles.expects(n) || st.large.expects(n) || window_for(st, n) != .Main }
+
+/// Hands a finished preview to whoever asked for it. Answers the image it replaces.
+priv fn place_pic(mut st: State, n: u64, id: ui.ImageId, w: f32, h: f32, own_w: f32, own_h: f32) -> ui.ImageId {
+    if st.tiles.expects(n) { return st.tiles.arrived(n, id, w, h, own_w, own_h) }
+    if !st.peek.is_empty() && window_for(st, n) == .Peek { return place_pic(mut st.peek[0], n, id, w, h, own_w, own_h) }
+    st.large.arrived(n, id, w, h, own_w, own_h)
+}
+
+priv fn list_root(mut st: State, lister: std.sync.Channel<Job>, root: str, rules: Rules) {
+    st.sync.listing += 1
+    let _ = lister.try_send(.List { root: root.clone(), rules: rules.clone() })
+}
+
+/// Asks for the previews of what is on screen, and one screen row around it.
+priv fn load_previews(mut st: State, mut request: u64) needs { Native } {
+    let near: Vec<Wanted> = []
+    let large: Vec<Wanted> = []
+    if st.viewing {
+        // Small ones for a few around, to hold the place of the large ones.
+        let mid = st.reel_at()
+        for n in (if mid > 4 { mid - 4 } else { 0 })..std.num.min<u64>(mid + 5, st.reel.len()) { near.push(wanted(st, st.reel[n])) }
+        // The next and previous ones load early, so stepping feels instant.
+        let at = st.reel_at()
+        let from = if at > 0 { at - 1 } else { 0 }
+        for n in from..std.num.min<u64>(at + 2, st.reel.len()) {
+            let i = st.reel[n]
+            if st.kind_at(i) != .Audio { large.push(Wanted { crop: 0, px: if st.zoom > 1.2 && i == st.cursor_at { CLOSE_PX } else { 0 }, ..wanted(st, i) }) }
+        }
+    } else {
+        // A tree has icons, which macOS keeps.
+        let g = if st.in_tree() { Grid { count: 0, ..st.grid() } } else { st.grid() }
+        let (first, end) = g.visible(st.scroll)
+        let from = if first > 0 { first - 1 } else { 0 }
+        for i in from * g.cols..std.num.min<u64>((end + 1) * g.cols, g.count) { near.push(wanted(st, i)) }
+    }
+    let tile_px: u32 = if st.want > 180.0 { 512 } else { 320 }
+    st.tiles.cap = if st.want > 180.0 { 120 } else { 200 }
+    let (send, stop) = st.tiles.plan(near, tile_px, mut request)
+    for id in stop { Native.thumb_cancel(id) }
+    for (id, i) in send { Native.thumb(id, near[i].path, tile_px, near[i].crop) }
+    let (send_large, stop_large) = st.large.plan(large, LARGE_PX, mut request)
+    for id in stop_large { Native.thumb_cancel(id) }
+    for (id, i) in send_large { Native.thumb(id, large[i].path, std.num.max<u32>(LARGE_PX, large[i].px), 0) }
+}
+
+priv fn wanted(st: State, i: u64) -> Wanted {
+    let ix = st.shown[i].to_u64()
+    // Pages and text read from the top; everything else is best around its centre.
+    Wanted { path: st.lib.path_of(ix), modified: st.lib.files[ix].modified, crop: if st.lib.files[ix].kind is .Doc | .Other { 2 } else { 1 } }
+}
+
+/// The files a drag from this point carries: the selection, or the picture in the viewer.
+priv fn dragged(mut st: State, x: f32, y: f32) -> Vec<str> {
+    if st.viewing {
+        let at = st.stage()
+        let on = x >= at.x && x < at.x + at.w && y >= at.y && y < at.y + at.h
+        return if on && st.zoom <= 1.0 && !st.is_pdf_open() { st.targets() } else { [] }
+    }
+    // A folder goes as a whole. While selecting, only files are picked.
+    if !st.selecting { if st.sub_under(x, y) is .Some(i) { return [st.subs[i].path.clone()] } }
+    let .Some(i) = st.file_at(x, y) else { return [] }
+    // It draws a rectangle instead.
+    if st.banding || st.may_band(Spot { x, y }) { return [] }
+    if !st.picked.contains(st.path_at(i)) { st.pick_only(i) }
+    st.targets()
+}
+
+priv fn right_click(mut st: State, host: u64, x: f32, y: f32) needs { Native } {
+    if st.alone && !st.viewing { return }
+    if st.apps.is_empty() && !st.alone { st.apps = folder_apps(st.home) }
+    let row: Option<SideWhat> = if st.alone || st.drafting() || st.in_trash() { .None } else { side_at(st.side(), x, y, st.win_h, st.side_scroll) }
+    if !st.alone { if st.row_at(x, y) is .Some(what) { row = .Some(what) } }
+    let menu: Vec<MenuItem> = []
+    if row is .Some(what) {
+        menu = match what { .Space { at } => space_menu(st, at), .NewSpace => spaces_menu(st), .Folder { at } => folder_menu(st, at), .Step { at, step } => sub_menu(st, st.folders[at].steps[step]), .Group { at } => group_menu(st, at), .Trash => trash_menu(st), _ => side_menu(st) }
+    } else if !st.alone && x < SIDE_W {
+        menu = if st.in_trash() { trash_menu(st) } else { side_menu(st) }
+    } else {
+        if !st.viewing {
+            if st.sub_under(x, y) is .Some(i) { if !st.selecting { choose(mut st, sub_menu(st, st.subs[i].path), host, x, y) }; return }
+            let .Some(i) = st.file_at(x, y) else { return }
+            if st.picked.contains(st.path_at(i)) { st.point_at(i) } else { st.pick_only(i) }
+        }
+        menu = file_menu(st)
+    }
+    choose(mut st, menu, host, x, y)
+}
+
+/// Opens a menu: at a point, or pointing at a button when it has a size. Everything goes on meanwhile, see `chosen`.
+priv fn choose(mut st: State, menu: Vec<MenuItem>, host: u64, x: f32, y: f32, w: f32 = 0.0, h: f32 = 0.0, roomy: bool = false) needs { Native } {
+    if menu.is_empty() { return }
+    st.menu_no = Native.menu(host, nul_joined([menu_line(m) for m in menu]), x, y, w, h, if roomy { 1 } else { 0 })
+    st.offered = menu.clone()
+}
+
+/// Does what was chosen. Another menu may have come meanwhile.
+priv fn chosen(mut st: State, no: u64, at: Option<u64>) {
+    if no != st.menu_no { return }
+    let menu = std.mem.take(mut st.offered)
+    if at is .Some(i) { if i < menu.len() { send(mut st, menu[i].msg.clone()) } }
+}

@@ -1,0 +1,364 @@
+/// The sidebar as people arrange it: groups that fold, folders in them or on their own, and what dragging does.
+namespace strays
+
+/// The group with the name of this Mac. Clicking it shows the home folder, and it can never be removed.
+pub const HOME: u64 = 1
+
+pub struct SideGroup {
+    pub id: u64
+    pub name: str
+    pub shut: bool = false
+    /// The real folder behind it, or empty for a group that is only a place in the sidebar.
+    /// It is one of `State.folders` as well, pinned and in this group, and the row of the group stands for it.
+    pub path: str = ""
+    /// Its icon, when it is not the usual one.
+    pub emoji: str = ""
+}
+
+/// A name being typed: that of a group in its row, or of the space on screen in the row at the bottom.
+pub struct Naming {
+    pub what: Option<IconOf> = .None
+    /// The group was made just now, and this folder joins it once it has its name.
+    pub fresh: bool = false
+    pub path: str = ""
+    pub field: ui.TextField = ui.TextField {}
+}
+
+/// Where what is being dragged would land.
+@derive(Eq) pub struct Slot {
+    /// The group it joins, or 0 for none.
+    pub group: u64 = 0
+    /// Under the line, with the folders open for now.
+    pub temp: bool = false
+    /// What it lands before: a folder's path or a group's number. Empty for the end.
+    pub before: str = ""
+    /// Where to draw the mark, measured like the rows.
+    pub y: f32 = 0.0
+}
+
+/// What people call this Mac, without the model: "Karen's MacBook Pro" and "MacBook Pro de Karen" are both Karen.
+pub fn mac_name(full: str) -> str {
+    let name: str = full.trim()
+    for mark in ["’s ", "'s "] { if (try name.find(mark)).ok() is .Some(at) { name = name[..at].clone(); break } }
+    for model in ["MacBook Pro de ", "MacBook Air de ", "MacBook de ", "iMac de ", "Mac mini de ", "Mac Studio de ", "Mac Pro de ", "Mac de "] {
+        if name.starts_with(model) { name = name[model.len()..].clone(); break }
+    }
+    if name.is_empty() { return "" }
+    let first = name.byte(0)
+    if first >= 'a' && first <= 'z' { "${upper(first)}${name[1..]}" } else { name }
+}
+priv fn upper(b: u8) -> str { std.text.from_utf8([b - 32]) ?? "" }
+
+/// How a group is called in `State.tops`.
+priv fn mark_of(id: u64) -> str { "$id" }
+pub fn State.group(s: State, id: u64) -> Option<u64> {
+    for i in 0..s.groups.len() { if s.groups[i].id == id { return .Some(i) } }
+    .None
+}
+/// A folder of the system, as opposed to one the person added.
+pub fn Folder.system(f: Folder) -> bool { !f.pinned && !f.temp }
+
+/// Puts the folders in the order of the sidebar: what is above the line from top to bottom, then those open for now.
+/// A folder just pinned goes above every group.
+pub fn State.arrange(mut s: State) {
+    for f in mut s.folders { if f.temp || s.groups.is_empty() { f.group = 0 } }
+    let ids: Vec<u64> = [g.id for g in s.groups]
+    for f in mut s.folders { if !ids.contains(f.group) { f.group = 0 } }
+    let there: Vec<str> = [mark_of(id) for id in ids]
+    let loose: Vec<str> = [f.path.clone() for f in s.folders if !f.temp && f.group == 0]
+    let tops: Vec<str> = []
+    for t in s.tops { if (there.contains(t) || loose.contains(t)) && !tops.contains(t) { tops.push(t.clone()) } }
+    for t in there { if !tops.contains(t) { tops.push(t.clone()) } }
+    for path in loose {
+        if tops.contains(path) { continue }
+        let at = tops.len()
+        for i in 0..tops.len() { if there.contains(tops[i]) { at = i; break } }
+        tops = put_at(tops, at, path)
+    }
+    let all: Vec<Folder> = []
+    for t in tops { for f in s.folders { if !f.temp && (if f.group == 0 { f.path == t } else { mark_of(f.group) == t }) { all.push(f.clone()) } } }
+    for f in s.folders { if f.temp { all.push(f.clone()) } }
+    s.folders = move all
+    s.tops = move tops
+}
+
+priv fn put_at(list: Vec<str>, at: u64, what: str) -> Vec<str> {
+    let out: Vec<str> = [t.clone() for t in list[..at]]
+    out.push(what.clone())
+    for t in list[at..] { out.push(t.clone()) }
+    out
+}
+
+/// The rows as they are once nothing moves: a folded group hides its folders, except the one on screen.
+pub fn State.side(s: State) -> Vec<SideRow> { s.side_rows([if g.shut { 0.0 } else { 1.0 } for g in s.groups], s.kept(), [if f.open { 1.0 } else { 0.0 } for f in s.folders]) }
+/// The folder on screen, or the one of the sidebar around it, stays when its group folds.
+pub fn State.kept(s: State) -> Vec<f32> { let here = s.stand(); [if here == f.path { 1.0 } else { 0.0 } for f in s.folders] }
+
+/// The rows that scroll. `open` says how far each group is unfolded, from 0 to 1, `kept` how much each folder shows even so,
+/// and `steps` how far each folder is unfolded.
+pub fn State.side_rows(s: State, open: Vec<f32>, kept: Vec<f32>, steps: Vec<f32>) -> Vec<SideRow> {
+    let out: Vec<SideRow> = []
+    add_row(mut out, .All, SIDE_STEP)
+    add_row(mut out, .Gap, 10.0)
+    for t in s.tops {
+        for i in 0..s.groups.len() {
+            if mark_of(s.groups[i].id) != t { continue }
+            add_row(mut out, .Group { at: i }, SIDE_STEP, !s.groups[i].path.is_empty())
+            for k in 0..s.folders.len() {
+                if s.folders[k].temp || s.folders[k].group != s.groups[i].id || s.folders[k].path == s.groups[i].path { continue }
+                let part = std.num.max<f32>(open[i], kept[k])
+                if part > 0.0 { s.add_folder(mut out, k, part, steps[k]) }
+            }
+        }
+        for k in 0..s.folders.len() { if !s.folders[k].temp && s.folders[k].group == 0 && s.folders[k].path == t { s.add_folder(mut out, k, 1.0, steps[k]) } }
+    }
+    add_row(mut out, .Line, 26.0)
+    add_row(mut out, .Add, SIDE_STEP)
+    for k in 0..s.folders.len() { if s.folders[k].temp { s.add_folder(mut out, k, 1.0, steps[k]) } }
+    out
+}
+/// A folder, and the folders right inside it as far as it is unfolded.
+priv fn State.add_folder(s: State, mut out: Vec<SideRow>, k: u64, part: f32, open: f32) {
+    add_row(mut out, .Folder { at: k }, SIDE_STEP * part, true)
+    let part = std.num.min<f32>(part, open)
+    if part > 0.0 { for n in 0..s.folders[k].steps.len() { add_row(mut out, .Step { at: k, step: n }, SIDE_STEP * part, true) } }
+}
+/// The step that is on screen, or that the folder on screen lies in, when its row is there.
+pub fn State.on_step(s: State, k: u64) -> Option<u64> {
+    let f = s.folders[k]
+    if !f.open || s.stand() != f.path { return .None }
+    for n in 0..f.steps.len() { if is_under(s.query.folder, f.steps[n]) { return .Some(n) } }
+    .None
+}
+
+/// A name for each row that stays with it when the order changes.
+pub fn State.side_key(s: State, what: SideWhat) -> str {
+    match what { .All => "all", .Gap => "gap", .Line => "line", .Add => "add", .Trash => "trash", .NewSpace => "new space", .Space { at } => "space ${s.spaces[at].id}", .Group { at } => mark_of(s.groups[at].id), .Folder { at } => s.folders[at].path.clone(), .Step { at, step } => "in ${s.folders[at].steps[step]}" }
+}
+
+/// The folder that the row number `n` of those that take files stands for, see `drop_spans`.
+pub fn State.drop_folder(s: State, n: u64) -> Option<str> {
+    // The page of the Trash has no rows.
+    if s.in_trash() { return .None }
+    let left = n
+    for r in s.side() {
+        if !r.takes { continue }
+        if left > 0 { left -= 1; continue }
+        return match r.what { .Folder { at } => .Some(s.folders[at].path.clone()), .Step { at, step } => .Some(s.folders[at].steps[step].clone()), .Group { at } => .Some(s.groups[at].path.clone()), _ => .None }
+    }
+    .None
+}
+
+/// Whether a folder can go back under the line. What guards it, or makes it live, would be lost there.
+priv fn can_unpin(f: Folder) -> bool { f.temp || f.pinned && !f.hide && !f.ask && !f.live }
+
+/// Where the held folder or group would land, with the pointer `y` points down the window. None where it cannot go.
+pub fn State.slot(s: State, y: f32) -> Option<Slot> {
+    if s.held_row.is_empty() || !s.dragging { return .None }
+    let rows = s.side()
+    let at = std.num.max<f32>(y - SIDE_TOP + s.side_scroll, 0.0)
+    let line = rows[0]
+    for r in rows { if r.what == .Line { line = r } }
+    // Groups stay above the line, between whole groups.
+    if !s.held_row.starts_with("/") {
+        for i in 0..s.tops.len() {
+            let (top, end) = s.top_span(rows, i, line.y)
+            if at < (top + end) / 2.0 { return .Some(Slot { before: s.tops[i].clone(), y: top }) }
+        }
+        return .Some(Slot { y: line.y })
+    }
+    let held: u64 = s.folders.len()
+    for k in 0..s.folders.len() { if s.folders[k].path == s.held_row { held = k } }
+    if held == s.folders.len() { return .None }
+    for i in 0..rows.len() {
+        let r = rows[i]
+        if at >= r.y + r.h && i + 1 < rows.len() { continue }
+        // What is inside a folder goes with it: there and below its middle is after all of it.
+        let low = r.what is .Step { .. } || at >= r.y + r.h / 2.0
+        let what: SideWhat = if r.what is .Step { at: k, .. } { .Folder { at: k } } else { r.what }
+        match what {
+            .All | .Gap => return .Some(Slot { before: if s.tops.is_empty() { "" } else { s.tops[0].clone() }, y: rows[2].y })
+            .Group { at: g } => {
+                let id = s.groups[g].id
+                // Its upper edge is the place before it, the rest is the group itself.
+                if at < r.y + r.h * 0.3 { return .Some(Slot { before: mark_of(id), y: r.y }) }
+                let first = if s.groups[g].shut { "" } else { s.first_in(id) }
+                return .Some(Slot { group: id, before: first, y: r.y + r.h })
+            }
+            .Line => return .Some(Slot { y: line.y })
+            .Add => return if can_unpin(s.folders[held]) { .Some(Slot { temp: true, before: s.first_temp(), y: r.y + r.h }) } else { .None }
+            .Folder { at: k } => {
+                let f = s.folders[k]
+                if f.temp && !can_unpin(s.folders[held]) { return .None }
+                let mark: f32 = r.y
+                if low { for o in rows { if o.what == what { mark = o.y + o.h } else if o.what is .Step { at: n, .. } { if n == k { mark = o.y + o.h } } } }
+                if !low { return .Some(Slot { group: f.group, temp: f.temp, before: f.path.clone(), y: mark }) }
+                // After it: before the next one of the same kind.
+                let next = ""
+                if !f.temp && f.group == 0 {
+                    for n in 0..s.tops.len() { if s.tops[n] == f.path && n + 1 < s.tops.len() { next = s.tops[n + 1].clone() } }
+                } else if k + 1 < s.folders.len() && s.folders[k + 1].temp == f.temp && s.folders[k + 1].group == f.group {
+                    next = s.folders[k + 1].path.clone()
+                }
+                return .Some(Slot { group: f.group, temp: f.temp, before: next, y: mark })
+            }
+            .Step { .. } | .Trash | .Space { .. } | .NewSpace => {}
+        }
+    }
+    .None
+}
+
+priv fn State.first_in(s: State, group: u64) -> str { for f in s.folders { if !f.temp && f.group == group { return f.path.clone() } }; "" }
+priv fn State.first_temp(s: State) -> str { for f in s.folders { if f.temp { return f.path.clone() } }; "" }
+
+/// Top and bottom of one piece above the line: a folder on its own, or a group with what it shows.
+priv fn State.top_span(s: State, rows: Vec<SideRow>, i: u64, line: f32) -> (f32, f32) {
+    let top = line
+    let end = line
+    for r in rows {
+        if s.side_key(r.what) == s.tops[i] { top = r.y }
+        if i + 1 < s.tops.len() && s.side_key(r.what) == s.tops[i + 1] { end = r.y }
+    }
+    (top, end)
+}
+
+/// Puts the held folder or group there.
+fn State.land(mut s: State, slot: Slot) {
+    let what = s.held_row.clone()
+    if what == slot.before { return }
+    if what.starts_with("/") {
+        let move_on: Vec<Folder> = [f.clone() for f in s.folders if f.path == what]
+        if move_on.is_empty() { return }
+        let f = move_on[0].clone()
+        let was = f.temp
+        if slot.temp && !f.temp { f = Folder { temp: true, count: f.count, ..own_folder(what) } }
+        if !slot.temp && f.temp { f.temp = false; f.pinned = true }
+        f.group = slot.group
+        let all: Vec<Folder> = []
+        let put = false
+        for g in s.folders {
+            if g.path == what { continue }
+            if g.path == slot.before { all.push(f.clone()); put = true }
+            all.push(g.clone())
+        }
+        if !put { all.push(f.clone()) }
+        s.folders = move all
+        if was != slot.temp { s.inherit(what) }
+        // What All Files shows depends on it.
+        s.todo.push(if was != slot.temp { .Folders } else { .Keep })
+    } else {
+        s.todo.push(.Keep)
+    }
+    s.tops.retain { t => t != what }
+    if slot.group == 0 && !slot.temp {
+        let at = s.tops.len()
+        for i in 0..s.tops.len() { if s.tops[i] == slot.before { at = i } }
+        s.tops = put_at(s.tops, at, what)
+    }
+    s.arrange()
+    s.refresh(true)
+}
+
+/// Lets go of what is being dragged.
+fn State.let_go(mut s: State) { s.held_row = ""; s.dragging = false }
+
+/// Makes a group, and starts with its name. It takes the place of the folder, or the end. The folder waits outside until the name is done.
+fn State.new_group(mut s: State, path: str) {
+    s.end_name(true)
+    let id = HOME
+    // No space has another one with it: its folder may be made while another space is on screen.
+    for g in s.groups { id = std.num.max<u64>(id, g.id) }
+    for p in s.spaces { for g in p.groups { id = std.num.max<u64>(id, g.id) } }
+    id += 1
+    s.groups.push(SideGroup { id, name: tr(s.lang, .NewSideGroup) })
+    let at = s.tops.len()
+    for i in 0..s.tops.len() { if s.tops[i] == path { at = i } }
+    s.tops = put_at(s.tops, at, mark_of(id))
+    s.arrange()
+    s.name_group(id)
+    s.naming.fresh = true
+    s.naming.path = path.clone()
+}
+
+/// The name of a group can be typed over in its row. That of this Mac comes from macOS.
+fn State.name_group(mut s: State, id: u64) {
+    if s.names(.Group { id }) { return }
+    s.end_name(true)
+    let .Some(i) = s.group(id) else { return }
+    if id == HOME { return }
+    s.let_go()
+    s.naming = Naming { what: .Some(.Group { id }) }
+    s.naming.field.set(s.groups[i].name)
+    s.naming.field.select_all()
+    s.todo.push(.TypeName)
+}
+/// So can that of a space, which comes on screen first.
+fn State.name_space(mut s: State, id: u64) {
+    let .Some(at) = s.space_at(id) else { return }
+    if s.spaces[at].draft || s.names(.Space { id }) { return }
+    s.to_space(at)
+    s.end_name(true)
+    s.let_go()
+    s.naming = Naming { what: .Some(.Space { id }) }
+    s.naming.field.set(s.space_name(at))
+    s.naming.field.select_all()
+    s.todo.push(.TypeName)
+}
+/// Whether the name of this one is being typed.
+fn State.names(s: State, what: IconOf) -> bool { s.naming.what == .Some(what) }
+fn State.names_row(s: State, row: SideWhat) -> bool { if row is .Group { at } { s.names(.Group { id: s.groups[at].id }) } else { false } }
+/// The space on screen has the whole row at the bottom for its name.
+fn State.names_space(s: State) -> bool { s.names(.Space { id: s.spaces[s.space].id }) }
+/// Without a text the name stays what it was. A new group that nobody wanted leaves nothing behind.
+fn State.end_name(mut s: State, keep: bool) {
+    let it = std.mem.replace(mut s.naming, Naming {})
+    let text: str = it.field.value.trim()
+    if it.what is .Some(.Space { id }) {
+        if keep && !text.is_empty() { if s.space_at(id) is .Some(i) { s.spaces[i].name = text; s.todo.push(.Keep) } }
+        return
+    }
+    let .Some(.Group { id }) = it.what else { return }
+    let .Some(i) = s.group(id) else { return }
+    if it.fresh && !keep { s.drop_group(id); return }
+    if keep && !text.is_empty() { s.groups[i].name = text }
+    if !it.path.is_empty() { s.join_group(it.path, id) }
+    s.todo.push(.Keep)
+}
+
+/// The folder made for a group is there: from now on the group stands for it. False when the group is gone.
+fn State.back_group(mut s: State, id: u64, path: str) -> bool {
+    let .Some(i) = s.group(id) else { return false }
+    s.groups[i].path = path.clone()
+    s.folders.retain { f => f.path != path }
+    s.folders.push(Folder { pinned: true, group: id, ..own_folder(path) })
+    true
+}
+
+/// That folder was taken back: the group is only a place in the sidebar again, and the folder can be closed.
+fn State.unback(mut s: State, path: str) {
+    for f in mut s.folders { if f.path == path { f.pinned = false; f.temp = true; f.group = 0 } }
+    for g in mut s.groups { if g.path == path { g.path = "" } }
+}
+
+/// Puts a folder at the end of a group, or on its own with 0. One that was open for now is pinned by that.
+fn State.join_group(mut s: State, path: str, id: u64) {
+    s.held_row = path.clone()
+    if path.is_empty() { s.arrange(); s.todo.push(.Keep) } else { s.land(Slot { group: id, before: if id == 0 && !s.tops.is_empty() { s.tops[0].clone() } else { "" } }) }
+    s.let_go()
+}
+
+/// Takes a group away. Its folders stay, where it was.
+fn State.drop_group(mut s: State, id: u64) {
+    if id == HOME { return }
+    if s.names(.Group { id }) { s.naming = Naming {} }
+    let tops: Vec<str> = []
+    for t in s.tops {
+        if t != mark_of(id) { tops.push(t.clone()); continue }
+        for f in s.folders { if !f.temp && f.group == id { tops.push(f.path.clone()) } }
+    }
+    s.tops = move tops
+    s.groups.retain { g => g.id != id }
+    s.arrange()
+    s.todo.push(.Keep)
+    s.refresh(true)
+}

@@ -1,0 +1,371 @@
+namespace strays
+
+priv fn state(n: u64) -> State {
+    let s = State.new([Folder { path: "/u/Downloads", name: "Downloads", icon: "arrow.down.circle" }, Folder { path: "/u/Desktop", name: "Desktop", icon: "menubar.dock.rectangle" }], .En)
+    for i in 0..n {
+        let kind: Kind = if i % 2 == 0 { .Photo } else { .Video }
+        let dir = if i < 4 { "Downloads" } else { "Desktop" }
+        let _ = s.lib.put(Found { path: "/u/$dir/f$i", kind, size: i, modified: 1000 - i.to_i64() })
+    }
+    s.refresh()
+    s
+}
+
+test "arrow keys, ranges and select all" {
+    let s = state(10)
+    send(mut s, .Move { dx: 1, dy: 0, extend: false })
+    assert s.targets() == ["/u/Downloads/f0"]
+    send(mut s, .Move { dx: 1, dy: 0, extend: true })
+    send(mut s, .Move { dx: 1, dy: 0, extend: true })
+    assert s.targets().len() == 3
+    send(mut s, .Press { at: 1, extend: false, toggle: true, again: false })
+    assert s.targets() == ["/u/Downloads/f0", "/u/Downloads/f2"]
+    send(mut s, .SelectAll)
+    assert s.targets().len() == 10
+}
+
+test "the viewer walks only the current context" {
+    let s = state(10)
+    send(mut s, .Go { folder: "/u/Downloads" })
+    assert s.shown.len() == 4
+    send(mut s, .View)
+    assert s.viewing && s.cursor == "/u/Downloads/f0"
+    // It stops at the last one.
+    for name in ["f1", "f2", "f3", "f3"] {
+        send(mut s, .Step { by: 1 })
+        assert s.cursor == "/u/Downloads/$name"
+    }
+    // The sidebar is in reach, and going somewhere shows the files there.
+    send(mut s, .Go { folder: "/u/Desktop" })
+    assert !s.viewing && s.shown.len() == 6
+    send(mut s, .View)
+    send(mut s, .Close)
+    assert !s.viewing && s.query.folder == "/u/Desktop"
+}
+
+test "a new file does not move the selection or the viewer to another file" {
+    let s = state(4)
+    send(mut s, .Press { at: 2, extend: false, toggle: false, again: false })
+    send(mut s, .Release { at: 2 })
+    let _ = s.lib.put(Found { path: "/u/Downloads/new", kind: .Photo, size: 1, modified: 5000 })
+    s.refresh()
+    assert s.viewing && s.cursor == "/u/Downloads/f2" && s.cursor_at == 3
+    let _ = s.lib.remove("/u/Downloads/f2")
+    s.refresh()
+    assert s.viewing && s.cursor == "/u/Downloads/f3"
+    assert s.picked.is_empty()
+}
+
+test "counts follow the library" {
+    let s = state(10)
+    assert s.total == 10 && s.folders[0].count == 4
+}
+
+test "a guarded folder shows only from inside it" {
+    let s = state(10)
+    send(mut s, .Guard { path: "/u/Downloads", what: .Hide })
+    assert s.shown.len() == 6 && s.total == 6
+    send(mut s, .Find { text: "f1" })
+    assert s.shown.is_empty()
+    send(mut s, .Find { text: "" })
+    send(mut s, .Go { folder: "/u/Downloads" })
+    assert s.shown.len() == 4 && s.folders[0].count == 4
+    send(mut s, .Guard { path: "/u/Downloads", what: .Hide })
+    send(mut s, .Go { folder: "" })
+    assert s.shown.len() == 10
+}
+
+test "a guarded folder inside another stays out of it" {
+    let s = state(10)
+    let _ = s.lib.put(Found { path: "/u/Downloads/private/x.jpg", kind: .Photo, size: 1, modified: 1 })
+    send(mut s, .Pin { path: "/u/Downloads/private" })
+    send(mut s, .Guard { path: "/u/Downloads/private", what: .Hide })
+    assert s.shown.len() == 1
+    send(mut s, .Go { folder: "/u/Downloads" })
+    assert s.shown.len() == 4 && s.folders[1].count == 4 && s.folders[0].count == 1
+}
+
+/// Whether the last request asks before it runs.
+priv fn asks(s: State) -> bool {
+    if s.todo[s.todo.len() - 1] is .Run { ask, .. } { return ask.is_some() }
+    false
+}
+
+test "trashing asks only under a guard, and deleting always asks" {
+    let s = state(10)
+    send(mut s, .Press { at: 0, extend: false, toggle: false, again: false })
+    send(mut s, .Do { act: .Trash })
+    assert !asks(s)
+    send(mut s, .Do { act: .Delete })
+    assert asks(s)
+    send(mut s, .Guard { path: "/u/Downloads", what: .Ask })
+    send(mut s, .Do { act: .Trash })
+    assert asks(s)
+    // A mixed selection asks as soon as one file is guarded; files elsewhere never do.
+    send(mut s, .SelectAll)
+    send(mut s, .Do { act: .Trash })
+    assert asks(s)
+    send(mut s, .Selecting { on: false })
+    send(mut s, .Press { at: 9, extend: false, toggle: false, again: false })
+    send(mut s, .Do { act: .Trash })
+    assert !asks(s)
+}
+
+test "pins and guards survive a relaunch, and wide folders are refused" {
+    let s = state(4)
+    s.home = "/u"
+    for p in ["/", "/u/secure", "/u/secure"] { send(mut s, .Pin { path: p.clone() }) }
+    assert s.folders.len() == 3 && s.query.folder == "/u/secure"
+    send(mut s, .Guard { path: "/u/secure", what: .Hide })
+    send(mut s, .Guard { path: "/u/Downloads", what: .Ask })
+    send(mut s, .Peek { path: "/u/now" })
+    send(mut s, .Layout { list: true })
+    send(mut s, .Zoom { want: 240.0 })
+    send(mut s, .SortBy { sort: .Largest })
+    let text = encode_settings(s)
+    let again = state(0)
+    assert restore_settings(text, mut again)
+    assert again.list && again.want == 240.0 && again.query.sort == .Largest
+    assert again.folders.len() == 4 && again.folders[3].path == "/u/now" && again.folders[3].temp
+    send(mut s, .ClearFolders)
+    send(mut again, .ClearFolders)
+    assert again.folders.len() == 3 && again.folders[1].ask && !again.folders[1].hide
+    assert again.folders[0].path == "/u/secure" && again.folders[0].name == "secure" && again.folders[0].pinned && again.folders[0].hide
+    assert !restore_settings("{oops", mut again)
+    // Unpinned, it stays at hand until it is closed.
+    send(mut s, .Unpin { path: "/u/secure" })
+    send(mut s, .Unpin { path: "/u/Downloads" })
+    assert s.folders.len() == 3 && s.folders[2].temp && !s.folders[2].hide
+    send(mut s, .Go { folder: "/u/secure" })
+    send(mut s, .CloseFolder { path: "/u/secure" })
+    assert s.folders.len() == 2 && s.query.folder.is_empty()
+}
+
+test "menus send what they say" {
+    let s = state(4)
+    send(mut s, .Press { at: 1, extend: false, toggle: false, again: false })
+    let depth: i64 = 0
+    for m in file_menu(s) {
+        if m.text.starts_with(">") { depth += 1 }
+        if m.text.starts_with("<") { depth -= 1 }
+    }
+    assert depth == 0
+    for (name, before, after) in [("Live", ".", "+"), ("Hide from All Files", ".", "+"), ("Ask before deleting", ".", "+"), ("Live", "+", ".")] {
+        let hit = false
+        for m in folder_menu(s, 0) { if m.text == "$before$name" { hit = true; send(mut s, m.msg.clone()) } }
+        assert hit
+        assert [m.text.clone() for m in folder_menu(s, 0)].contains("$after$name")
+    }
+}
+
+test "the sidebar goes from pinned folders to those of this Mac to those open for now" {
+    let s = state(4)
+    send(mut s, .Peek { path: "/u/now" })
+    send(mut s, .Pin { path: "/u/mine" })
+    assert [f.name.clone() for f in s.folders] == ["mine", "Downloads", "Desktop", "now"]
+    assert s.query.folder == "/u/mine"
+    send(mut s, .Pin { path: "/u/now" })
+    assert s.folders[1].name == "now" && s.folders[1].pinned && !s.folders[1].temp
+}
+
+test "a folder open for now stays out of All Files, unless a pinned one holds it" {
+    let s = state(10)
+    let _ = s.lib.put(Found { path: "/u/now/x.jpg", kind: .Photo, size: 1, modified: 1 })
+    send(mut s, .Peek { path: "/u/now" })
+    assert s.shown.len() == 1
+    send(mut s, .Peek { path: "/u/Downloads/deep" })
+    send(mut s, .Go { folder: "" })
+    assert s.shown.len() == 10 && s.total == 10
+    let _ = s.lib.put(Found { path: "/u/Downloads/deep/y.jpg", kind: .Photo, size: 1, modified: 1 })
+    s.refresh()
+    assert s.shown.len() == 11
+}
+
+test "Home shows everything below it but guarded folders, and adds nothing to All Files" {
+    let s = state(6)
+    s.home = "/u"
+    let _ = apply(mut s.lib, mut s.sync, .Home { dir: "/u", readable: true, skip: ["/u/Downloads", "/u/Desktop"], files: [
+        Found { path: "/u/loose.jpg", kind: .Photo, size: 1, modified: 1 }
+        Found { path: "/u/secure/x.jpg", kind: .Photo, size: 1, modified: 1 }
+    ] })
+    send(mut s, .Pin { path: "/u/secure" })
+    send(mut s, .Guard { path: "/u/secure", what: .Hide })
+    send(mut s, .Go { folder: "" })
+    assert s.shown.len() == 6 && s.total == 6
+    // Choosing the home folder goes there instead of adding it.
+    s.todo.clear()
+    send(mut s, .Peek { path: "/u" })
+    assert s.from_home() && s.shown.len() == 7 && s.folders.len() == 3 && s.todo[0] is .ListHome
+}
+
+test "the Trash shows only from inside it, and leaving it means deleting forever" {
+    let s = state(6)
+    s.trash = "/u/.Trash"
+    let _ = apply(mut s.lib, mut s.sync, .Trash { dir: "/u/.Trash", readable: true, files: [
+        Found { path: "/u/.Trash/old.png", kind: .Photo, size: 1, modified: 1 }
+        Found { path: "/u/.Trash/things", kind: .Other, size: 0, modified: 2 }
+    ] })
+    s.refresh()
+    assert s.shown.len() == 6 && s.total == 6
+    send(mut s, .Go { folder: "/u/.Trash" })
+    assert s.shown.len() == 2 && s.todo[s.todo.len() - 1] is .ListTrash
+    send(mut s, .Press { at: 1, extend: false, toggle: false, again: false })
+    send(mut s, .Do { act: .Trash })
+    assert asks(s)
+    // A folder in it has nothing to look at here.
+    send(mut s, .Press { at: 0, extend: false, toggle: false, again: false })
+    send(mut s, .Release { at: 0 })
+    assert !s.viewing && s.todo[s.todo.len() - 1] is .Reveal { .. }
+    let _ = apply(mut s.lib, mut s.sync, .Trash { dir: "/u/.Trash", readable: true, files: [] })
+    s.refresh()
+    assert s.shown.is_empty() && s.lib.files.len() == 6
+    let _ = apply(mut s.lib, mut s.sync, .Trash { dir: "/u/.Trash", readable: false, files: [] })
+    assert s.sync.trash == .Shut && !s.has_notice()
+    // The home folder comes first, because the sandbox closes the Trash as well.
+    s.todo.clear()
+    send(mut s, .AllowTrash)
+    assert s.todo.len() == 2 && s.todo[0] is .Allow && s.todo[1] is .ListTrash
+    s.todo.clear()
+    s.home_allowed = true
+    send(mut s, .AllowTrash)
+    assert s.todo.len() == 1 && s.todo[0] is .AllowTrash
+}
+
+test "what Strays cannot show opens in its own app" {
+    let s = state(2)
+    for name in ["notes.md", "film.mkv", "paper.pdf"] { let _ = s.lib.put(Found { path: "/u/Downloads/$name", kind: kind_of(name) ?? .Other, size: 1, modified: 5000 }) }
+    send(mut s, .SortBy { sort: .Name })
+    for i in 0..s.shown.len() {
+        s.todo.clear()
+        send(mut s, .Press { at: i, extend: false, toggle: false, again: false })
+        send(mut s, .Release { at: i })
+        let away = s.path_at(i).ends_with(".md") || s.path_at(i).ends_with(".mkv")
+        assert s.viewing == !away && s.todo.len() == (if away { 1 } else { 0 })
+        if s.viewing { send(mut s, .Close) }
+    }
+}
+
+test "a picture grows around the pointer and stays inside its edges" {
+    let s = state(2)
+    s.large.map.insert("/u/Downloads/f0", Pic { w: 4000.0, h: 3000.0 })
+    send(mut s, .View)
+    let at = s.stage()
+    let (cx, cy) = (at.x + at.w / 2.0, at.y + at.h / 2.0)
+    send(mut s, .Closer { by: 3.0, x: cx, y: cy })
+    assert s.zoom == 3.0 && s.pan == Spot {}
+    send(mut s, .Pan { dx: -1.0e6, dy: 0.0 })
+    let (w, h) = s.room()
+    assert s.pan.x == (fit_in(4000.0, 3000.0, w, h).w * 3.0 - w) / 2.0
+    send(mut s, .Step { by: 1 })
+    assert s.zoom == 1.0
+}
+
+test "dates read the way people say them" {
+    let zones: Vec<Zone> = [Zone { from: 0, offset: -18000 }, Zone { from: 1_000_000, offset: -21600 }]
+    let day: i64 = 86_400_000_000_000
+    // 2026-12-25 20:05 UTC is 14:05 there.
+    let now: i64 = 1_798_229_100_000_000_000
+    assert when_text(.En, now, now, zones) == "Today 14:05"
+    assert when_text(.Es, now - day, now, zones) == "Ayer 14:05"
+    assert when_text(.En, now - 22 * day, now, zones) == "Dec 3, 2026"
+    assert when_text(.Es, now - 22 * day, now, zones) == "3 dic 2026"
+}
+
+test "the viewer skips what it cannot show" {
+    let s = state(0)
+    s.spaces[0].media = false
+    for i in 0..3 { for (name, kind) in [("a$i.jpg", Kind.Photo), ("b$i.md", Kind.Doc), ("c$i.mkv", Kind.Video)] { let _ = s.lib.put(Found { path: "/u/Downloads/$name", kind, size: 1, modified: 1 }) } }
+    send(mut s, .SortBy { sort: .Name })
+    assert s.shown.len() == 9 && s.reel == [0, 1, 2]
+    send(mut s, .SortBy { sort: .Oldest })
+    s.query.text = ""
+    s.refresh(true)
+    // In between the pictures there are notes, whatever the order.
+    for i in 0..9 { let _ = s.lib.put(Found { path: "/u/Downloads/${if i % 3 == 0 { "a" } else if i % 3 == 1 { "b" } else { "c" }}${i / 3}.${if i % 3 == 0 { "jpg" } else if i % 3 == 1 { "md" } else { "mkv" }}", kind: if i % 3 == 0 { .Photo } else if i % 3 == 1 { .Doc } else { .Video }, size: 1, modified: 10 + i.to_i64() }) }
+    s.refresh(true)
+    assert s.reel == [0, 3, 6]
+    send(mut s, .View)
+    assert s.viewing && s.cursor == "/u/Downloads/a0.jpg" && s.reel.len() == 3
+    send(mut s, .Step { by: 1 })
+    assert s.cursor == "/u/Downloads/a1.jpg" && s.reel_at() == 1
+    // The next picture takes the place of one that left, not the note beside it.
+    let _ = s.lib.remove("/u/Downloads/a1.jpg")
+    s.refresh()
+    assert s.viewing && s.cursor == "/u/Downloads/a2.jpg"
+    send(mut s, .Step { by: 1 })
+    assert s.cursor == "/u/Downloads/a2.jpg"
+    let _ = s.lib.remove("/u/Downloads/a2.jpg")
+    let _ = s.lib.remove("/u/Downloads/a0.jpg")
+    s.refresh()
+    assert !s.viewing && s.reel.is_empty() && s.shown.len() == 6
+    // Space on a note opens its own app.
+    send(mut s, .Move { dx: 1, dy: 0, extend: false })
+    send(mut s, .View)
+    assert !s.viewing && s.todo[s.todo.len() - 1] is .Open { .. }
+}
+
+test "a new folder goes where the files are, shows in the sidebar, and leaves with undo" {
+    let s = state(10)
+    send(mut s, .Press { at: 0, extend: false, toggle: true, again: false })
+    send(mut s, .Press { at: 1, extend: false, toggle: true, again: false })
+    assert s.selecting && place_asked(mut s) == "/u/Downloads"
+    // From different folders: where the first one is.
+    send(mut s, .Press { at: 8, extend: false, toggle: true, again: false })
+    assert place_asked(mut s) == "/u/Downloads"
+    send(mut s, .Go { folder: "/u/Desktop" })
+    assert !s.selecting
+    send(mut s, .NewFolder)
+    assert s.todo.pop()? is .NameFolder { .. }
+    s.todo.clear()
+    s.finished(Outcome { deed: .Grouped, trips: [Trip { from: "/u/Desktop/f8", to: "/u/Desktop/Beach/f8" }], made: "/u/Desktop/Beach" })
+    assert s.folders[2].path == "/u/Desktop/Beach" && s.folders[2].temp && s.todo[0] is .Folders
+    assert s.toast.text == "f8 → Beach" && s.toast.undo && s.undo[0].made == "/u/Desktop/Beach"
+    s.todo.clear()
+    send(mut s, .Undo)
+    assert s.todo[0] is .Run { errand: .Undo { .. }, .. }
+    s.finished(Outcome { deed: .Undone, trips: [Trip { from: "/u/Desktop/Beach/f8", to: "/u/Desktop/f8" }], made: "/u/Desktop/Beach" })
+    assert s.folders.len() == 2
+    s.finished(Outcome { deed: .Grouped, failed: 1 })
+    assert s.toast.text == tr(.En, .NoFolder) && s.folders.len() == 2 && s.undo.is_empty()
+}
+
+/// Asks to group the selection, and answers the folder it would go in.
+priv fn place_asked(mut s: State) -> str {
+    s.todo.clear()
+    send(mut s, .Group)
+    if s.todo.is_empty() { return "" }
+    match s.todo[0] { .NameFolder { dir, .. } => dir.clone(), _ => "" }
+}
+
+test "the first launch after 1.3 keeps its pins, guards and live folders" {
+    let s = state(0)
+    s.adopt(["/u/work", "/u/Downloads", "/u/loose"], ["/u/Downloads", "/u/gone"], ["/u/loose"])
+    let seen: Vec<str> = []
+    for f in s.folders { seen.push("${f.path} ${f.pinned} ${f.ask} ${f.live}") }
+    assert seen.len() == 4 && seen.contains("/u/work true true false") && seen.contains("/u/Downloads false true true")
+    assert seen.contains("/u/loose true false false") && seen.contains("/u/Desktop false false false")
+}
+
+test "emptying the Trash asks, counts what a search hides, and leaves nothing to undo" {
+    let s = state(2)
+    send(mut s, .EmptyTrash)
+    assert s.todo.is_empty()
+    s.trash = "/u/.Trash"
+    let _ = apply(mut s.lib, mut s.sync, .Trash { dir: "/u/.Trash", readable: true, files: [
+        Found { path: "/u/.Trash/old.png", kind: .Photo, size: 1, modified: 1 }
+        Found { path: "/u/.Trash/things", kind: .Other, size: 0, modified: 2 }
+    ] })
+    s.refresh()
+    assert !s.has_foot()
+    send(mut s, .Go { folder: "/u/.Trash" })
+    assert s.has_foot()
+    send(mut s, .Find { text: "old" })
+    s.todo.clear()
+    send(mut s, .EmptyTrash)
+    assert s.shown.len() == 1 && s.todo.len() == 1
+    let .Run { errand: .Empty { bin }, ask: .Some(q) } = s.todo[0] else { assert false; return }
+    assert bin == "/u/.Trash" && q.info.starts_with("2 items.")
+    s.undo = [Past { trips: [Trip { from: "/u/Downloads/old.png", to: "/u/.Trash/old.png" }], made: "" }]
+    s.finished(Outcome { deed: .Deleted, trips: [Trip { from: "/u/.Trash/old.png", to: "/" }], failed: 1 })
+    assert s.undo.is_empty() && s.toast.text == "1 item: could not be deleted"
+}

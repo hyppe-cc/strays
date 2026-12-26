@@ -1,0 +1,77 @@
+/// What shows while selecting: a mark on each file, the rectangle the hand draws, and the bar at the bottom.
+namespace strays
+
+const CHECK: f32 = 22.0
+
+/// A ring on a file that can be picked, or a blue check on one that is.
+fn draw_check(mut v: ui.View<Msg>, on: bool) {
+    let st = v.style(ui.Style { bg: .Some(if on { rgb(BLUE) } else { rgb(0, 0.35) }), border_w: 1.5, border: .Some(rgb(WHITE, if on { 1.0 } else { 0.8 })), corners: .Circle, transition: .Curve(QUICK) })
+    v.col("mark", ui.Box { w: px(CHECK), h: px(CHECK), align: .Center, justify: .Center, style: st }) { mut v =>
+        // It is always there, so it can grow into place.
+        let tick = v.style(ui.Style { opacity: if on { 1.0 } else { 0.0 }, scale: if on { 1.0 } else { 0.6 }, transition: .Curve(ui.motion.POP.enter) })
+        v.row("tick", ui.Box { w: .Hug, h: .Hug, style: tick }) { mut v => v.system_symbol("sign", "checkmark", 13.0, 10.0, 2u8, tint(rgb(WHITE))) }
+    }
+}
+
+/// The part of the rectangle that lies over the files.
+fn draw_band(s: State, mut v: ui.View<Msg>, g: Grid) {
+    let ay = s.band_from.y - s.scroll
+    let by = s.band_to.y - g.top
+    let x0 = std.num.max<f32>(std.num.min<f32>(s.band_from.x, s.band_to.x) - SIDE_W, 0.0)
+    let x1 = std.num.min<f32>(std.num.max<f32>(s.band_from.x, s.band_to.x), s.win_w - EDGE) - SIDE_W
+    let y0 = std.num.clamp<f32>(std.num.min<f32>(ay, by), 0.0, g.view_h)
+    let y1 = std.num.clamp<f32>(std.num.max<f32>(ay, by), 0.0, g.view_h)
+    v.col("band", ui.Box { h: .Fill, pad: ui.Insets { left: x0, top: g.head + y0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.rect("area", ui.Box { w: px(std.num.max<f32>(x1 - x0, 1.0)), h: px(std.num.max<f32>(y1 - y0, 1.0)), style: v.style(ui.Style { bg: .Some(rgb(BLUE, 0.18)), border_w: 1.0, border: .Some(rgb(BLUE, 0.9)), radius: 3.0 }) })
+    }
+}
+
+/// One thing to do with the selection.
+priv struct FootItem { key: str, text: str, icon: str, msg: Msg, on: bool, red: bool = false, w: f32 = 0.0 }
+
+/// How many files are picked, how much they weigh, and what can be done with them.
+fn draw_foot(s: State, mut v: ui.View<Msg>, k: Tone, w: f32, h: f32) {
+    let l = s.lang
+    let n = s.picked.len()
+    let some = n > 0
+    let bytes: u64 = 0
+    for p in s.picked.items_view() { if s.lib.find(p) is .Some(i) { bytes += s.lib.files[i].size } }
+    let all = some && n == s.shown.len()
+    let items: Vec<FootItem> = []
+    if s.selecting { items.push(FootItem { key: "all", text: tr(l, if all { .None } else { .All }), icon: if all { "circle" } else { "checkmark.circle" }, msg: if all { .SelectNone } else { .SelectAll }, on: !s.shown.is_empty() }) }
+    if s.selecting { items.push(FootItem { key: "move", text: tr(l, .MoveTo), icon: "folder", msg: .Wake, on: some }) }
+    if !s.in_trash() {
+        items.push(FootItem { key: "group", text: tr(l, .Group), icon: "rectangle.3.group", msg: .Group, on: some })
+        items.push(FootItem { key: "new", text: tr(l, .NewFolder), icon: "folder.badge.plus", msg: .NewFolder, on: true })
+        items.push(FootItem { key: "copy", text: tr(l, .Copy), icon: "doc.on.doc", msg: .Do { act: .Copy }, on: some })
+        items.push(FootItem { key: "airdrop", text: tr(l, .AirDrop), icon: "airplayaudio", msg: .Do { act: .AirDrop }, on: some })
+    }
+    if s.selecting { items.push(FootItem { key: "trash", text: tr(l, if s.in_trash() { .Delete } else { .TrashPlace }), icon: "trash", msg: .Do { act: .Trash }, on: some }) }
+    if s.in_trash() { items.push(FootItem { key: "empty", text: tr(l, .EmptyTrash), icon: "xmark.bin", msg: .EmptyTrash, on: s.trash_count() > 0, red: true }) }
+    let font = TINY
+    let wide: f32 = 0.0
+    for it in mut items { it.w = std.num.max<f32>(v.measure_text(it.text, font) + 14.0, 52.0); wide += it.w }
+    // The menu opens at its button.
+    if s.selecting { items[1].msg = .MoveSome { x: w - EDGE - 10.0 - wide + items[0].w, y: h - EDGE - TRAIL_H - FOOT_H + 4.0, w: items[1].w } }
+    v.row("foot", ui.Box { h: px(FOOT_H), align: .Center, pad: ui.Insets { left: PAD, top: 0.0, right: 10.0, bottom: 0.0 }, style: v.style(ui.Style { bg: .Some(rgb(k.card)), fade_enter: true, enter_dy: 14.0, transition: .Curve(SOFT) }) }) { mut v =>
+        v.col("count", ui.Box { h: .Hug, gap: 1.0 }) { mut v =>
+            let count = if s.selecting { "$n ${tr(l, if n == 1 { .SelectedOne } else { .Selected })}" } else { "${s.shown.len()} ${tr(l, if s.shown.len() == 1 { .OneItem } else { .Items })}" }
+            v.text("many", count, v.style(ui.Style { color: .Some(rgb(k.ink)), font: STRONG }))
+            if s.selecting { v.text("size", if some { size_text(bytes) } else { " " }, v.style(ui.Style { color: .Some(rgb(k.dim)), font: TINY })) }
+        }
+        for it in items { foot_button(mut v, k, it, font, k.lit(k.card)) }
+    }
+}
+
+priv fn foot_button(mut v: ui.View<Msg>, k: Tone, it: FootItem, font: ui.Font, lit: u32) {
+    let ink = if it.red { rgb(if it.on { k.red } else { blend(k.card, k.red, 0.35) }) } else { rgb(if it.on { k.ink } else { k.mix(k.card, 0.32) }) }
+    v.stack(it.key, ui.Box { w: px(it.w), h: px(46.0) }) { mut v =>
+        if it.on {
+            v.button_box("hit", it.text, .Fill, .Fill, v.style(ui.Style { font: UNSEEN, radius: ROUND_ROW, bg: .Some(rgb(k.card)), hover_bg: .Some(rgb(if it.red { blend(k.card, k.red, 0.22) } else { lit })), pressed_bg: .Some(rgb(if it.red { blend(k.card, k.red, 0.34) } else { k.mix(lit, 0.1) })) }), it.msg.clone())
+        }
+        v.col("face", ui.Box { w: px(it.w), h: px(46.0), gap: 3.0, align: .Center, justify: .Center }) { mut v =>
+            v.system_symbol("icon", it.icon, 22.0, 15.0, 1u8, tint(ink))
+            v.text("text", it.text, v.style(ui.Style { color: .Some(ink), font }))
+        }
+    }
+}

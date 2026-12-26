@@ -1,0 +1,111 @@
+/// Saves the library so the app opens with everything already there.
+/// Folders are written once; files point at them. Numbers are little-endian.
+namespace strays
+
+priv const MAGIC: u32 = 0x3430_5453
+
+pub struct Damaged {}
+
+pub struct Saved {
+    pub library: Library
+    /// The last file-system event this library includes. The next launch asks only for what came after.
+    pub event_id: u64
+    /// Which event journal `event_id` belongs to: IDs from another disk mean nothing.
+    pub journal: str
+    /// The folders already listed in full.
+    pub listed: Vec<str>
+}
+
+priv fn put_text(mut out: std.bytes.Bytes, s: str) {
+    out.push_u32_le(s.len().to_u32())
+    out.push_str(s)
+}
+
+/// Keeps only files inside `roots`, or all of them when it is empty: not the Trash.
+pub fn encode_library(l: Library, event_id: u64, journal: str, listed: [str], roots: Vec<str>) -> std.bytes.Bytes {
+    let ours: Vec<bool> = [roots.is_empty() || any_over(roots, d) for d in l.dirs]
+    let kept: Vec<u64> = []
+    for i in 0..l.files.len() {
+        if ours[l.files[i].dir.to_u64()] && !l.files[i].aside { kept.push(i) }
+    }
+    let out = std.bytes.Bytes.with_capacity(64 + l.files.len() * 48)
+    out.push_u32_le(MAGIC)
+    out.push_u64_le(event_id)
+    put_text(mut out, journal)
+    out.push_u32_le(listed.len().to_u32())
+    for s in listed { put_text(mut out, s) }
+    out.push_u32_le(l.setups.len().to_u32())
+    for s in l.setups {
+        put_text(mut out, s.dir)
+        out.push_byte(if s.chosen { 2 } else if s.project { 1 } else { 0 })
+        put_text(mut out, s.app)
+    }
+    out.push_u32_le(l.dirs.len().to_u32())
+    for i in 0..l.dirs.len() {
+        put_text(mut out, l.dirs[i])
+        out.push_byte(if l.coded[i] { 1 } else { 0 })
+    }
+    out.push_u32_le(kept.len().to_u32())
+    for i in kept {
+        out.push_u32_le(l.files[i].dir)
+        out.push_byte(match l.files[i].kind { .Photo => 0, .Video => 1, .Audio => 2, .Doc => 3, .Other => 4 })
+        out.push_u64_le(l.files[i].size)
+        out.push_u64_le(l.files[i].modified.to_u64())
+        put_text(mut out, l.files[i].name)
+    }
+    out.push_u32_le(MAGIC)
+    out
+}
+
+struct Reader { at: u64 = 0 }
+
+priv fn take(mut r: Reader, b: [u8], n: u64) -> u64 fails { Damaged } {
+    if n > b.len() || r.at > b.len() - n { fail Damaged {} }
+    let v: u64 = 0
+    for i in 0..n { v |= b[r.at + i].to_u64() << (8 * i) }
+    r.at += n
+    v
+}
+
+priv fn take_text(mut r: Reader, b: [u8]) -> str fails { Damaged } {
+    let n = take(mut r, b, 4)?
+    if n > b.len() || r.at > b.len() - n { fail Damaged {} }
+    let from = r.at
+    r.at += n
+    std.bytes.to_str(b[from..from + n]) catch { std.Malformed { .. } => fail Damaged {} }
+}
+
+pub fn decode_library(raw: std.bytes.Bytes) -> Saved fails { Damaged } {
+    let b = raw.view_of()
+    let r = Reader {}
+    if take(mut r, b, 4)? != MAGIC.to_u64() { fail Damaged {} }
+    let event_id = take(mut r, b, 8)?
+    let journal = take_text(mut r, b)?
+    let listed: Vec<str> = []
+    for _ in 0..take(mut r, b, 4)? { listed.push(take_text(mut r, b)?) }
+    let setups: Vec<Setup> = []
+    for _ in 0..take(mut r, b, 4)? {
+        let dir = take_text(mut r, b)?
+        let what = take(mut r, b, 1)?
+        setups.push(Setup { dir, project: what > 0, chosen: what > 1, app: take_text(mut r, b)? })
+    }
+    let dirs: Vec<str> = []
+    let coded: Vec<bool> = []
+    for _ in 0..take(mut r, b, 4)? {
+        dirs.push(take_text(mut r, b)?)
+        coded.push(take(mut r, b, 1)? == 1)
+    }
+    let l = Library { setups: move setups }
+    for _ in 0..take(mut r, b, 4)? {
+        let dir = take(mut r, b, 4)?
+        let kind: Kind = match take(mut r, b, 1)? { 0 => .Photo, 1 => .Video, 2 => .Audio, 3 => .Doc, 4 => .Other, _ => fail Damaged {} }
+        let size = take(mut r, b, 8)?
+        let modified = take(mut r, b, 8)?
+        if modified >> 63 != 0 { fail Damaged {} }
+        let name = take_text(mut r, b)?
+        if dir >= dirs.len() { fail Damaged {} }
+        let _ = l.put(Found { path: std.path.join(dirs[dir], name), kind, size, modified: modified.to_i64(), project: coded[dir] })
+    }
+    if take(mut r, b, 4)? != MAGIC.to_u64() { fail Damaged {} }
+    Saved { library: move l, event_id, journal, listed }
+}

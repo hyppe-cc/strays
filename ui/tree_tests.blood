@@ -1,0 +1,166 @@
+/// A project on screen: its rows, and that everything lands on the right file with folders in between.
+namespace strays
+
+/// In a sidebar folder one project, which has a folder, a picture and code.
+priv fn shop() -> State {
+    let s = State.new([Folder { path: "/u/Flock", name: "Flock", icon: "folder" }], .En)
+    s.home = "/u"
+    s.spaces[0].media = false
+    s.now = 5_000_000_000
+    for path in ["Flock/notes.md", "Flock/shop/app/Models/User.php", "Flock/shop/app/a.php", "Flock/shop/b.png", "Flock/shop/c.php"] {
+        let _ = s.lib.put(Found { path: "/u/$path", kind: kind_of(path) ?? .Other, size: 5, modified: 1, project: path.contains("shop") })
+    }
+    s.lib.set_up("/u", [Setup { dir: "/u/Flock", app: "Code" }, Setup { dir: "/u/Flock/shop", project: true }])
+    s.refresh(true)
+    s
+}
+priv fn mid(g: Grid, row: u64) -> f32 { g.top + (row.to_f32() + 0.5) * TREE_ROW }
+priv fn twig(path: str, folder: bool = false, faint: bool = false) -> Twig { Twig { path: "/u/Flock/shop/$path", folder, faint, kind: kind_of(path) ?? .Other, size: 5, modified: 1 } }
+/// What the disk would answer.
+priv fn answer(mut s: State) {
+    let out: Vec<Branch> = []
+    for d in s.tree_dirs() {
+        let twigs: Vec<Twig> = match std.path.file_name(d) ?? "" {
+            "shop" => [twig("app", true), twig("node_modules", true, true), twig(".env", false, true), twig("b.png"), twig("c.php")]
+            "app" => [twig("app/Models", true), twig("app/a.php")]
+            "Models" => [twig("app/Models/User.php")]
+            _ => [twig("node_modules/x.js")]
+        }
+        out.push(Branch { dir: d.clone(), twigs })
+    }
+    let root = s.query.folder.clone()
+    s.grow(root, out)
+}
+priv fn rows(s: State) -> str {
+    let out: Vec<str> = []
+    for r in s.tree.rows {
+        let name = ""
+        if r.folder is .Some(f) { name = "/${std.path.file_name(s.subs[f].path) ?? ""}" }
+        if r.file is .Some(f) { name = std.path.file_name(s.path_at(f)) ?? "" }
+        out.push("${r.depth}$name${if r.faint { "~" } else { "" }}")
+    }
+    std.text.join(out, " ")
+}
+priv fn opened() -> State {
+    let s = shop()
+    send(mut s, .Enter { path: "/u/Flock/shop" })
+    answer(mut s)
+    s.todo.clear()
+    s
+}
+priv fn unfold(mut s: State, path: str) { send(mut s, .Unfold { path: "/u/Flock/shop/$path" }); answer(mut s); s.todo.clear() }
+
+test "a project is a tree, and the folder that holds it shows only its own files" {
+    let s = shop()
+    assert s.shown.len() == 1 && !s.in_tree()
+    send(mut s, .Go { folder: "/u/Flock" })
+    assert s.shown.len() == 1 && s.subs.len() == 1 && !s.in_tree()
+    send(mut s, .Enter { path: "/u/Flock/shop" })
+    let asked = false
+    for t in s.todo { if t is .ListTree { asked = true } }
+    assert asked && s.in_tree() && s.trail == ["/u/Flock", "/u/Flock/shop"]
+    answer(mut s)
+    assert rows(s) == "0/app 0/node_modules~ 0.env~ 0b.png 0c.php"
+    unfold(mut s, "app")
+    unfold(mut s, "app/Models")
+    unfold(mut s, "node_modules")
+    assert rows(s) == "0/app 1/Models 2User.php 1a.php 0/node_modules~ 1x.js~ 0.env~ 0b.png 0c.php"
+    // Folded, what was unfolded inside waits.
+    unfold(mut s, "app")
+    assert rows(s) == "0/app 0/node_modules~ 1x.js~ 0.env~ 0b.png 0c.php"
+    unfold(mut s, "app")
+    assert s.tree.rows.len() == 9
+    // A search is the plain list, without what is hidden.
+    send(mut s, .Find { text: "p" })
+    assert !s.in_tree() && s.shown.len() == 4
+    send(mut s, .Find { text: "" })
+    assert s.in_tree() && s.tree.rows.len() == 9
+    // Outside, nothing of it stays.
+    send(mut s, .Go { folder: "" })
+    assert s.shown.len() == 1 && s.lib.find("/u/Flock/shop/.env") is .None && s.lib.files.len() == 5
+}
+
+test "Media Only and the shape of the files make no difference in a project" {
+    let s = opened()
+    s.spaces[0].media = true
+    s.list = true
+    s.refresh(true)
+    assert !s.query.media && s.shown.len() == 3 && s.grid().tall == TREE_ROW && s.grid().head == 0.0
+    s.list = false
+    assert s.grid().count == 5 && s.grid().folders == 0
+    send(mut s, .Go { folder: "" })
+    assert s.query.media
+}
+
+test "an answer for another folder, or for less than is unfolded, does no harm" {
+    let s = opened()
+    unfold(mut s, "app")
+    let before = rows(s)
+    s.grow("/u/Flock", [])
+    s.grow("/u/Flock/shop", [Branch { dir: "/u/Flock/shop", twigs: [twig("app", true), twig("node_modules", true, true), twig(".env", false, true), twig("b.png"), twig("c.php")] }])
+    assert rows(s) == before
+    // A file that is gone leaves, a hidden one too.
+    s.grow("/u/Flock/shop", [Branch { dir: "/u/Flock/shop", twigs: [twig("app", true), twig("c.php")] }])
+    assert rows(s) == "0/app 1/Models 1a.php 0c.php" && s.lib.find("/u/Flock/shop/.env") is .None
+}
+
+test "arrows go row by row, in and out" {
+    let s = opened()
+    send(mut s, .Move { dx: 0, dy: 1, extend: false })
+    assert s.on_folder == .Some(0)
+    send(mut s, .Move { dx: 1, dy: 0, extend: false })
+    answer(mut s)
+    assert s.tree.rows.len() == 7 && s.on_folder == .Some(0)
+    send(mut s, .Move { dx: 1, dy: 0, extend: false })
+    assert s.on_folder == .Some(1)
+    send(mut s, .Move { dx: 0, dy: 1, extend: false })
+    assert s.cursor == "/u/Flock/shop/app/a.php" && s.on_folder.is_none()
+    // Out to the folder it is in, which then folds.
+    send(mut s, .Move { dx: -1, dy: 0, extend: false })
+    assert s.on_folder == .Some(0) && s.cursor.is_empty()
+    send(mut s, .Move { dx: -1, dy: 0, extend: false })
+    assert s.tree.rows.len() == 5
+    // Return folds and unfolds, and a range goes from file to file.
+    s.todo.clear()
+    send(mut s, .OpenIt)
+    assert s.tree.unfolded.len() == 1 && s.query.folder == "/u/Flock/shop"
+    answer(mut s)
+    for _ in 0..2 { send(mut s, .Move { dx: 0, dy: 1, extend: false }) }
+    send(mut s, .Move { dx: 0, dy: 1, extend: true })
+    assert s.picked.len() == 2 && s.picked.contains("/u/Flock/shop/.env")
+}
+
+test "clicks, drags and rectangles land on the row under them" {
+    let s = opened()
+    unfold(mut s, "app")
+    let r = rig(s)
+    let g = s.grid()
+    for i in 0..s.tree.rows.len() {
+        assert s.file_at(g.left + 60.0, mid(g, i)) == s.tree.rows[i].file && s.sub_under(g.left + 60.0, mid(g, i)) == s.tree.rows[i].folder
+    }
+    // A press on code opens it in the app of the folder, and one on a picture shows it here.
+    click(mut r, mut s, g.left + 80.0, mid(g, 6))
+    assert s.cursor == "/u/Flock/shop/c.php" && !s.viewing && s.todo[s.todo.len() - 1] is .OpenIn { app, .. } && app == "Code"
+    // On a folder it folds.
+    click(mut r, mut s, g.left + 80.0, mid(g, 0))
+    assert s.tree.rows.len() == 5
+    click(mut r, mut s, g.left + 80.0, mid(g, 3))
+    assert s.viewing && s.cursor == "/u/Flock/shop/b.png"
+    send(mut s, .Close)
+    // A rectangle over folders and files picks the files.
+    assert s.files_in(Spot { x: g.left, y: 0.0 }, Spot { x: g.left + 90.0, y: 4.0 * TREE_ROW - 2.0 }) == [0, 1]
+    assert !s.may_band(Spot { x: g.left + 60.0, y: mid(g, 0) })
+}
+
+test "the app for a project is written beside it, unless that is a folder of macOS" {
+    let s = shop()
+    assert s.app_place("/u/Flock/shop/app") == "/u/Flock/shop"
+    s.folders[0].pinned = true
+    assert s.app_place("/u/Flock/shop/app") == "/u/Flock" && s.app_place("/u/Flock") == "/u/Flock"
+    send(mut s, .ChooseApp { path: "/u/Flock/shop", app: "Zed" })
+    assert s.todo[s.todo.len() - 1] is .Run { errand, .. } && errand is .SetApp { dir, app } && dir == "/u/Flock" && app == "Zed"
+    s.finished(Outcome { deed: .AppSet, made: "/u/Flock", app: "Zed" })
+    assert s.lib.app_for("/u/Flock/shop/c.php") == "Zed"
+    s.finished(Outcome { deed: .AppSet, made: "/u/Flock", app: "" })
+    assert s.lib.app_for("/u/Flock/shop/c.php").is_empty()
+}

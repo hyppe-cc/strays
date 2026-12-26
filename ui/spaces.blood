@@ -1,0 +1,363 @@
+/// Spaces: several sidebars, each with its own folders and groups, and one of them on screen.
+/// What the one on screen holds lies in `State.folders`, `groups` and `tops`; the others wait in `State.spaces`.
+namespace strays
+
+/// The first space has the folders of the system, and can never be removed.
+pub struct Space {
+    pub id: u64 = 1
+    /// Empty only for the first one, until it gets another.
+    pub name: str = ""
+    pub emoji: str = ""
+    /// These are only good while another space is on screen.
+    pub folders: Vec<Folder> = []
+    pub groups: Vec<SideGroup> = []
+    pub tops: Vec<str> = []
+    /// The folder it was showing, and how far its sidebar was scrolled.
+    pub place: str = ""
+    pub scroll: f32 = 0.0
+    /// The folders seen in it, see `State.behind`.
+    pub behind: Vec<Seen> = []
+    pub ahead: Vec<Seen> = []
+    /// Its own colours. Without them it has those of the first space.
+    pub theme: Option<Theme> = .None
+    /// It shows only photos, video and sound, and no developer projects. The first space starts so.
+    pub media: bool = false
+    /// Not made yet: its sidebar is the form for it. There is one at most, always the last, and it is never saved.
+    pub draft: bool = false
+}
+
+/// The sidebar of a space as it was when another one came. It slides out while the new one slides in,
+/// each at a place of its own in a line of pages that goes on with every switch.
+pub struct Page { pub at: i64, pub was: Space }
+
+/// The number of the page of the Trash. It lies before the first space, and is none itself.
+const BIN: u64 = 0
+/// How often the form for a new space asks for the keyboard: until it is all there.
+const NAME_TRIES: u64 = 8
+
+/// What an emoji is chosen for, or a name typed.
+@derive(Copy, Eq, Show) pub enum IconOf { Group { id: u64 }, Space { id: u64 } }
+
+/// Enough for switching faster than they slide.
+priv const PAGES_KEPT: u64 = 3
+
+/// Offered for a new space, in this order.
+const EMOJI: [str; 8] = ["💼", "🎨", "📚", "✈️", "🎵", "🌱", "🧪", "⭐️"]
+
+pub fn State.space_name(s: State, at: u64) -> str { if s.spaces[at].draft { tr(s.lang, .NewSpace).replace("…", "") } else if s.spaces[at].name.is_empty() { tr(s.lang, .FirstSpace) } else { s.spaces[at].name.clone() } }
+pub fn State.space_emoji(s: State, at: u64) -> str { if s.spaces[at].emoji.is_empty() { if s.spaces[at].draft { "●" } else { "🏠" } } else { s.spaces[at].emoji.clone() } }
+pub fn State.space_at(s: State, id: u64) -> Option<u64> {
+    for i in 0..s.spaces.len() { if s.spaces[i].id == id { return .Some(i) } }
+    .None
+}
+/// One that no space has yet.
+pub fn State.next_emoji(s: State) -> str {
+    for e in EMOJI {
+        let taken = false
+        for i in 0..s.spaces.len() { if s.space_emoji(i) == e { taken = true } }
+        if !taken { return e.clone() }
+    }
+    "📁"
+}
+
+/// The folders of every space, each path once. A folder that is only open for now counts when no space keeps it.
+/// Guards, live folders and what macOS watches go by these, so they never depend on the space on screen.
+pub fn State.everywhere(s: State) -> Vec<Folder> {
+    let out: Vec<Folder> = []
+    let seen: Set<str> = Set.new()
+    for temp in [false, true] {
+        for f in s.folders { if f.temp == temp && seen.insert(f.path.clone()) { out.push(f.clone()) } }
+        for i in 0..s.spaces.len() {
+            if i == s.space { continue }
+            for f in s.spaces[i].folders { if f.temp == temp && seen.insert(f.path.clone()) { out.push(f.clone()) } }
+        }
+    }
+    out
+}
+
+/// The name of this Mac, for its group in whatever space that is.
+pub fn State.name_mac(mut s: State, name: str) {
+    s.mac = name.clone()
+    for g in mut s.groups { if g.id == HOME { g.name = name.clone() } }
+    for p in mut s.spaces { for g in mut p.groups { if g.id == HOME { g.name = name.clone() } } }
+}
+
+priv fn bin_page(trash: str) -> Space { Space { id: BIN, place: trash.clone() } }
+
+/// The page `was` slides out, to the left when `by` is 1, and the one with the number `to` comes in.
+priv fn State.turn_page(mut s: State, was: Space, to: u64, by: i64) {
+    s.left.push(Page { at: s.turn, was: was.clone() })
+    s.turn += by
+    s.turned_at = s.now
+    let now = s.turn
+    s.left.retain { p => p.at != now && p.was.id != to }
+    if s.left.len() > PAGES_KEPT { let _ = try s.left.remove(0) }
+}
+
+/// Shows another folder. The Trash is like a space before the first one: going there and back turns the page.
+fn State.turn_to(mut s: State, folder: str) {
+    let to = !s.trash.is_empty() && folder == s.trash
+    if to != s.in_trash() && !s.alone {
+        s.end_name(true)
+        s.let_go()
+        s.query.text = ""
+        let here = s.space
+        if to {
+            s.spaces[here].place = s.place()
+            s.spaces[here].scroll = s.side_scroll
+            s.turn_page(Space { folders: s.folders.clone(), groups: s.groups.clone(), tops: s.tops.clone(), ..s.spaces[here].clone() }, BIN, -1)
+        } else {
+            s.turn_page(bin_page(s.trash), s.spaces[here].id, 1)
+        }
+    }
+    s.stand_in(folder)
+}
+
+/// Only that, for the sidebar and the files to follow.
+fn State.stand_in(mut s: State, place: str) {
+    s.in_group = group_of(place) ?? 0
+    s.query.folder = if s.in_group != 0 { "" } else { place.clone() }
+}
+
+/// Puts another space in place of the one on screen, without showing it yet.
+fn State.swap_space(mut s: State, at: u64) {
+    if at >= s.spaces.len() || at == s.space { return }
+    s.end_name(true)
+    s.let_go()
+    let from = s.space
+    let binned = s.in_trash()
+    s.spaces[from].folders = std.mem.take(mut s.folders)
+    s.spaces[from].groups = std.mem.take(mut s.groups)
+    s.spaces[from].tops = std.mem.take(mut s.tops)
+    s.spaces[from].behind = std.mem.take(mut s.behind)
+    s.spaces[from].ahead = std.mem.take(mut s.ahead)
+    if binned {
+        // The page that goes is that of the Trash, and what the space showed before it is kept already.
+        s.query.folder = ""
+        s.turn_page(bin_page(s.trash), s.spaces[at].id, 1)
+    } else {
+        s.spaces[from].place = s.place()
+        s.spaces[from].scroll = s.side_scroll
+        s.turn_page(s.spaces[from].clone(), s.spaces[at].id, if at > from { 1 } else { -1 })
+    }
+    s.space = at
+    s.folders = std.mem.take(mut s.spaces[at].folders)
+    s.groups = std.mem.take(mut s.spaces[at].groups)
+    s.tops = std.mem.take(mut s.spaces[at].tops)
+    s.behind = std.mem.take(mut s.spaces[at].behind)
+    s.ahead = std.mem.take(mut s.spaces[at].ahead)
+    s.arrange()
+}
+
+/// Goes to a space, and to the place it was showing.
+fn State.to_space(mut s: State, at: u64) {
+    if at >= s.spaces.len() || at == s.space && !s.in_trash() { return }
+    s.swap_space(at)
+    let place = s.spaces[at].place.clone()
+    // It may have left meanwhile.
+    let there = s.has_place(place)
+    s.side_scroll = s.spaces[at].scroll
+    s.query.text = ""
+    show_place(mut s, if there { place } else { "" })
+    s.todo.push(.Keep)
+}
+
+/// The next space in the row, or the one before. Before the first one is the Trash. It stops at both ends.
+fn State.step_space(mut s: State, by: i64) {
+    if s.alone || s.welcoming { return }
+    if s.in_trash() { if by > 0 { s.to_space(0) }; return }
+    let to = s.space.to_i64() + by
+    if to >= 0 { s.to_space(to.to_u64()) } else if !s.trash.is_empty() { go(mut s, s.trash.clone()) }
+}
+
+/// The space on screen is still being made.
+pub fn State.drafting(s: State) -> bool { s.spaces[s.space].draft && !s.in_trash() }
+
+/// Goes to a space that is not made yet, at the end of the row.
+fn State.start_space(mut s: State) {
+    if !s.spaces[s.spaces.len() - 1].draft {
+        let id: u64 = 0
+        for p in s.spaces { id = std.num.max<u64>(id, p.id) }
+        s.draft_from = s.spaces[s.space].id
+        s.spaces.push(Space { id: id + 1, draft: true })
+    }
+    s.to_space(s.spaces.len() - 1)
+    s.todo.push(.TypeName)
+}
+/// Makes it, once it has a name.
+fn State.make_space(mut s: State) {
+    let name: str = s.spaces[s.space].name.trim()
+    if !s.drafting() || name.is_empty() { return }
+    let emoji: str = if s.spaces[s.space].emoji.is_empty() { s.next_emoji() } else { s.spaces[s.space].emoji.clone() }
+    // The form slides out, and the space that came of it slides in.
+    s.turn_page(s.spaces[s.space].clone(), BIN, 1)
+    s.spaces[s.space].name = name
+    s.spaces[s.space].emoji = emoji
+    s.spaces[s.space].draft = false
+    s.todo.push(.Keep)
+}
+/// Goes back to where it was asked for. The form goes too, or stays in the row for later.
+fn State.leave_draft(mut s: State, drop: bool) {
+    let last = s.spaces.len() - 1
+    if s.drafting() { s.to_space(s.space_at(s.draft_from) ?? 0) }
+    if drop && s.spaces[last].draft { let _ = try s.spaces.pop() }
+}
+
+/// What to ask before a space goes, or nothing when it holds nothing.
+fn State.ask_drop(s: State, id: u64) -> Option<Question> {
+    let .Some(at) = s.space_at(id) else { return .None }
+    let ends = false
+    let n: u64 = 0
+    let all: Vec<Folder> = if at == s.space { s.folders.clone() } else { s.spaces[at].folders.clone() }
+    for f in all {
+        n += 1
+        if !f.hide && !f.ask && !f.live { continue }
+        // Another space may keep it as it is.
+        let kept = false
+        for i in 0..s.spaces.len() {
+            if i == at { continue }
+            if i == s.space { for g in s.folders { if g.path == f.path && !g.temp { kept = true } } }
+            for g in s.spaces[i].folders { if g.path == f.path && !g.temp { kept = true } }
+        }
+        if !kept { ends = true }
+    }
+    if n == 0 { return .None }
+    let l = s.lang
+    .Some(Question { title: "${tr(l, .AskSpaceGone)} ${s.space_emoji(at)} ${s.space_name(at)}", info: "${tr(l, .SpaceGone)}${if ends { " " } else { "" }}${if ends { tr(l, .SpaceGuards) } else { "" }}", ok: tr(l, .RemoveIt) })
+}
+
+/// Takes a space away. Its folders stay on disk, and in the other spaces that have them.
+fn State.drop_space(mut s: State, id: u64) {
+    let .Some(at) = s.space_at(id) else { return }
+    if at == 0 { return }
+    if at == s.space { s.to_space(at - 1) }
+    let _ = try s.spaces.remove(at)
+    if s.space > at { s.space -= 1 }
+    s.todo.push(.Folders)
+    s.refresh(true)
+}
+
+/// Keeps a folder in another space as well.
+fn State.add_to_space(mut s: State, path: str, id: u64) {
+    let .Some(at) = s.space_at(id) else { return }
+    if at == s.space { return }
+    let found: Vec<Folder> = [f.clone() for f in s.folders if f.path == path]
+    if found.is_empty() { return }
+    s.spaces[at].folders.retain { f => f.path != path || !f.temp }
+    for f in s.spaces[at].folders { if f.path == path { return } }
+    s.spaces[at].folders.push(Folder { pinned: true, temp: false, group: 0, count: 0, ..found[0].clone() })
+    s.todo.push(.Folders)
+    s.refresh(true)
+    say(mut s, "${found[0].name} → ${s.space_emoji(at)} ${s.space_name(at)}", false)
+}
+/// Whether a space keeps this folder.
+pub fn State.space_has(s: State, at: u64, path: str) -> bool {
+    if at == s.space { for f in s.folders { if f.path == path && !f.temp { return true } }; return false }
+    for f in s.spaces[at].folders { if f.path == path && !f.temp { return true } }
+    false
+}
+
+/// What guards a folder, or makes it live, belongs to the folder: the other spaces that keep it follow.
+fn State.share_rules(mut s: State, path: str) {
+    let mine: Vec<Folder> = [f.clone() for f in s.folders if f.path == path && !f.temp]
+    if mine.is_empty() { return }
+    for p in mut s.spaces { for f in mut p.folders { if f.path == path && !f.temp { take_rules(mut f, mine[0]) } } }
+}
+/// A folder that comes into this space is the one another space has, with its name, its guards and all.
+fn State.inherit(mut s: State, path: str) {
+    let theirs: Vec<Folder> = []
+    for i in 0..s.spaces.len() { if i != s.space { for f in s.spaces[i].folders { if f.path == path && !f.temp { theirs.push(f.clone()) } } } }
+    if theirs.is_empty() { return }
+    for f in mut s.folders {
+        if f.path != path { continue }
+        f.name = theirs[0].name.clone()
+        f.icon = theirs[0].icon.clone()
+        if !f.temp { take_rules(mut f, theirs[0]) }
+    }
+}
+priv fn take_rules(mut f: Folder, from: Folder) {
+    f.hide = from.hide
+    f.ask = from.ask
+    f.live = from.live
+    f.then = from.then
+    f.then_to = from.then_to.clone()
+}
+
+/// A folder is no longer on disk, or was taken back: the spaces that wait let go of it too.
+fn State.forget(mut s: State, path: str) {
+    for p in mut s.spaces {
+        let tied = false
+        for g in mut p.groups { if g.path == path { g.path = ""; tied = true } }
+        p.folders.retain { f => f.path != path || !(f.temp || tied) }
+        if is_under(p.place, path) { p.place = "" }
+    }
+}
+
+/// The folder made for a group in a space that waits. False when no such group is left.
+fn State.back_elsewhere(mut s: State, id: u64, path: str) -> bool {
+    for p in mut s.spaces {
+        for g in mut p.groups {
+            if g.id != id { continue }
+            g.path = path.clone()
+            p.folders.push(Folder { pinned: true, group: id, ..own_folder(path) })
+            return true
+        }
+    }
+    false
+}
+
+/// Goes to the space whose folder holds this file, if the one on screen has none. Answers that folder, or nothing.
+fn State.space_for(mut s: State, path: str) -> str {
+    s.leave_draft(false)
+    let best: str = nearest(s.folders, path)
+    if !best.is_empty() { return best }
+    for i in 0..s.spaces.len() {
+        if i == s.space { continue }
+        best = nearest(s.spaces[i].folders, path)
+        if !best.is_empty() { s.to_space(i); return best }
+    }
+    ""
+}
+priv fn nearest(folders: Vec<Folder>, path: str) -> str {
+    if closest(folders, path, false) is .Some(i) { return folders[i].path.clone() }
+    if closest(folders, path, true) is .Some(i) { return folders[i].path.clone() }
+    ""
+}
+
+fn State.set_icon(mut s: State, what: IconOf, emoji: str) {
+    match what {
+        .Group { id } => { if id != HOME { if s.group(id) is .Some(i) { s.groups[i].emoji = emoji.clone() } } }
+        // A space is nothing but its emoji, so it always has one.
+        .Space { id } => { if !emoji.is_empty() { if s.space_at(id) is .Some(i) { s.spaces[i].emoji = emoji.clone() } } }
+    }
+    s.todo.push(.Keep)
+}
+/// The emoji it has now.
+pub fn State.icon_now(s: State, what: IconOf) -> str {
+    match what {
+        .Group { id } => if s.group(id) is .Some(i) { s.groups[i].emoji.clone() } else { "" }
+        .Space { id } => if s.space_at(id) is .Some(i) { s.space_emoji(i) } else { "" }
+    }
+}
+/// Where that emoji shows in the window.
+pub fn State.icon_spot(s: State, what: IconOf) -> ui.Rect {
+    if what is .Space { id } { if s.drafting() && s.spaces[s.space].id == id { return ui.Rect { x: SIDE_PAD + 7.0, y: SIDE_TOP + FORM_CARDS + FORM_WORDS + 6.0, w: 24.0, h: 24.0 } } }
+    match what {
+        .Group { id } => {
+            for r in s.side() {
+                if r.what is .Group { at } { if s.groups[at].id == id { return ui.Rect { x: SIDE_PAD + 9.0, y: std.num.clamp<f32>(SIDE_TOP + r.y - s.side_scroll, SIDE_TOP, side_end(s.win_h)), w: 18.0, h: SIDE_ROW } } }
+            }
+        }
+        .Space { id } => {
+            let (first, end) = spaces_shown(s.spaces.len(), s.space)
+            let at = std.num.clamp<u64>(s.space_at(id) ?? first, first, end - 1)
+            return s.row_rect(s.row().spaces[(at - first)])
+        }
+    }
+    ui.Rect { x: SIDE_PAD, y: spaces_top(s.win_h), w: SPACE_END, h: SPACE_H }
+}
+/// Where the editor of its theme points at.
+pub fn State.theme_spot(s: State, id: u64) -> ui.Rect {
+    if s.drafting() && s.spaces[s.space].id == id { return ui.Rect { x: SIDE_PAD, y: SIDE_TOP + FORM_CARDS + FORM_WORDS + FORM_ROW + FORM_GAP, w: SIDE_W - 2.0 * SIDE_PAD, h: FORM_ROW } }
+    s.icon_spot(.Space { id })
+}

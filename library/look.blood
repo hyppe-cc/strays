@@ -1,0 +1,102 @@
+/// What to show for the files and folders someone asked to see, from Finder or with the `stray` command.
+namespace strays
+
+/// More files than anyone walks through one by one.
+priv const LOOK_MOST: u64 = 20_000
+
+/// The files to walk through, in order.
+pub struct Sight {
+    pub files: Vec<Found> = []
+    /// Where to start.
+    pub at: u64 = 0
+    /// The folder they were found in. Empty when they were named one by one.
+    pub base: str = ""
+}
+
+/// One file shows among its neighbours. A folder shows with the folders inside it. Several files show by themselves.
+/// `apart` are folders that someone's home keeps out of sight.
+pub fn look_into(paths: Vec<str>, apart: Vec<str>) -> Sight needs { std.sys.Fs } {
+    let files: Vec<Found> = []
+    let dirs: Vec<str> = []
+    for p in paths { if is_dir(p) { dirs.push(p.clone()) } else if inspect_file(p) is .Some(f) { files.push(f.clone()) } }
+    if files.len() == 1 {
+        // The command names the folder too, because the sandbox would not let us read it otherwise.
+        let dir = std.path.parent(files[0].path) ?? "/"
+        if dirs.is_empty() || (dirs.len() == 1 && dirs[0] == dir) { return neighbours(files[0], dir) }
+    }
+    let seen: Set<str> = Set.new()
+    for f in files { let _ = seen.insert(f.path.clone()) }
+    for dir in dirs {
+        let found: Vec<Found> = []
+        let _ = list_tree(Rules { roots: [dir.clone()], skip: apart.clone(), plain: [dir.clone()] }, dir, mut []) { batch =>
+            for f in batch { if !f.project && opens_here(f.path, f.kind) { found.push(f.clone()) } }
+            files.len() + found.len() < LOOK_MOST
+        }
+        in_order(mut found)
+        for f in found { if seen.insert(f.path.clone()) { files.push(f.clone()) } }
+    }
+    Sight { files: move files, at: 0, base: if dirs.len() == 1 { dirs[0].clone() } else { "" } }
+}
+
+pub fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let st = try std.sys.Fs.stat(path)
+    let .Ok(info) = st else { return false }
+    info.kind is .Dir
+}
+
+/// What else can be shown right inside the file's folder. The file itself always is there.
+priv fn neighbours(file: Found, dir: str) -> Sight needs { std.sys.Fs } {
+    let listed = try std.sys.Fs.list(dir)
+    let .Ok(entries) = listed else { return Sight { files: [file.clone()] } }
+    let files: Vec<Found> = [file.clone()]
+    for e in entries {
+        if files.len() >= LOOK_MOST { break }
+        if !(e.kind is .File) { continue }
+        let path = std.path.join(dir, e.name)
+        if path == file.path { continue }
+        if inspect_file(path) is .Some(f) { if opens_here(f.path, f.kind) { files.push(f.clone()) } }
+    }
+    in_order(mut files)
+    let at: u64 = 0
+    for i in 0..files.len() { if files[i].path == file.path { at = i } }
+    Sight { files: move files, at, base: dir.clone() }
+}
+
+/// Folder by folder, each by name as Finder orders them: `shot 2` before `shot 10`.
+pub fn in_order(mut files: Vec<Found>) {
+    let dirs: Vec<str> = [std.text.lower(std.path.parent(f.path) ?? "/") for f in files]
+    let names: Vec<str> = [std.text.lower(std.path.file_name(f.path) ?? "") for f in files]
+    let turns: Vec<u64> = [i for i in 0..files.len()]
+    turns.sort_by { a, b =>
+        let by_dir = natural(dirs[a], dirs[b])
+        if by_dir != .Equal { by_dir } else { natural(names[a], names[b]) }
+    }
+    files = [files[i].clone() for i in turns]
+}
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// Compares two lowercase texts, with the numbers in them by their value.
+pub fn natural(a: str, b: str) -> Ordering {
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len() && j < b.len() {
+        let (x, y) = (a.byte(i), b.byte(j))
+        if is_digit(x) && is_digit(y) {
+            while i < a.len() && a.byte(i) == '0' { i += 1 }
+            while j < b.len() && b.byte(j) == '0' { j += 1 }
+            let (from_i, from_j) = (i, j)
+            while i < a.len() && is_digit(a.byte(i)) { i += 1 }
+            while j < b.len() && is_digit(b.byte(j)) { j += 1 }
+            // Without zeros in front, the longer number is the larger one.
+            if i - from_i != j - from_j { return (i - from_i).cmp(j - from_j) }
+            for k in 0..i - from_i { if a.byte(from_i + k) != b.byte(from_j + k) { return a.byte(from_i + k).cmp(b.byte(from_j + k)) } }
+        } else {
+            if x != y { return x.cmp(y) }
+            i += 1
+            j += 1
+        }
+    }
+    let rest = (a.len() - i).cmp(b.len() - j)
+    if rest != .Equal { rest } else { a.cmp(b) }
+}

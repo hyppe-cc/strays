@@ -1,0 +1,104 @@
+/// The preview: files opened from Finder show in a small window of their own, without the rest of the app.
+namespace strays
+
+/// The preview window is never smaller than this, so its buttons fit.
+pub const PEEK_W: f32 = 760.0
+pub const PEEK_H: f32 = 380.0
+
+/// How large the preview window opens: as large as the picture, within most of the screen.
+/// `w` and `h` are the picture's own size, or 0 when it is not known.
+pub fn peek_size(kind: Kind, w: f32, h: f32, screen: ui.Size) -> ui.Size {
+    let (most_w, most_h) = (screen.w * 0.8, screen.h * 0.88)
+    let around = TOP + ACTS_H + if is_clip_kind(kind) { CLIP_H } else { 0.0 }
+    let want: ui.Size = if kind == .Audio {
+        ui.Size { w: PEEK_W, h: 320.0 }
+    } else if kind == .Doc {
+        ui.Size { w: 860.0, h: most_h }
+    } else if w <= 0.0 || h <= 0.0 {
+        ui.Size { w: 900.0, h: 600.0 }
+    } else {
+        fit_in(w, h, most_w, most_h - around)
+    }
+    ui.Size {
+        w: std.f32.floor(std.num.clamp<f32>(want.w, PEEK_W, std.num.max<f32>(most_w, PEEK_W)))
+        h: std.f32.floor(std.num.clamp<f32>(want.h + around, PEEK_H, std.num.max<f32>(most_h, PEEK_H)))
+    }
+}
+
+/// Fills the preview window with these files, from the one at `at`. The main window does not change.
+/// `base` is the folder they were found in. Without any files the window says so.
+pub fn State.preview(mut s: State, files: Vec<Found>, own: ui.Size, screen: ui.Size, at: u64 = 0, base: str = "") {
+    // The folders come along for their names, their guards, and as places to move to.
+    let p = State.new(s.everywhere(), s.lang)
+    p.alone = true
+    p.groups = [SideGroup { id: g.id, name: g.name.clone(), shut: g.shut, path: g.path.clone(), emoji: g.emoji.clone() } for g in s.groups]
+    p.mac = s.mac.clone()
+    p.home = s.home.clone()
+    p.trash = s.trash.clone()
+    p.base = base.clone()
+    p.muted = s.muted
+    for f in files { let _ = p.lib.put(f); p.guests.push(f.path.clone()) }
+    let some = at < files.len()
+    let size = peek_size(if some { files[at].kind } else { .Other }, own.w, own.h, screen)
+    // A window that is open already keeps the size it has.
+    if !s.peek.is_empty() { size = ui.Size { w: s.peek[0].win_w, h: s.peek[0].win_h } }
+    p.open_w = size.w
+    p.open_h = size.h
+    p.win_w = size.w
+    p.win_h = size.h
+    if some && own.w > 0.0 { p.tiles.note(files[at].path, own.w, own.h) }
+    p.refresh(true)
+    p.select(at, false, false)
+    p.viewing = some
+    s.peek.clear()
+    s.peek.push(move p)
+}
+
+/// Adds the neighbours of the file on screen, found after it showed.
+pub fn State.join(mut s: State, files: Vec<Found>, base: str) {
+    s.base = base.clone()
+    s.guests = [f.path.clone() for f in files]
+    for f in files { let _ = s.lib.put(f) }
+    s.refresh(true)
+}
+
+/// Opens files or folders in the main window. A file shows among its neighbours, so a folder that is not
+/// in the sidebar joins it for now.
+pub fn State.bring(mut s: State, files: Vec<str>, dirs: Vec<str>) {
+    s.main_on = true
+    s.starting = false
+    if files.is_empty() {
+        for d in dirs { send(mut s, .Peek { path: d.clone() }) }
+        // Several folders: the first one shows.
+        if dirs.len() > 1 { send(mut s, .Go { folder: dirs[0].clone() }) }
+        return
+    }
+    let path = files[0].clone()
+    if s.home_of(path) is .None {
+        let dir = std.path.parent(path) ?? "/"
+        for d in dirs { if is_under(path, d) { dir = d.clone() } }
+        send(mut s, .Peek { path: dir })
+    }
+    s.sought = path
+}
+
+/// Follows the files of the preview after they moved, left, or came back. `back` is what is on disk now.
+/// True when it was about one of them.
+pub fn State.follow(mut s: State, o: Outcome, back: Vec<Found>) -> bool {
+    let ours = false
+    for t in o.trips {
+        for i in 0..s.guests.len() {
+            if s.guests[i] == t.to { ours = true }
+            if s.guests[i] != t.from { continue }
+            ours = true
+            let _ = s.lib.remove(t.from)
+            // What went to the Trash keeps its place here, for when it comes back.
+            if o.deed is .Moved | .Undone { s.guests[i] = t.to.clone() }
+        }
+    }
+    if !ours { return false }
+    for f in back { if s.guests.contains(f.path) { let _ = s.lib.put(f) } }
+    s.refresh(true)
+    if !s.viewing && !s.shown.is_empty() { s.select(0, false, false); s.viewing = true }
+    true
+}

@@ -1,0 +1,206 @@
+/// A project on screen: a tree of folders that unfold in place, as beside the text in VS Code.
+/// The files on it are `State.shown` as everywhere, so picking, opening, dragging and menus work on them the same.
+/// Only a row is not a file any more: some are folders, which are `State.subs`.
+namespace strays
+
+@derive(Copy, Eq, Show)
+pub struct TreeRow {
+    /// How deep it lies, from 0.
+    pub depth: u64
+    /// Its position in `State.shown`, or in `State.subs` for a folder.
+    pub file: Option<u64> = .None
+    pub folder: Option<u64> = .None
+    pub open: bool = false
+    /// Hidden, or filled by tools, or inside one that is.
+    pub faint: bool = false
+}
+
+/// What the tree knows, and what people unfolded. That is kept while the app runs.
+pub struct Tree {
+    pub rows: Vec<TreeRow> = []
+    pub unfolded: Set<str> = Set.new()
+    /// What the disk said last, folder by folder.
+    pub branches: Vec<Branch> = []
+    /// The project they are from, and the folder it was last asked for.
+    priv of: str = ""
+    priv asked: str = ""
+}
+
+/// The project on screen, or one that the folder on screen lies in.
+pub fn State.project(s: State) -> str { if s.alone || s.in_trash() || s.query.folder.is_empty() { "" } else { s.lib.project_of(s.query.folder) } }
+/// A search lists what it finds, as anywhere.
+pub fn State.in_tree(s: State) -> bool { s.query.text.is_empty() && !s.project().is_empty() }
+
+priv fn State.branch(s: State, dir: str) -> Option<u64> {
+    for i in 0..s.tree.branches.len() { if s.tree.branches[i].dir == dir { return .Some(i) } }
+    .None
+}
+
+/// The folders whose insides are on screen: the one it starts from, and those unfolded with all that is around them.
+pub fn State.tree_dirs(s: State) -> Vec<str> {
+    let base = s.query.folder.clone()
+    let out: Vec<str> = [base.clone()]
+    for d in s.tree.unfolded.items_view() {
+        if d == base || !is_under(d, base) { continue }
+        let up = std.path.parent(d) ?? base.clone()
+        while up.len() > base.len() && s.tree.unfolded.contains(up) { up = std.path.parent(up) ?? base.clone() }
+        if up == base { out.push(d.clone()) }
+    }
+    out
+}
+
+/// What the disk says of the folders on screen.
+pub fn State.grow(mut s: State, root: str, branches: Vec<Branch>) {
+    // Another folder came meanwhile.
+    if root != s.query.folder || s.project().is_empty() { return }
+    let wanted = s.tree_dirs()
+    let now: Vec<Branch> = [b.clone() for b in branches if wanted.contains(b.dir)]
+    let told: Vec<str> = [b.dir.clone() for b in now]
+    // One unfolded after that was asked is still on its way.
+    for b in s.tree.branches { if wanted.contains(b.dir) && !told.contains(b.dir) { now.push(b.clone()) } }
+    s.lib.keep_aside(now)
+    if now == s.tree.branches && !s.is_stale() { return }
+    s.tree.branches = move now
+    s.refresh(true)
+}
+
+/// Before the library is looked at again: another project starts afresh, and without one nothing of it stays.
+fn State.tend_tree(mut s: State) {
+    let project = s.project()
+    if project != s.tree.of {
+        s.lib.drop_asides()
+        s.tree.of = project.clone()
+        s.tree.branches.clear()
+    }
+    if project.is_empty() { s.tree.rows.clear(); s.tree.asked = ""; return }
+    if s.tree.asked != s.query.folder {
+        s.tree.asked = s.query.folder.clone()
+        s.todo.push(.ListTree)
+    }
+}
+/// The next look at the tree asks the disk again.
+fn State.doubt_tree(mut s: State) { s.tree.asked = "" }
+
+/// Lays out the rows, the files and the folders of the tree.
+fn State.lay_tree(mut s: State) {
+    let rows: Vec<TreeRow> = []
+    let files: Vec<u32> = []
+    let folders: Vec<Sub> = []
+    if s.branch(s.query.folder) is .Some(i) { lay(s, i, 0, false, mut rows, mut files, mut folders) }
+    s.tree.rows = move rows
+    s.shown = move files
+    s.subs = move folders
+}
+priv fn lay(s: State, branch: u64, depth: u64, faint: bool, mut rows: Vec<TreeRow>, mut files: Vec<u32>, mut folders: Vec<Sub>) {
+    for t in s.tree.branches[branch].twigs {
+        let dull = faint || t.faint
+        if !t.folder {
+            let .Some(ix) = s.lib.find(t.path) else { continue }
+            rows.push(TreeRow { depth, file: .Some(files.len()), faint: dull })
+            files.push(ix.to_u32())
+            continue
+        }
+        let open = s.tree.unfolded.contains(t.path)
+        rows.push(TreeRow { depth, folder: .Some(folders.len()), open, faint: dull })
+        folders.push(Sub { path: t.path.clone() })
+        // Links can lead in circles, but nothing unfolds by itself.
+        if open { if s.branch(t.path) is .Some(i) { lay(s, i, depth + 1, dull, mut rows, mut files, mut folders) } }
+    }
+}
+
+/// Folds a folder of the tree, or unfolds it. The keys go on it.
+fn State.unfold(mut s: State, path: str) {
+    if !s.tree.unfolded.remove(path) {
+        let _ = s.tree.unfolded.insert(path.clone())
+        s.todo.push(.ListTree)
+    }
+    if !s.selecting { s.picked = Set.new() }
+    s.cursor = ""
+    s.refresh(true)
+    s.on_folder = s.sub_at(path)
+}
+
+/// The row of a file, or of a folder. Outside a tree a file is where it is.
+priv fn State.row_of(s: State, file: u64) -> u64 {
+    if !s.in_tree() { return file }
+    for i in 0..s.tree.rows.len() { if s.tree.rows[i].file == .Some(file) { return i } }
+    0
+}
+priv fn State.row_of_sub(s: State, folder: u64) -> u64 {
+    for i in 0..s.tree.rows.len() { if s.tree.rows[i].folder == .Some(folder) { return i } }
+    0
+}
+
+/// The file under a point of the window.
+pub fn State.file_at(s: State, x: f32, y: f32) -> Option<u64> {
+    let .Some(i) = s.grid().at(x, y, s.scroll) else { return .None }
+    if !s.in_tree() { .Some(i) } else if i < s.tree.rows.len() { s.tree.rows[i].file } else { .None }
+}
+/// The folder there: above the files, or among them in a tree.
+pub fn State.sub_under(s: State, x: f32, y: f32) -> Option<u64> {
+    let g = s.grid()
+    if !s.in_tree() { return g.folder_at(x, y, s.scroll) }
+    let .Some(i) = g.at(x, y, s.scroll) else { return .None }
+    if i < s.tree.rows.len() { s.tree.rows[i].folder } else { .None }
+}
+/// The files a rectangle touches.
+fn State.files_in(s: State, a: Spot, b: Spot) -> Vec<u64> {
+    let rows = s.grid().touched(a, b)
+    if !s.in_tree() { return rows }
+    let out: Vec<u64> = []
+    for i in rows { if i < s.tree.rows.len() { if s.tree.rows[i].file is .Some(f) { out.push(f) } } }
+    out
+}
+/// The nearest scroll position that shows a file whole, or a folder.
+pub fn State.reveal(s: State, file: u64, scroll: f32) -> f32 { s.grid().reveal(s.row_of(file), scroll) }
+pub fn State.reveal_sub(s: State, folder: u64, scroll: f32) -> f32 {
+    if s.in_tree() { s.grid().reveal(s.row_of_sub(folder), scroll) } else { s.grid().reveal_folder(folder, scroll) }
+}
+
+/// The arrow keys in a tree: up and down go row by row, right goes in and left goes out.
+fn State.walk_tree(mut s: State, dx: i64, dy: i64, extend: bool) {
+    let n = s.tree.rows.len()
+    if n == 0 { return }
+    let none = s.on_folder.is_none() && s.cursor.is_empty()
+    let at = if s.on_folder is .Some(i) { s.row_of_sub(i) } else if none { 0 } else { s.row_of(s.cursor_at) }
+    let row = s.tree.rows[at]
+    let to = at
+    if none {
+    } else if dy < 0 {
+        if at > 0 { to = at - 1 }
+    } else if dy > 0 {
+        if at + 1 < n { to = at + 1 }
+    } else if dx > 0 {
+        let .Some(f) = row.folder else { return }
+        if !row.open { let path = s.subs[f].path.clone(); s.unfold(path); return }
+        if at + 1 < n { if s.tree.rows[at + 1].depth > row.depth { to = at + 1 } }
+    } else {
+        if row.open { if row.folder is .Some(f) { let path = s.subs[f].path.clone(); s.unfold(path); return } }
+        if row.depth == 0 { return }
+        while to > 0 && s.tree.rows[to].depth >= row.depth { to -= 1 }
+    }
+    // A range goes from file to file.
+    if extend && dy != 0 {
+        while s.tree.rows[to].file.is_none() {
+            if dy < 0 && to > 0 { to -= 1 } else if dy > 0 && to + 1 < n { to += 1 } else { return }
+        }
+    }
+    if s.tree.rows[to].file is .Some(f) {
+        s.select(f, extend, false)
+    } else if s.tree.rows[to].folder is .Some(f) {
+        if !s.selecting { s.picked = Set.new() }
+        s.cursor = ""
+        s.on_folder = .Some(f)
+    }
+    s.scroll = s.grid().reveal(to, s.scroll)
+}
+
+/// Where the app for `path` is written: beside its project and not in it, so nothing changes in what people share.
+pub fn State.app_place(s: State, path: str) -> str {
+    let project = s.lib.project_of(path)
+    if project.is_empty() { return path.clone() }
+    let up = std.path.parent(project) ?? ""
+    let plain = up == s.home || up.len() < 2
+    for f in s.everywhere() { if f.system() && f.path == up { plain = true } }
+    if plain { project } else { up }
+}

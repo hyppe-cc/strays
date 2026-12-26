@@ -1,0 +1,336 @@
+/// Turns disk changes into library edits. Everything that touches the disk runs on worker threads:
+/// macOS can hold a read for as long as its permission question stays unanswered.
+namespace strays
+
+/// Work for a worker.
+pub enum Job {
+    /// List a whole folder from scratch.
+    List { root: str, rules: Rules }
+    /// Look at what changed, up to event `last`.
+    Check { events: Vec<FileEvent>, last: u64, rules: Rules }
+    /// List what lies right inside the Trash.
+    Trash { dir: str }
+    /// List the home folder, without the folders in `skip`: those are already followed, or are not personal.
+    Home { dir: str, skip: Vec<str> }
+    /// Which folders lie right inside this one.
+    Inside { dir: str, rules: Rules }
+    /// What lies right inside each of these, for the tree of the project `root`.
+    Tree { root: str, dirs: Vec<str> }
+    /// Find what to show for these files and folders. `no` tells the answer from an older one.
+    Look { paths: Vec<str>, apart: Vec<str>, no: u64 }
+    /// Write the saved library.
+    Save { path: str, bytes: std.bytes.Bytes }
+}
+
+/// What a worker found.
+pub enum Update {
+    /// Files that exist now. `live` ones just changed, the rest come from a listing.
+    Put { files: Vec<Found>, live: bool }
+    /// Files or folders that are gone, or that Strays should not show.
+    Gone { paths: Vec<str> }
+    /// A folder was listed in full: whatever it holds that is not in `files` is gone.
+    Relisted { dir: str, files: Vec<Found> }
+    /// The listing of a root ended. `seen` is every file in it.
+    Listed { root: str, readable: bool, seen: Set<str> }
+    /// Every change up to this event is in the library.
+    CaughtUp { event_id: u64 }
+    Saved { ok: bool }
+    /// What else the home folder holds. What lies in `skip` was not looked at.
+    Home { dir: str, readable: bool, files: Vec<Found>, skip: Vec<str> }
+    /// What the Trash holds, or that macOS keeps it closed.
+    Trash { dir: str, readable: bool, files: Vec<Found> }
+    /// The folders right inside this one. They are for the window, not for the library.
+    Inside { dir: str, folders: Vec<str> }
+    /// The same for a tree, which shows more than the library has.
+    Tree { root: str, branches: Vec<Branch> }
+    /// The special folders at or below `dir`, except in `spare`.
+    Setups { dir: str, setups: Vec<Setup>, spare: Vec<str> }
+    /// What someone asked to see. It is for the preview, not for the library.
+    Looked { sight: Sight, no: u64 }
+}
+
+/// Everything right inside `dir`, folders too: the Trash hides nothing.
+fn list_trash(dir: str) -> Update needs { std.sys.Fs } {
+    let listed = try std.sys.Fs.list(dir)
+    let .Ok(entries) = listed else { return .Trash { dir: dir.clone(), readable: false, files: [] } }
+    let files: Vec<Found> = []
+    for e in entries {
+        if e.name.starts_with(".") { continue }
+        let path = std.path.join(dir, e.name)
+        let st = try std.sys.Fs.stat(path)
+        let .Ok(info) = st else { continue }
+        let folder = info.kind is .Dir
+        let modified: i64 = if info.modified.ns > 0 { info.modified.ns } else { 0 }
+        files.push(Found { path, kind: if folder { .Other } else { kind_of(e.name) ?? .Other }, size: if folder { 0 } else { info.len }, modified })
+    }
+    .Trash { dir: dir.clone(), readable: true, files }
+}
+
+/// One line of a tree.
+@derive(Eq)
+pub struct Twig { pub path: str, pub folder: bool, pub faint: bool = false, pub kind: Kind = .Other, pub size: u64 = 0, pub modified: i64 = 0 }
+/// What lies right inside a folder: folders first, and each by name.
+@derive(Eq)
+pub struct Branch { pub dir: str, pub twigs: Vec<Twig> = [] }
+
+/// Everything in `dir` but what git and others keep for themselves. One that cannot be read is empty.
+pub fn read_branch(dir: str) -> Branch needs { std.sys.Fs } {
+    let folders: Vec<Twig> = []
+    let files: Vec<Twig> = []
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if is_tree_noise(e.name) { continue }
+        let path = std.path.join(dir, e.name)
+        // A link counts as what it leads to, and one that leads nowhere as nothing.
+        let st = try std.sys.Fs.stat(path)
+        let .Ok(info) = st else { continue }
+        let folder = info.kind is .Dir && !is_bundle(e.name)
+        let t = Twig { path, folder, faint: is_faint(e.name, info.kind is .Dir) }
+        if folder { folders.push(t); continue }
+        t.kind = kind_of(e.name) ?? .Other
+        if extension(e.name) == "ts" || extension(e.name) == "mts" { t.kind = .Other }
+        t.size = if info.kind is .Dir { 0 } else { info.len }
+        t.modified = if info.modified.ns > 0 { info.modified.ns } else { 0 }
+        files.push(t)
+    }
+    by_name(mut folders)
+    by_name(mut files)
+    folders.append_move(files)
+    Branch { dir: dir.clone(), twigs: folders }
+}
+priv fn by_name(mut twigs: Vec<Twig>) { twigs.sort_by { a, b => natural(std.text.lower(a.path), std.text.lower(b.path)) } }
+
+/// Does one job. Passes on what it finds as it goes, and answers the update that closes the job.
+pub fn run_job(job: Job, send: |move Update| -> ()) -> Update needs { std.sys.Fs } {
+    match job {
+        .List { root, rules } => {
+            let paths: Vec<str> = []
+            let setups: Vec<Setup> = []
+            let readable = list_tree(rules, root, mut setups) { batch =>
+                for f in batch { paths.push(f.path.clone()) }
+                send(.Put { files: batch.clone(), live: false })
+                true
+            }
+            if readable { send(.Setups { dir: root.clone(), setups: move setups, spare: [] }) }
+            let seen: Set<str> = Set.new()
+            for p in paths { let _ = seen.insert(p.clone()) }
+            .Listed { root: root.clone(), readable, seen }
+        }
+        .Check { events, last, rules } => {
+            check_events(events, rules, send)
+            .CaughtUp { event_id: last }
+        }
+        .Trash { dir } => list_trash(dir)
+        .Home { dir, skip } => {
+            let files: Vec<Found> = []
+            let setups: Vec<Setup> = []
+            let readable = list_tree(Rules { roots: [dir.clone()], skip: skip.clone(), plain: [dir.clone()] }, dir, mut setups) { batch =>
+                for f in batch { files.push(f.clone()) }
+                true
+            }
+            if readable { send(.Setups { dir: dir.clone(), setups: move setups, spare: skip.clone() }) }
+            .Home { dir: dir.clone(), readable, files: move files, skip: skip.clone() }
+        }
+        .Inside { dir, rules } => .Inside { dir: dir.clone(), folders: folders_in(rules, dir) }
+        .Tree { root, dirs } => .Tree { root: root.clone(), branches: [read_branch(d) for d in dirs] }
+        .Look { paths, apart, no } => .Looked { sight: look_into(paths, apart), no }
+        .Save { path, bytes } => {
+            let done = try std.sys.Fs.write_atomic(path, bytes)
+            .Saved { ok: done.is_ok() }
+        }
+    }
+}
+
+priv fn holds_root(rules: Rules, path: str) -> bool {
+    for root in rules.roots { if root != path && (path == "/" || is_under(root, path)) { return true } }
+    false
+}
+
+priv fn check_events(events: Vec<FileEvent>, rules: Rules, send: |move Update| -> ()) needs { std.sys.Fs } {
+    // The same file or folder often shows up many times in one batch: look at each once.
+    let files: Set<str> = Set.new()
+    let folders: Set<str> = Set.new()
+    for e in events {
+        let name = std.path.file_name(e.path) ?? ""
+        let parent = std.path.parent(e.path) ?? "/"
+        // A project marker or a rules file changes what its whole folder is. Git and editors touch markers all the time,
+        // and only one that came or left makes a difference.
+        if is_rules_file(name) || (is_project_marker(name) && (e.arrived || e.lost || !(std.sys.Fs.exists(e.path) ?? true))) {
+            let _ = folders.insert(parent)
+        } else if e.dir && holds_root(rules, e.path) {
+            // Something above our folders changed, as when macOS drops events for the whole disk.
+            for root in rules.roots { if e.path == "/" || is_under(root, e.path) { let _ = folders.insert(root.clone()) } }
+        } else if e.dir && is_bundle(name) && !rules.roots.contains(e.path) {
+            // One file for people.
+            let _ = files.insert(e.path.clone())
+        } else if e.dir {
+            if e.arrived || e.lost || e.replay { let _ = folders.insert(e.path.clone()) }
+        } else {
+            let _ = files.insert(e.path.clone())
+        }
+    }
+    let gone: Vec<str> = []
+    for dir in folders.items_view() {
+        if (std.sys.Fs.exists(dir) ?? false) && place_of(rules, dir).is_some() {
+            let all: Vec<Found> = []
+            let setups: Vec<Setup> = []
+            let readable = list_tree(rules, dir, mut setups) { batch =>
+                for f in batch { all.push(f.clone()) }
+                true
+            }
+            // A folder we may not read is not an empty folder.
+            if !readable { continue }
+            send(.Setups { dir: dir.clone(), setups: move setups, spare: [] })
+            send(.Relisted { dir: dir.clone(), files: move all })
+        } else {
+            gone.push(dir.clone())
+        }
+    }
+    // Whether each folder shows, and then whether it is in a project.
+    let open: Map<str, Option<bool>> = Map.new()
+    let found: Vec<Found> = []
+    for path in files.items_view() {
+        let dir = std.path.parent(path) ?? "/"
+        let project = match open.lookup(dir) {
+            .Some(known) => known
+            .None => {
+                let now = project_at(rules, dir)
+                open.insert(dir.clone(), now)
+                now
+            }
+        }
+        if project is .Some(inner) { if inspect_file(path) is .Some(f) { found.push(Found { project: inner, ..f.clone() }); continue } }
+        gone.push(path.clone())
+    }
+    if gone.len() > 0 { send(.Gone { paths: move gone }) }
+    if found.len() > 0 { send(.Put { files: move found, live: true }) }
+}
+
+/// Whether macOS lets Strays see the Trash, or the home folder. `Unknown` until it was tried.
+@derive(Copy, Eq) pub enum Door { Unknown, Open, Shut }
+
+/// Where the library stands against the disk.
+pub struct Sync {
+    pub event_id: u64 = 0
+    /// Roots listed in full at least once.
+    pub listed: Vec<str> = []
+    /// Roots macOS did not let us read.
+    pub blocked: Vec<str> = []
+    pub trash: Door = .Unknown
+    pub home: Door = .Unknown
+    /// The home folder is being listed: asking again would only make the worker do it twice.
+    pub home_due: bool = false
+    /// Listings still running, and what changed live meanwhile: a listing can be older than the change.
+    pub listing: u64 = 0
+    priv fresh: Set<str> = Set.new()
+    priv gone: Set<str> = Set.new()
+    /// Files that left in the batch being applied: the same file under a new name is not a new file.
+    priv left: Vec<Left> = []
+    /// Files first seen by re-reading their folder, in this batch and the one before.
+    /// Their own event may still be on its way, and it is what makes them new.
+    priv reread: Set<str> = Set.new()
+    priv reread_before: Set<str> = Set.new()
+}
+
+priv struct Left { dir: str, size: u64, modified: i64 }
+
+priv fn was_renamed(y: Sync, f: Found) -> bool {
+    let dir = std.path.parent(f.path) ?? ""
+    for x in y.left { if x.dir == dir && x.size == f.size && x.modified == f.modified { return true } }
+    false
+}
+
+/// Applies one update to the library. Answers the files that just landed on disk: not those found by
+/// listing or re-reading a folder, nor those that only changed their name.
+pub fn apply(mut l: Library, mut y: Sync, move u: Update) -> Vec<str> {
+    let added: Vec<str> = []
+    match move u {
+        .Put { files, live } => {
+            for f in files {
+                if live {
+                    if y.listing > 0 {
+                        let _ = y.fresh.insert(f.path.clone())
+                        let _ = y.gone.remove(f.path)
+                    }
+                    let late = y.reread.remove(f.path) || y.reread_before.remove(f.path)
+                    // What tools and checkouts write in a project is no news.
+                    if (!f.project || l.is_chosen(f.path)) && (late || l.find(f.path) is .None) && !was_renamed(y, f) { added.push(f.path.clone()) }
+                } else if y.gone.contains(f.path) || y.fresh.contains(f.path) {
+                    continue
+                }
+                let _ = l.put(f)
+            }
+        }
+        .Gone { paths } => {
+            for p in paths {
+                if l.find(p) is .Some(i) { y.left.push(Left { dir: l.dir_of(i), size: l.files[i].size, modified: l.files[i].modified }) }
+                forget(mut l, mut y, p)
+            }
+        }
+        .Relisted { dir, files } => {
+            let keep: Set<str> = Set.new()
+            for f in files {
+                let _ = keep.insert(f.path.clone())
+                if y.listing > 0 { let _ = y.fresh.insert(f.path.clone()) }
+                if l.find(f.path) is .None { let _ = y.reread.insert(f.path.clone()) }
+                let _ = l.put(f)
+            }
+            let _ = l.remove_under(dir, keep)
+        }
+        .Listed { root, readable, seen } => {
+            y.listing -= 1
+            y.blocked.retain { b => b != root }
+            if readable {
+                let keep = move seen
+                for p in y.fresh.items_view() { let _ = keep.insert(p.clone()) }
+                let _ = l.remove_under(root, keep)
+                if !y.listed.contains(root) { y.listed.push(root.clone()) }
+            } else {
+                y.blocked.push(root.clone())
+            }
+            if y.listing == 0 {
+                y.fresh = Set.new()
+                y.gone = Set.new()
+            }
+        }
+        .Saved { .. } | .Looked { .. } | .Inside { .. } | .Tree { .. } => {}
+        .Setups { dir, setups, spare } => l.set_up(dir, setups, spare)
+        .Trash { dir, readable, files } => {
+            y.trash = if readable { .Open } else { .Shut }
+            let keep: Set<str> = Set.new()
+            for f in files {
+                let _ = keep.insert(f.path.clone())
+                let _ = l.put(f)
+            }
+            let _ = l.remove_under(dir, keep)
+        }
+        .Home { dir, readable, files, skip } => {
+            y.home = if readable { .Open } else { .Shut }
+            y.home_due = false
+            if readable {
+                let keep: Set<str> = Set.new()
+                for f in files {
+                    let _ = keep.insert(f.path.clone())
+                    let _ = l.put(f)
+                }
+                let _ = l.remove_under(dir, keep, skip)
+            }
+        }
+        .CaughtUp { event_id } => {
+            if event_id > y.event_id { y.event_id = event_id }
+            y.left.clear()
+            y.reread_before = std.mem.take(mut y.reread)
+        }
+    }
+    added
+}
+
+priv fn forget(mut l: Library, mut y: Sync, path: str) {
+    if y.listing > 0 {
+        let _ = y.gone.insert(path.clone())
+        let _ = y.fresh.remove(path)
+    }
+    // The tree looks after these itself.
+    if l.is_aside(path) { return }
+    l.unset(path)
+    if !l.remove(path) && kind_of(path) is .None { let _ = l.remove_under(path, Set.new()) }
+}

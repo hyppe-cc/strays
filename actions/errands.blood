@@ -1,0 +1,155 @@
+/// Moves files, sends them to the Trash, and puts them back. Runs on its own worker,
+/// so a large copy to another disk never holds up the window or the live updates.
+namespace strays
+
+/// Where a file was and where it is now.
+@derive(Eq)
+pub struct Trip { pub from: str, pub to: str }
+
+pub enum Errand {
+    Move { paths: Vec<str>, to: str }
+    Trash { paths: Vec<str> }
+    /// Gone for good. Only ever sent after the person confirmed it.
+    /// A whole folder goes only from inside `bin`, the Trash.
+    Delete { paths: Vec<str>, bin: str }
+    /// Everything in the Trash, gone for good. Confirmed as well.
+    Empty { bin: str }
+    /// Creates the folder `name` in `dir` and moves these into it. With no files it is just a new folder.
+    Group { paths: Vec<str>, dir: str, name: str }
+    /// Creates the folder `name` in `dir` for the group of the sidebar with this number.
+    FolderFor { group: u64, dir: str, name: str }
+    /// Takes every file back to where it was, and the folder that was made for them with it.
+    Undo { trips: Vec<Trip>, made: str }
+    /// Names the app for `dir` in its `.strays` file, or takes that line out with "".
+    SetApp { dir: str, app: str }
+}
+
+@derive(Copy, Eq) pub enum Deed { Moved, Grouped, Trashed, Deleted, Undone, AppSet }
+
+/// What came of an errand.
+pub struct Outcome {
+    pub deed: Deed
+    pub trips: Vec<Trip> = []
+    pub failed: u64 = 0
+    /// The folder this created, or the one that undoing it removed.
+    pub made: str = ""
+    /// The group of the sidebar that folder is for.
+    pub group: u64 = 0
+    /// The app that was named, for the folder in `made`.
+    pub app: str = ""
+}
+
+pub fn run_errand(e: Errand) -> Outcome needs { std.sys.Fs, Mover } {
+    match e {
+        .Move { paths, to } => {
+            let out = Outcome { deed: .Moved }
+            for p in paths {
+                if (std.path.parent(p) ?? "") == to { continue }
+                // A folder cannot go into itself.
+                if is_under(to, p) { out.failed += 1; continue }
+                add(mut out, p, move_file(p, std.path.join(to, std.path.file_name(p) ?? "")))
+            }
+            out
+        }
+        .Trash { paths } => {
+            let out = Outcome { deed: .Trashed }
+            for p in paths { add(mut out, p, trash_file(p)) }
+            out
+        }
+        .Delete { paths, bin } => erase_all(paths, bin)
+        .Empty { bin } => {
+            let listed = try std.sys.Fs.list(bin)
+            let .Ok(entries) = listed else { return Outcome { deed: .Deleted, failed: 1 } }
+            // Finder keeps its own notes about the folder in that one.
+            erase_all([std.path.join(bin, e.name) for e in entries if e.name != ".DS_Store"], bin)
+        }
+        .Group { paths, dir, name } => {
+            let out = Outcome { deed: .Grouped }
+            out.made = make_folder(std.path.join(dir, name))
+            if out.made.is_empty() { out.failed = paths.len(); return out }
+            for p in paths { add(mut out, p, move_file(p, std.path.join(out.made, std.path.file_name(p) ?? ""))) }
+            // Nothing went in, so nobody asked for an empty folder.
+            if out.trips.is_empty() && !paths.is_empty() && Mover.drop_folder(out.made) == 0 { out.made = "" }
+            out
+        }
+        .FolderFor { group, dir, name } => Outcome { deed: .Grouped, made: make_folder(std.path.join(dir, name)), group }
+        .SetApp { dir, app } => {
+            let name = if !(std.sys.Fs.exists(std.path.join(dir, ".strays")) ?? false) && (std.sys.Fs.exists(std.path.join(dir, ".stray")) ?? false) { ".stray" } else { ".strays" }
+            let path = std.path.join(dir, name)
+            let out = Outcome { deed: .AppSet, made: dir.clone(), app: app.clone() }
+            let text = ""
+            // A file that is there and cannot be read must not be written over.
+            if std.sys.Fs.exists(path) ?? true { let old: Option<str> = try std.sys.Fs.read_text(path); if old is .Some(found) { text = found.clone() } else { out.failed = 1; return out } }
+            let now = with_app(text, app)
+            if now != text && (try std.sys.Fs.write_atomic(path, std.bytes.Bytes.from_vec(std.bytes.of_str(now)))).is_err() { out.failed = 1 }
+            out
+        }
+        .Undo { trips, made } => {
+            let out = Outcome { deed: .Undone }
+            for t in trips { add(mut out, t.to, move_file(t.to, t.from)) }
+            // It stays when something else was put in it meanwhile.
+            if !made.is_empty() && Mover.drop_folder(made) == 0 { out.made = made.clone() }
+            out
+        }
+    }
+}
+
+priv fn erase_all(paths: Vec<str>, bin: str) -> Outcome needs { Mover } {
+    let out = Outcome { deed: .Deleted }
+    for p in paths {
+        let in_bin = !bin.is_empty() && p != bin && is_under(p, bin)
+        add(mut out, p, if Mover.erase(p, if in_bin { 1 } else { 0 }) == 0 { "/" } else { "" })
+    }
+    out
+}
+
+priv fn add(mut out: Outcome, from: str, move to: str) {
+    if to.is_empty() { out.failed += 1 } else { out.trips.push(Trip { from: from.clone(), to }) }
+}
+
+/// Moves one file to `to`, or to "name 2" when that name is taken. Answers where it went, or "".
+priv fn move_file(from: str, to: str) -> str needs { Mover } {
+    for n in 1..1000 {
+        let at = numbered(to, n)
+        let did = Mover.move_to(from, at)
+        if did == 0 { return at }
+        if did < 0 { return "" }
+    }
+    ""
+}
+
+/// Creates `path`, or "name 2" when that name is taken. Answers what it created, or "".
+priv fn make_folder(path: str) -> str needs { Mover } {
+    for n in 1..1000 {
+        let at: str = if n < 2 { path.clone() } else { "$path $n" }
+        let did = Mover.make_folder(at)
+        if did == 0 { return at }
+        if did < 0 { return "" }
+    }
+    ""
+}
+
+/// What a person typed, as the name of a folder. Finder shows ":" on disk as "/", and a leading dot would hide it.
+pub fn folder_name(typed: str) -> str {
+    let name = typed.replace(":", "-").replace("/", ":").trim()
+    while name.starts_with(".") { name = name[1..].trim() }
+    name
+}
+
+/// "a/photo.jpg", then "a/photo 2.jpg", "a/photo 3.jpg".
+pub fn numbered(path: str, n: u64) -> str {
+    if n < 2 { return path.clone() }
+    let name = std.path.file_name(path) ?? ""
+    let ext = extension(name)
+    if ext.is_empty() { return "$path $n" }
+    let cut = path.len() - ext.len() - 1
+    "${path[..cut]} $n${path[cut..]}"
+}
+
+priv fn trash_file(path: str) -> str needs { Mover } {
+    let raw = std.bytes.Bytes.zeroed(PATH_CAP)
+    let dst: [u8] = raw.slice_mut(0, PATH_CAP)
+    let n = Mover.trash(path, mut dst)
+    raw.truncate(n)
+    raw.to_str() ?? ""
+}

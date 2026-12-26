@@ -1,0 +1,110 @@
+/// Previews on the graphics card. `ui` holds 256 images at once, so only what is on screen
+/// and what was seen last stays loaded.
+namespace strays
+
+@derive(Copy) pub struct Pic {
+    pub image: ui.ImageId = ui.ImageId.none()
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    /// The size of the file's own picture, or 0. It gives the viewer the final frame before the large preview is there.
+    pub own_w: f32 = 0.0
+    pub own_h: f32 = 0.0
+    pub px: u32 = 0
+    pub modified: i64 = 0
+    pub used: u64 = 0
+    /// The request on its way, or 0.
+    pub request: u64 = 0
+    pub failed: bool = false
+}
+
+/// `px` asks for more than the usual size.
+pub struct Wanted { pub path: str, pub modified: i64, pub crop: u32, pub px: u32 = 0 }
+
+pub struct Pics {
+    pub cap: u64
+    pub map: Map<str, Pic> = Map.new()
+    priv asked: Map<u64, str> = Map.new()
+    priv round: u64 = 0
+}
+
+pub fn Pics.new(cap: u64) -> Pics { Pics { cap } }
+
+/// Marks `wanted` as in use. Answers the requests to send and the ones to cancel.
+/// Request numbers come from `next`, so two caches can share one stream of answers.
+pub fn Pics.plan(mut p: Pics, wanted: Vec<Wanted>, px: u32, mut next: u64) -> (Vec<(u64, u64)>, Vec<u64>) {
+    p.round += 1
+    let send: Vec<(u64, u64)> = []
+    for i in 0..wanted.len() {
+        let pic = p.map.lookup(wanted[i].path) ?? Pic {}
+        let need = std.num.max<u32>(px, wanted[i].px)
+        let same = pic.px >= need && pic.modified == wanted[i].modified
+        pic.used = p.round
+        if !same {
+            if pic.request != 0 { let _ = p.asked.remove(pic.request) }
+            next += 1
+            pic.request = next
+            pic.px = need
+            pic.modified = wanted[i].modified
+            pic.failed = false
+            p.asked.insert(next, wanted[i].path.clone())
+            send.push((next, i))
+        }
+        p.map.insert(wanted[i].path.clone(), pic)
+    }
+    let stop: Vec<u64> = []
+    let stale: Vec<str> = []
+    p.asked.for_each { id, path =>
+        if (p.map.lookup(path) ?? Pic {}).used != p.round { stop.push(id); stale.push(path.clone()) }
+    }
+    for id in stop { let _ = p.asked.remove(id) }
+    for path in stale {
+        let pic = p.map.lookup(path) ?? Pic {}
+        pic.request = 0
+        pic.px = 0
+        p.map.insert(path.clone(), pic)
+    }
+    (send, stop)
+}
+
+/// True when this cache is waiting for `request`.
+pub fn Pics.expects(p: Pics, request: u64) -> bool { p.asked.contains(request) }
+
+/// Stores an answer; an empty image means the file has no preview. Answers the image it replaces.
+pub fn Pics.arrived(mut p: Pics, request: u64, image: ui.ImageId, w: f32, h: f32, own_w: f32 = 0.0, own_h: f32 = 0.0) -> ui.ImageId {
+    let .Some(path) = p.asked.remove(request) else { return image }
+    let pic = p.map.lookup(path) ?? Pic {}
+    let old = pic.image
+    pic.image = image
+    pic.w = w
+    pic.h = h
+    if own_w > 0.0 && own_h > 0.0 { pic.own_w = own_w; pic.own_h = own_h }
+    pic.failed = image.is_none()
+    pic.request = 0
+    p.map.insert(path, pic)
+    old
+}
+
+/// Notes the size of a picture that was not asked for yet.
+pub fn Pics.note(mut p: Pics, path: str, w: f32, h: f32) { p.map.insert(path.clone(), Pic { own_w: w, own_h: h }) }
+
+/// Lets every image go. Answers them, to be released, and the requests to cancel.
+pub fn Pics.empty(mut p: Pics) -> (Vec<ui.ImageId>, Vec<u64>) {
+    let n: u64 = 0
+    let (_, stop) = p.plan([], 0, mut n)
+    p.cap = 0
+    (p.trim(), stop)
+}
+
+/// Drops the images unused for longest until the cache fits. Answers them, to be released.
+pub fn Pics.trim(mut p: Pics) -> Vec<ui.ImageId> {
+    let out: Vec<ui.ImageId> = []
+    while p.map.len() > p.cap {
+        let oldest = p.round
+        let name = ""
+        p.map.for_each { path, pic => if pic.used < oldest { oldest = pic.used; name = path.clone() } }
+        // Everything left is on screen.
+        if oldest == p.round { break }
+        if p.map.remove(name) is .Some(pic) { if !pic.image.is_none() { out.push(pic.image) } }
+    }
+    out
+}

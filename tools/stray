@@ -1,0 +1,54 @@
+#!/bin/sh
+# Opens files and folders in Strays. It lives inside the app, at Contents/Resources/stray.
+set -eu
+
+usage() {
+    cat <<'TEXT'
+stray [-a] [PATH...]    Look at files and folders in Strays.
+
+  stray shots           Preview everything Strays can show in the folder
+  stray photo.png       Preview the file, with its neighbours at hand
+  stray -a .            Open the folder in the app instead
+  stray                 Open the app
+
+  -a, --app             Use the app's own window instead of the preview
+  -h, --help            Show this
+TEXT
+}
+
+say() { printf 'stray: %s\n' "$1" >&2; }
+
+self=$(realpath "$0")
+app=${self%/Contents/Resources/stray}
+if [ "$app" = "$self" ]; then say "run it from inside Strays.app, see tools/install-cli.sh"; exit 1; fi
+
+in_app=0
+plain=0
+count=0
+only=""
+# Each argument leaves from the front, and each path comes back at the end as a full one.
+left=$#
+while [ "$left" -gt 0 ]; do
+    arg=$1
+    shift
+    left=$((left - 1))
+    if [ "$plain" = 0 ]; then
+        case $arg in
+            -a|--app) in_app=1; continue ;;
+            -h|--help) usage; exit 0 ;;
+            --) plain=1; continue ;;
+            -*) say "unknown option $arg"; usage >&2; exit 2 ;;
+        esac
+    fi
+    if [ ! -e "$arg" ]; then say "no such file or folder: $arg"; exit 1; fi
+    case $arg in /*) ;; *) arg=./$arg ;; esac
+    only=$(realpath "$arg")
+    set -- "$@" "$only"
+    count=$((count + 1))
+done
+
+if [ "$count" = 0 ]; then exec open -a "$app"; fi
+# The sandbox opens only what is named here, so one file brings its folder along for its neighbours.
+if [ "$count" = 1 ] && [ ! -d "$only" ]; then set -- "$@" "$(dirname "$only")"; fi
+if [ "$in_app" = 1 ]; then set -- "$@" "$app/Contents/Resources/in-app"; fi
+exec open -a "$app" "$@"

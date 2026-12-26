@@ -1,0 +1,57 @@
+/// What the welcome says and decides. Its pictures are native, see `bridge/strays_intro.m`.
+namespace strays
+
+test "the welcome says everything in both languages, then names the folders" {
+    let s = state(3)
+    s.folders[0].live = true
+    let en = s.welcome_words()
+    for w in en { assert !w.is_empty() }
+    // 19 words come first: `T_FOLDERS` in the bridge counts on it.
+    assert en.len() == 19 + s.folders.len()
+    assert en[19].starts_with("+") && en[19].ends_with(s.folders[0].name) && !en[20].starts_with("+")
+    s.lang = .Es
+    let es = s.welcome_words()
+    assert es.len() == en.len() && es[1] != en[1]
+    // Folders of the person's own are not part of it.
+    send(mut s, .Pin { path: "/u/mine" })
+    assert s.welcome_words().len() == en.len()
+}
+
+test "no folder is read until the welcome has asked, or has ended" {
+    let s = state(3)
+    assert !s.holds_back()
+    send(mut s, .Welcome)
+    assert s.welcoming && s.holds_back() && s.todo[0] is .Welcome
+    send(mut s, .Welcome)
+    assert s.todo.len() == 1
+    s.home_allowed = true
+    assert !s.holds_back()
+    s.home_allowed = false
+    send(mut s, .Welcomed { live: .None })
+    assert !s.holds_back() && s.welcomed && !s.welcoming
+}
+
+test "the switches set live folders, and skipping leaves them as they were" {
+    let s = state(3)
+    s.folders[1].live = true
+    send(mut s, .Welcome)
+    send(mut s, .Welcomed { live: .None })
+    assert !s.folders[0].live && s.folders[1].live
+    send(mut s, .Welcome)
+    send(mut s, .Welcomed { live: .Some(1) })
+    assert s.folders[0].live && !s.folders[1].live
+    let again = state(3)
+    assert restore_settings(encode_settings(s), mut again) && again.welcomed && again.folders[0].live
+}
+
+test "settings from before the welcome show it once" {
+    let s = state(3)
+    assert restore_settings("{\"version\":1,\"folders\":[]}", mut s) && !s.welcomed
+}
+
+test "its samples are pictures first" {
+    let s = state(40)
+    let some = s.samples()
+    assert some.len() == 7
+    for p in some { if s.lib.find(p) is .Some(i) { assert s.lib.files[i].kind is .Photo | .Video } }
+}

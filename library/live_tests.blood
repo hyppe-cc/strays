@@ -1,0 +1,229 @@
+namespace strays
+
+priv fn event(path: str, dir: bool = false) -> FileEvent {
+    FileEvent { path: path.clone(), id: 1, dir, arrived: true, replay: false, lost: false }
+}
+
+priv fn check(mut l: Library, mut y: Sync, root: str, move events: Vec<FileEvent>) -> Vec<str> needs { std.sys.Fs } {
+    let news: Vec<str> = []
+    let job = Job.Check { events: move events, last: 9, rules: Rules { roots: [root.clone()] } }
+    let ups: Vec<Update> = []
+    let last = run_job(job) { move u => ups.push(move u) }
+    ups.push(move last)
+    for u in move ups { news.append_move(apply(mut l, mut y, move u)) }
+    news
+}
+
+test "live changes add, rename, move and remove single files" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("strays")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let l = Library.new()
+        let y = Sync {}
+        let a = std.path.join(root, "a.jpg")
+        let b = std.path.join(root, "b.jpg")
+        put(a)?
+        assert check(mut l, mut y, root, [event(a), event(a)]) == [a.clone()]
+        assert y.event_id == 9
+        assert check(mut l, mut y, root, [event(a)]).is_empty()
+        std.sys.Fs.rename(a, b)?
+        // A new name is not a new file.
+        assert check(mut l, mut y, root, [event(a), event(b)]).is_empty()
+        assert l.files.len() == 1 && l.find(b).is_some()
+        std.sys.Fs.remove(b)?
+        let _ = check(mut l, mut y, root, [event(b)])
+        assert l.files.len() == 0
+    }
+}
+
+test "a folder that arrives or leaves takes its files with it" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("strays")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let l = Library.new()
+        let y = Sync {}
+        put(std.path.join(root, "trip/day 1/x.jpg"))?
+        put(std.path.join(root, "trip/y.mov"))?
+        let _ = check(mut l, mut y, root, [event(std.path.join(root, "trip"), true)])
+        assert l.files.len() == 2
+        std.sys.Fs.rename(std.path.join(root, "trip"), std.path.join(root, "viaje"))?
+        let _ = check(mut l, mut y, root, [event(std.path.join(root, "trip"), true), event(std.path.join(root, "viaje"), true)])
+        assert l.files.len() == 2
+        assert l.find(std.path.join(root, "viaje/day 1/x.jpg")).is_some()
+    }
+}
+
+test "a folder that becomes a project shows its files only inside" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("strays")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let l = Library.new()
+        let y = Sync {}
+        let logo = std.path.join(root, "site/logo.png")
+        put(logo)?
+        let _ = check(mut l, mut y, root, [event(logo)])
+        assert l.files.len() == 1 && l.count(Query { media: true }) == 1
+        let marker = std.path.join(root, "site/package.json")
+        put(marker)?
+        // What lands in a project is no news.
+        assert check(mut l, mut y, root, [event(marker)]).is_empty()
+        assert l.count(Query {}) == 0 && l.count(Query { whole: true }) == 2 && l.is_project(std.path.join(root, "site"))
+        // Inside it, its pictures show.
+        assert l.count(Query { media: true, folder: std.path.join(root, "site") }) == 1
+        std.sys.Fs.remove(marker)?
+        let _ = check(mut l, mut y, root, [event(marker)])
+        assert l.count(Query {}) == 1 && l.count(Query { media: true }) == 1 && l.setups.is_empty()
+    }
+}
+
+priv fn one(path: str) -> Vec<Found> { [Found { path: path.clone(), kind: .Photo, size: 1, modified: 1 }] }
+
+test "a listing never undoes a newer live change" {
+    let l = Library.new()
+    let y = Sync { listing: 1 }
+    let _ = apply(mut l, mut y, .Put { files: one("/u/late.jpg"), live: true })
+    let _ = apply(mut l, mut y, .Gone { paths: ["/u/deleted.jpg"] })
+    let _ = apply(mut l, mut y, .Put { files: one("/u/deleted.jpg"), live: false })
+    let _ = apply(mut l, mut y, .Listed { root: "/u", readable: true, seen: Set.new() })
+    assert l.files.len() == 1 && l.find("/u/late.jpg").is_some()
+    assert y.listed == ["/u"] && y.listing == 0
+}
+
+test "a listing clears files deleted while the app was closed" {
+    let l = Library.new()
+    let _ = l.put(one("/u/old.jpg")[0])
+    let y = Sync { listing: 1 }
+    let _ = apply(mut l, mut y, .Listed { root: "/u", readable: true, seen: Set.new() })
+    assert l.files.len() == 0
+}
+
+test "a root that cannot be read is reported and keeps what was known" {
+    let l = Library.new()
+    let _ = l.put(one("/u/old.jpg")[0])
+    let y = Sync { listing: 1 }
+    let _ = apply(mut l, mut y, .Listed { root: "/u", readable: false, seen: Set.new() })
+    assert y.blocked == ["/u"] && y.listed.is_empty() && l.files.len() == 1
+}
+
+test "losing events for the whole disk re-reads the roots instead of clearing them" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("strays")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let l = Library.new()
+        let y = Sync {}
+        put(std.path.join(root, "a.jpg"))?
+        let _ = l.put(one(std.path.join(root, "old.jpg"))[0])
+        let _ = check(mut l, mut y, root, [FileEvent { path: "/", id: 1, dir: true, arrived: false, replay: true, lost: true }])
+        assert l.files.len() == 1 && l.find(std.path.join(root, "a.jpg")).is_some()
+    }
+}
+
+test "editing a .strays file changes what shows at once" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("strays")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let l = Library.new()
+        let y = Sync {}
+        let file = std.path.join(root, "code/.strays")
+        for p in ["code/.git/x", "code/a.png", "code/out/b.png"] { put(std.path.join(root, p))? }
+        let _ = check(mut l, mut y, root, [event(std.path.join(root, "code"), true)])
+        let media = Query { media: true }
+        assert l.files.len() == 2 && l.count(media) == 0
+        std.sys.write_text(file, "include out")?
+        let _ = check(mut l, mut y, root, [event(file)])
+        assert [l.files[i.to_u64()].name.clone() for i in l.select(media)] == ["b.png"]
+        std.sys.write_text(file, "")?
+        let _ = check(mut l, mut y, root, [event(file)])
+        assert l.files.len() == 2 && l.count(media) == 0
+    }
+}
+
+test "a pattern in a .strays file also counts for folders made later" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("strays")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let l = Library.new()
+        let y = Sync {}
+        for p in ["code/.git/x", "code/jobs/a/stills/1.png"] { put(std.path.join(root, p))? }
+        std.sys.write_text(std.path.join(root, "code/.strays"), "include jobs/*/stills")?
+        let _ = check(mut l, mut y, root, [event(std.path.join(root, "code"), true)])
+        assert l.files.len() == 1
+        let later = std.path.join(root, "code/jobs/b/stills/2.png")
+        put(later)?
+        assert check(mut l, mut y, root, [event(later)]) == [later.clone()] && l.files.len() == 2
+    }
+}
+
+test "a tree reads one folder at a time, with what is hidden and without what git keeps" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("strays")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        for p in [".git/HEAD", ".DS_Store", ".env", "b.php", "a10.php", "a2.php", "node_modules/x/y.js", "app/User.php", ".github/ci.yml", "Tool.app/z"] { put(std.path.join(root, p))? }
+        let b = read_branch(root)
+        assert ["${if t.folder { "/" } else { "" }}${std.path.relative(root, t.path)}${if t.faint { "~" } else { "" }}" for t in b.twigs] == ["/.github~", "/app", "/node_modules~", ".env~", "a2.php", "a10.php", "b.php", "Tool.app"]
+        assert read_branch(std.path.join(root, "gone")).twigs.is_empty()
+    }
+}
+
+test "an app is one file, that comes and goes whole" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("strays")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let l = Library.new()
+        let y = Sync {}
+        let app = std.path.join(root, "Tool.app")
+        put(std.path.join(app, "Contents/Info.plist"))?
+        put(std.path.join(root, "half.zip.crdownload"))?
+        let ups: Vec<FileEvent> = [event(app, true), event(std.path.join(app, "Contents"), true), event(std.path.join(app, "Contents/Info.plist")), event(std.path.join(root, "half.zip.crdownload"))]
+        assert check(mut l, mut y, root, move ups) == [app.clone()] && l.files.len() == 1 && l.files[0].size == 0
+        std.sys.Fs.rename(app, std.path.join(root, "Other.app"))?
+        let _ = check(mut l, mut y, root, [event(app, true), event(std.path.join(root, "Other.app"), true)])
+        assert [f.name.clone() for f in l.files] == ["Other.app"]
+    }
+}
+
+test "a file counts as new even when re-reading its folder found it first" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("strays")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let l = Library.new()
+        let y = Sync {}
+        let a = std.path.join(root, "a.jpg")
+        put(a)?
+        assert check(mut l, mut y, root, [event(root, true)]).is_empty()
+        assert check(mut l, mut y, root, [event(a)]) == [a.clone()]
+        let b = std.path.join(root, "b.jpg")
+        put(b)?
+        assert check(mut l, mut y, root, [event(root, true), event(b)]) == [b.clone()]
+        // Found long ago, and only changed now.
+        let _ = check(mut l, mut y, root, [])
+        assert check(mut l, mut y, root, [event(a)]).is_empty()
+    }
+}
+
+test "the home folder shows loose files and leaves the followed folders alone" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("strays")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let home = t.path()
+        for name in ["loose.jpg", "Things/a.png", "code/package.json", "code/logo.png", "Library/app.png", "Downloads/new.jpg"] { put(std.path.join(home, name))? }
+        let l = Library.new()
+        let y = Sync {}
+        // Known to the library already, but not listed here, so it must stay.
+        let _ = l.put(Found { path: std.path.join(home, "Downloads/old.jpg"), kind: .Photo, size: 1, modified: 1 })
+        let _ = l.put(Found { path: std.path.join(home, "gone.jpg"), kind: .Photo, size: 1, modified: 1 })
+        let skip: Vec<str> = [std.path.join(home, "Downloads"), std.path.join(home, "Library")]
+        let _ = apply(mut l, mut y, run_job(.Home { dir: home.clone(), skip: skip.clone() }) { move _u => {} })
+        assert y.home == .Open && l.files.len() == 5 && l.count(Query { media: true }) == 3
+        for name in ["loose.jpg", "Things/a.png", "Downloads/old.jpg"] { assert l.find(std.path.join(home, name)).is_some() }
+    }
+}

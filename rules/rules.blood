@@ -1,0 +1,235 @@
+/// Decides which folders Strays looks into, and lists them.
+/// The listing and the live updates share these rules, so both always agree.
+namespace strays
+
+/// One file found on disk.
+@derive(Eq)
+pub struct Found {
+    pub path: str
+    pub kind: Kind
+    pub size: u64
+    pub modified: i64
+    /// It lies in a developer project. Media Only leaves those out.
+    pub project: bool = false
+}
+
+/// The folders the user chose. These always show, even inside a project or below an ignored folder.
+/// Everything else is decided on the way down from them, from what is on disk at that moment.
+pub struct Rules {
+    pub roots: Vec<str> = []
+    /// Folders a listing leaves out, with all they hold.
+    pub skip: Vec<str> = []
+    /// Folders that are never a project, such as Desktop with a `package.json` someone left there. What is in them can be.
+    pub plain: Vec<str> = []
+}
+
+/// What a folder hands down to the ones inside it.
+priv struct Way {
+    /// Inside app data, a bundle, or what tools make in a project: nothing there shows.
+    closed: bool = false
+    /// Inside a developer project.
+    project: bool = false
+    /// Right inside a folder of projects: whatever comes next is one.
+    yard: bool = false
+    ignored: bool = false
+    /// From the `.strays` files on the way here, as absolute paths.
+    includes: Vec<str> = []
+    ignores: Vec<str> = []
+}
+
+/// A folder reached from a root.
+pub struct Place {
+    pub dir: str
+    pub readable: bool = false
+    priv way: Way
+    priv entries: Vec<std.sys.DirEntry> = []
+    /// What is special about it.
+    priv setup: Option<Setup> = .None
+}
+
+/// True when the files right inside `p` show.
+pub fn Place.shown(p: Place) -> bool { !p.way.closed && !p.way.ignored }
+
+/// A file with one of these names marks its folder as a developer project.
+priv const PROJECT_MARKERS: str = " .git .hg .svn package.json package-lock.json yarn.lock pnpm-lock.yaml pnpm-workspace.yaml bun.lock bun.lockb deno.json deno.jsonc tsconfig.json composer.json composer.lock artisan package.swift podfile cargo.toml go.mod go.work pyproject.toml requirements.txt setup.py pipfile poetry.lock gemfile rakefile pom.xml build.gradle build.gradle.kts settings.gradle build.sbt mix.exs pubspec.yaml cmakelists.txt makefile dockerfile docker-compose.yml docker-compose.yaml compose.yaml build.zig package.blood workspace.blood "
+/// The same for names that people choose, such as `Notes.xcodeproj`.
+priv const PROJECT_EXTS: str = " xcodeproj xcworkspace sln csproj "
+/// Folders apps keep their own data in, also inside Pictures or Movies.
+priv const APP_DATA_NAMES: str = " cache caches thumbnails node_modules "
+priv const APP_DATA_EXTS: str = " lrdata lrlibrary lrcat-data bsledits imovielibrary photoslibrary aplibrary migratedphotolibrary fcpcache fcpbundle tvlibrary musiclibrary theater rdc "
+/// Folders that tools fill in a project, often with more files than all the rest.
+priv const TOOL_NAMES: str = " pods deriveddata __pycache__ venv vendor target "
+/// Folders that macOS shows as a single file, and so does Strays.
+priv const PACKAGE_EXTS: str = " app bundle framework plugin kext appex xcodeproj xcworkspace playground logicx band sparsebundle pkg mpkg rtfd pages numbers key "
+
+priv fn has_word(words: str, word: str) -> bool { !word.is_empty() && !word.contains(" ") && words.contains(" $word ") }
+
+pub fn is_project_marker(name: str) -> bool { has_word(PROJECT_MARKERS, std.text.ascii_lower_str(name)) || has_word(PROJECT_EXTS, extension(name)) }
+/// A folder that is one file for people, such as an app.
+pub fn is_bundle(name: str) -> bool { !name.starts_with(".") && has_word(PACKAGE_EXTS, extension(name)) }
+priv fn is_tool_folder(name: str) -> bool { has_word(TOOL_NAMES, std.text.ascii_lower_str(name)) }
+pub fn is_rules_file(name: str) -> bool { name == ".strays" || name == ".stray" }
+
+/// Nobody looks for these in a project: what git and others keep for themselves, as in VS Code.
+pub fn is_tree_noise(name: str) -> bool { has_word(" .git .svn .hg cvs .ds_store thumbs.db ", std.text.ascii_lower_str(name)) || name == "Icon\r" }
+/// Shown in a tree, but stepping back: hidden, or filled by tools.
+pub fn is_faint(name: str, folder: bool) -> bool { name.starts_with(".") || (folder && !is_bundle(name) && (is_closed_folder(name) || is_tool_folder(name))) }
+
+/// Folders never entered, whatever is inside: hidden, app data, and bundles.
+pub fn is_closed_folder(name: str) -> bool {
+    if name.starts_with(".") { return true }
+    let ext = extension(name)
+    has_word(APP_DATA_NAMES, std.text.ascii_lower_str(name)) || has_word(APP_DATA_EXTS, ext) || has_word(PACKAGE_EXTS, ext)
+}
+
+/// True when `path` is `dir` or anywhere below it.
+pub fn is_under(path: str, dir: str) -> bool {
+    path.starts_with(dir) && (path.len() == dir.len() || path.byte(dir.len()) == '/')
+}
+
+fn any_over(dirs: Vec<str>, path: str) -> bool {
+    for d in dirs { if is_under(path, d) { return true } }
+    false
+}
+
+priv fn any_below(dirs: Vec<str>, path: str) -> bool {
+    for d in dirs { if d.len() > path.len() && is_under(d, path) { return true } }
+    false
+}
+
+/// Reads the details of one file, or of a folder that is one for people. `.None` when it is gone or nobody put it there.
+pub fn inspect_file(path: str) -> Option<Found> needs { std.sys.Fs } {
+    let name = std.path.file_name(path) ?? ""
+    if is_noise(name) { return .None }
+    let kind = kind_of(name) ?? .Other
+    let st = try std.sys.Fs.stat(path)
+    let .Ok(info) = st else { return .None }
+    let bundle = info.kind is .Dir && is_bundle(name)
+    if !(info.kind is .File) && !bundle { return .None }
+    let ext = extension(name)
+    if (ext == "ts" || ext == "mts") && !is_transport_stream(head_of(path)) { kind = .Other }
+    // Some cameras write dates before 1970; the saved library has no room for those.
+    let modified: i64 = if info.modified.ns > 0 { info.modified.ns } else { 0 }
+    .Some(Found { path: path.clone(), kind, size: if bundle { 0 } else { info.len }, modified })
+}
+
+priv fn head_of(path: str) -> std.bytes.Bytes needs { std.sys.Fs } {
+    let head = std.bytes.Bytes.new()
+    try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer { std.sys.Fs.close(move fd) catch { std.sys.IoError { .. } => {} } }
+        let _ = std.sys.Fs.read_at(fd, 0, 400, mut head)?
+    } catch {
+        std.sys.IoError { .. } => head.clear()
+    }
+    head
+}
+
+/// Goes into `dir` with what the folder above it hands down.
+priv fn enter(r: Rules, from: Way, dir: str) -> Place needs { std.sys.Fs } {
+    let p = Place { dir: dir.clone(), way: from.clone() }
+    let chosen = r.roots.contains(dir)
+    if chosen {
+        p.way.closed = false
+        p.way.project = false
+        p.way.ignored = false
+        p.way.yard = false
+    } else {
+        if from.yard { p.way.project = true }
+        let name = std.path.file_name(dir) ?? ""
+        if is_closed_folder(name) || (p.way.project && is_tool_folder(name)) { p.way.closed = true }
+        if p.way.includes.contains(dir) { p.way.closed = false; p.way.project = false }
+        if p.way.ignores.contains(dir) { p.way.ignored = true }
+    }
+    let listed = try std.sys.Fs.list(dir)
+    if listed is .Ok(found) {
+        p.readable = true
+        p.entries = found.clone()
+    }
+    let names: Vec<str> = [e.name.clone() for e in p.entries]
+    if !r.plain.contains(dir) && !any_over(p.way.includes, dir) {
+        for n in names { if is_project_marker(n) { p.way.project = true } }
+    }
+    let own = rules_in(dir, names)
+    for x in own.includes { p.way.includes.push(x.clone()) }
+    for x in own.ignores { p.way.ignores.push(x.clone()) }
+    if own.projects { p.way.yard = true }
+    let project = p.way.project && !(from.project && !chosen)
+    if project || !own.app.is_empty() { p.setup = .Some(Setup { dir: dir.clone(), project, chosen: chosen && project, app: own.app.clone() }) }
+    p
+}
+
+/// True when something at or below `p` may show, so a listing has to go on.
+priv fn leads_on(r: Rules, p: Place) -> bool {
+    p.shown() || any_below(r.roots, p.dir) || (!p.way.ignored && any_below(p.way.includes, p.dir))
+}
+
+/// Walks from the topmost root down to `dir`. `.None` when nothing at or below `dir` can show.
+pub fn place_of(r: Rules, dir: str) -> Option<Place> needs { std.sys.Fs } {
+    let top = ""
+    for root in r.roots { if is_under(dir, root) && (top.is_empty() || root.len() < top.len()) { top = root.clone() } }
+    if top.is_empty() { return .None }
+    let p = enter(r, Way {}, top)
+    let at = top.len()
+    while at < dir.len() {
+        if !leads_on(r, p) { return .None }
+        at += 1
+        while at < dir.len() && dir.byte(at) != '/' { at += 1 }
+        p = enter(r, p.way, dir[..at].clone())
+    }
+    if leads_on(r, p) { .Some(p) } else { .None }
+}
+
+/// Whether the files right inside `dir` belong to a project, or `.None` when they do not show.
+pub fn project_at(r: Rules, dir: str) -> Option<bool> needs { std.sys.Fs } {
+    if place_of(r, dir) is .Some(p) { if p.shown() { return .Some(p.way.project) } }
+    .None
+}
+
+/// Lists every file below `dir`, passing them on in batches.
+/// `emit` answers false to stop early. Returns false when `dir` itself cannot be read.
+/// `setups` gets the folders on the way that are special.
+pub fn list_tree(r: Rules, dir: str, mut setups: Vec<Setup>, emit: |Vec<Found>| -> bool) -> bool needs { std.sys.Fs } {
+    let .Some(start) = place_of(r, dir) else { return true }
+    if !start.readable { return false }
+    let todo: Vec<Place> = [start]
+    let batch: Vec<Found> = []
+    while (try todo.pop()).ok() is .Some(p) {
+        if p.setup is .Some(own) { setups.push(own.clone()) }
+        for e in p.entries {
+            let path = std.path.join(p.dir, e.name)
+            if e.kind is .Dir {
+                if r.skip.contains(path) { continue }
+                // Closed folders are common and large: look inside only when a rule points there.
+                if (is_closed_folder(e.name) || (p.way.project && is_tool_folder(e.name))) && !r.roots.contains(path) && !any_below(r.roots, path)
+                    && !p.way.includes.contains(path) && !any_below(p.way.includes, path) {
+                    if p.shown() && is_bundle(e.name) { if inspect_file(path) is .Some(f) { batch.push(Found { project: p.way.project, ..f.clone() }) } }
+                    continue
+                }
+                let next = enter(r, p.way, path)
+                if leads_on(r, next) { todo.push(next) }
+            } else if p.shown() && e.kind is .File {
+                if inspect_file(path) is .Some(f) { batch.push(Found { project: p.way.project, ..f.clone() }) }
+            }
+        }
+        if batch.len() >= 256 {
+            if !emit(batch) { return true }
+            batch.clear()
+        }
+    }
+    if batch.len() > 0 { let _ = emit(batch) }
+    true
+}
+
+/// The folders right inside `dir` that may show, empty ones too.
+pub fn folders_in(r: Rules, dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let .Some(here) = place_of(r, dir) else { return out }
+    for e in here.entries {
+        let path = std.path.join(dir, e.name)
+        if !(e.kind is .Dir) || r.skip.contains(path) { continue }
+        let next = enter(r, here.way, path)
+        if leads_on(r, next) { out.push(path) }
+    }
+    out
+}

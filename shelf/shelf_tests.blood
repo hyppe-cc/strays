@@ -1,0 +1,159 @@
+namespace strays
+
+/// Downloads is live. `then` is what happens by itself.
+priv fn live_state(then: Then) -> State {
+    let s = state(4)
+    send(mut s, .Pin { path: "/u/secure" })
+    send(mut s, .Go { folder: "" })
+    send(mut s, .SetLive { path: "/u/Downloads", on: true, then })
+    s.todo.clear()
+    s
+}
+
+priv fn land(mut s: State, path: str, size: u64) {
+    let _ = s.lib.put(Found { path: path.clone(), kind: .Photo, size, modified: 5000 })
+    s.refresh()
+    s.arrived([path.clone()])
+}
+
+test "only live folders open the panel, and guarded ones never do" {
+    let s = live_state(.Show)
+    land(mut s, "/u/secure/a.png", 1)
+    assert s.shelf.paths.is_empty()
+    land(mut s, "/u/Downloads/a.png", 1)
+    land(mut s, "/u/Downloads/deep/b.png", 1)
+    assert s.shelf.paths == ["/u/Downloads/a.png", "/u/Downloads/deep/b.png"] && s.todo.is_empty()
+    send(mut s, .OnShelf { act: .Close })
+    assert s.shelf.paths.is_empty()
+    send(mut s, .Guard { path: "/u/Downloads", what: .Hide })
+    land(mut s, "/u/Downloads/c.png", 1)
+    assert s.shelf.paths.is_empty()
+}
+
+test "nothing that could be a program opens or moves by itself" {
+    for then in [Then.Open, Then.Move] {
+        let s = live_state(then)
+        let _ = s.lib.put(Found { path: "/u/Downloads/run.command", kind: .Other, size: 1, modified: 5000 })
+        s.arrived(["/u/Downloads/run.command"])
+        assert s.shelf.paths.len() == 1 && s.settling.is_empty()
+        land(mut s, "/u/Downloads/a.png", 1)
+        assert s.settling.len() == 1
+    }
+}
+
+test "a panel that was closed can no longer be used" {
+    let s = live_state(.Show)
+    land(mut s, "/u/Downloads/a.png", 1)
+    send(mut s, .OnShelf { act: .Close })
+    send(mut s, .OnShelf { act: .Copy })
+    assert s.todo.is_empty() && s.shelf_card() is .None
+}
+
+test "View opens the preview and leaves the main window alone" {
+    let s = live_state(.Show)
+    send(mut s, .Find { text: "nothing" })
+    land(mut s, "/u/Downloads/a.png", 1)
+    send(mut s, .OnShelf { act: .View })
+    assert !s.viewing && s.query.text == "nothing"
+    assert s.shelf.paths.is_empty() && s.todo[0] is .Preview { .. }
+}
+
+test "an automatic move waits until the file stops growing" {
+    let s = live_state(.Show)
+    send(mut s, .ThenMove { path: "/u/Downloads", to: "/u/secure" })
+    s.todo.clear()
+    land(mut s, "/u/Downloads/big.png", 10)
+    send(mut s, .Settle)
+    let _ = s.lib.put(Found { path: "/u/Downloads/big.png", kind: .Photo, size: 20, modified: 5001 })
+    send(mut s, .Settle)
+    send(mut s, .Settle)
+    for t in s.todo { assert t is .Recheck { .. } }
+    s.todo.clear()
+    send(mut s, .Settle)
+    assert s.settling.is_empty() && s.todo.len() == 1 && s.todo[0] is .Run { .. }
+}
+
+test "two folders that move into each other do not play ping-pong" {
+    let s = live_state(.Show)
+    send(mut s, .ThenMove { path: "/u/Downloads", to: "/u/secure" })
+    send(mut s, .ThenMove { path: "/u/secure", to: "/u/Downloads" })
+    let move_it = Errand.Move { paths: ["/u/Downloads/a.png"], to: "/u/secure" }
+    // The event before the errand ends.
+    s.quiet.push(landing(move_it))
+    land(mut s, "/u/secure/a.png", 1)
+    assert s.settling.is_empty() && s.shelf.paths.is_empty()
+    // And the event after it.
+    let _ = s.lib.remove("/u/secure/a.png")
+    s.finished(Outcome { deed: .Moved, trips: [Trip { from: "/u/Downloads/a.png", to: "/u/secure/a.png" }] })
+    land(mut s, "/u/secure/a.png", 1)
+    assert s.settling.is_empty() && s.shelf.paths.is_empty()
+    // A new file of the same name later is news again.
+    s.arrived(["/u/secure/a.png"])
+    assert s.shelf.paths.len() == 1 && s.settling.len() == 1
+}
+
+test "many files at once open only a few, and copy together" {
+    let s = live_state(.Open)
+    for i in 0..30 { land(mut s, "/u/Downloads/n$i.png", 1) }
+    for _ in 0..3 { send(mut s, .Settle) }
+    let opens: u64 = 0
+    for t in s.todo { if t is .Open { .. } { opens += 1 } }
+    assert opens == OPEN_MOST && s.settling.is_empty()
+    let c = live_state(.Copy)
+    c.arrived(["/u/Downloads/f0", "/u/Downloads/f1"])
+    assert c.todo.len() == 1 && c.shelf.note == "Copied"
+}
+
+test "the panel follows its file and can take the move back" {
+    let s = live_state(.Show)
+    land(mut s, "/u/Downloads/b.png", 1)
+    land(mut s, "/u/Downloads/a.png", 1)
+    let trip = Trip { from: "/u/Downloads/a.png", to: "/u/secure/a.png" }
+    s.finished(Outcome { deed: .Moved, trips: [trip] })
+    // It speaks only of the file that moved.
+    assert s.shelf.paths == ["/u/secure/a.png"] && s.shelf.note == "→ secure" && s.shelf.undo
+    send(mut s, .OnShelf { act: .Undo })
+    assert s.todo.len() == 1 && !s.shelf.undo
+    s.finished(Outcome { deed: .Trashed, trips: [Trip { from: "/u/secure/a.png", to: "/u/.Trash/a.png" }] })
+    assert s.shelf.paths.is_empty()
+}
+
+test "live folders survive a relaunch" {
+    let s = live_state(.Show)
+    let again = state(0)
+    assert restore_settings(encode_settings(s), mut again) && again.folders[1].live
+    // Settings saved before live folders existed still load.
+    let old = "{\"version\":1,\"folders\":[{\"path\":\"/u/x\",\"pinned\":true,\"hide\":true,\"ask\":false}]}"
+    let more = state(0)
+    assert restore_settings(old, mut more) && more.folders[0].hide && !more.folders[0].live && !more.list
+}
+
+test "the panel says what landed, where, and what its buttons do" {
+    let s = live_state(.Show)
+    assert s.shelf_card() is .None
+    land(mut s, "/u/Downloads/a.png", 5000)
+    let .Some(one) = s.shelf_card() else { assert false; return }
+    assert one.words == ["Just landed in Downloads", "a.png", "5 KB", "Open", "AirDrop", "Close"] && !one.plays && one.path == "/u/Downloads/a.png"
+    let _ = s.lib.put(Found { path: "/u/Downloads/b.mp4", kind: .Video, size: 1000, modified: 6000 })
+    s.refresh()
+    s.arrived(["/u/Downloads/b.mp4"])
+    let .Some(two) = s.shelf_card() else { assert false; return }
+    assert two.words[1] == "2 files" && two.words[2] == "6 KB" && two.words[3] == "Play" && two.plays
+    send(mut s, .OnShelf { act: .Copy })
+    let .Some(done) = s.shelf_card() else { assert false; return }
+    assert s.todo.len() == 1 && done.words[0] == "Copied" && shelf_menu(s).len() > 4
+}
+
+test "the panel stays while the pointer is over it, and the next one starts afresh" {
+    let s = live_state(.Show)
+    land(mut s, "/u/Downloads/a.png", 1)
+    send(mut s, .OnShelf { act: .Over })
+    let no = s.shelf.no
+    assert s.shelf.held
+    send(mut s, .OnShelf { act: .Out })
+    assert !s.shelf.held && s.shelf.no > no
+    send(mut s, .OnShelf { act: .Over })
+    send(mut s, .OnShelf { act: .Close })
+    land(mut s, "/u/Downloads/b.png", 1)
+    assert !s.shelf.held && s.shelf.paths == ["/u/Downloads/b.png"]
+}

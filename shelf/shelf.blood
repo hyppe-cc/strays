@@ -1,0 +1,209 @@
+/// Live folders: a file that lands in one opens a small floating panel, and may start an action by itself.
+/// The panel is native, see `bridge/strays_shelf.m`. What it says and does is decided here.
+namespace strays
+
+/// Opening more than a few files at once would bury the user in windows.
+const OPEN_MOST: u64 = 5
+
+/// What happens by itself when a file lands in a live folder.
+@derive(Copy, Eq, std.Json) pub enum Then { Show, Open, Copy, Move }
+
+@derive(Copy, Eq) pub enum ShelfAct { View, Copy, AirDrop, Undo, Over, Out, Close }
+
+/// The floating panel. It exists only while `paths` has something.
+pub struct Shelf {
+    /// What arrived since the panel opened, latest last.
+    pub paths: Vec<str> = []
+    /// What was done with them, if anything.
+    pub note: str = ""
+    pub undo: bool = false
+    /// The pointer is over it, so it stays.
+    pub held: bool = false
+    /// Goes up when something happens, so the panel gets its full time again.
+    pub no: u64 = 0
+}
+
+/// What the panel shows.
+@derive(Eq) pub struct ShelfCard {
+    /// Title, name, size, and the names of the three buttons.
+    pub words: Vec<str>
+    /// The file in the picture, and when it last changed.
+    pub path: str
+    pub stamp: i64
+    pub plays: bool
+    pub undo: bool
+}
+
+/// `.None` while there is nothing to show.
+pub fn State.shelf_card(s: State) -> Option<ShelfCard> {
+    let n = s.shelf.paths.len()
+    if n == 0 { return .None }
+    let last = s.shelf.paths[n - 1].clone()
+    let bytes: u64 = 0
+    for p in s.shelf.paths { bytes += s.size_of(p) }
+    let (stamp, plays): (i64, bool) = if s.lib.find(last) is .Some(i) { (s.lib.files[i].modified, is_clip_kind(s.lib.files[i].kind)) } else { (0, false) }
+    .Some(ShelfCard {
+        words: [
+            if s.shelf.note.is_empty() { s.landed_in() } else { s.shelf.note.clone() }
+            s.what(s.shelf.paths)
+            if bytes > 0 { size_text(bytes) } else { "" }
+            tr(s.lang, if plays { .Play } else { .Open })
+            tr(s.lang, if s.shelf.undo { .Undo } else { .AirDrop })
+            tr(s.lang, .Close)
+        ]
+        path: last, stamp, plays, undo: s.shelf.undo
+    })
+}
+
+/// "Just landed in Downloads", or without the folder when there are several.
+priv fn State.landed_in(s: State) -> str {
+    let .Some(home) = s.home_of(s.shelf.paths[0]) else { return tr(s.lang, .Landed) }
+    for p in s.shelf.paths { if s.home_of(p) is .Some(f) { if f.path == home.path { continue } }; return tr(s.lang, .Landed) }
+    "${tr(s.lang, .LandedIn)} ${home.name}"
+}
+
+/// A file that may still be on its way. Opening or moving it waits until its size holds still.
+pub struct Settling { pub path: str, pub size: u64, pub calm: u64 = 0 }
+
+/// The folder a file belongs to, in whatever space: the closest one above it. One open for now counts only when no other does.
+pub fn State.home_of(s: State, path: str) -> Option<Folder> {
+    let all = s.everywhere()
+    if closest(all, path, false) is .Some(i) { return .Some(all[i].clone()) }
+    if closest(all, path, true) is .Some(i) { return .Some(all[i].clone()) }
+    .None
+}
+
+priv fn closest(folders: Vec<Folder>, path: str, temp: bool) -> Option<u64> {
+    let best: Option<u64> = .None
+    let len: u64 = 0
+    for i in 0..folders.len() {
+        if folders[i].temp == temp && is_under(path, folders[i].path) && folders[i].path.len() > len {
+            best = .Some(i)
+            len = folders[i].path.len()
+        }
+    }
+    best
+}
+
+/// Takes in files that just landed on disk.
+pub fn State.arrived(mut s: State, paths: [str]) {
+    let copies: Vec<str> = []
+    for path in paths {
+        // What Strays itself moved here is not news. Without this, two live folders could play ping-pong.
+        if s.own.remove(path) || s.is_expected(path) { continue }
+        let .Some(home) = s.home_of(path) else { continue }
+        if !home.live { continue }
+        let hidden = false
+        for f in s.everywhere() { if f.hide && is_under(path, f.path) { hidden = true } }
+        if !hidden {
+            s.shelf.paths.push(path.clone())
+            s.shelf.note = ""
+            s.shelf.undo = false
+            s.shelf.no += 1
+        }
+        match home.then {
+            .Show => {}
+            .Copy => copies.push(path.clone())
+            // Nothing opens or moves by itself when Strays does not know what it is: it could be a program.
+            .Open | .Move => if s.lib.find(path) is .Some(i) { if s.lib.files[i].kind != .Other { s.settling.push(Settling { path: path.clone(), size: s.size_of(path) }) } }
+        }
+    }
+    if !copies.is_empty() {
+        s.todo.push(.Copy { paths: move copies })
+        s.shelf.note = tr(s.lang, .Copied)
+    }
+}
+
+priv fn State.size_of(s: State, path: str) -> u64 {
+    if s.lib.find(path) is .Some(i) { return s.lib.files[i].size }
+    0
+}
+
+/// True while Strays is moving files into the folder of `path`.
+priv fn State.is_expected(s: State, path: str) -> bool {
+    let dir = std.path.parent(path) ?? ""
+    for e in s.quiet { if e.contains(dir) { return true } }
+    false
+}
+
+/// The folders an errand puts files in.
+pub fn landing(e: Errand) -> Vec<str> {
+    match e {
+        .Move { to, .. } => [to.clone()]
+        // Its name may get a number, when the first one is taken.
+        .Group { dir, name, .. } | .FolderFor { dir, name, .. } => [if n < 2 { std.path.join(dir, name) } else { "${std.path.join(dir, name)} $n" } for n in 1..10]
+        .Undo { trips, .. } => [std.path.parent(t.from) ?? "" for t in trips]
+        .Trash { .. } | .Delete { .. } | .Empty { .. } | .SetApp { .. } => []
+    }
+}
+
+/// Runs once a second while something settles: starts the action of each file that held still, and looks again at the rest.
+pub fn State.settle(mut s: State) {
+    let waiting: Vec<Settling> = []
+    let again: Vec<str> = []
+    let opens: Vec<str> = []
+    for w in std.mem.take(mut s.settling) {
+        let .Some(ix) = s.lib.find(w.path) else { continue }
+        let size = s.lib.files[ix].size
+        let calm = if size == w.size { w.calm + 1 } else { 0 }
+        if calm < 2 {
+            again.push(w.path.clone())
+            waiting.push(Settling { path: w.path.clone(), size, calm })
+            continue
+        }
+        let .Some(home) = s.home_of(w.path) else { continue }
+        // The folder may have changed its mind meanwhile.
+        if !home.live { continue }
+        if home.then == .Open && opens.len() < OPEN_MOST { opens.push(w.path.clone()) }
+        if home.then == .Move && !home.then_to.is_empty() {
+            s.todo.push(.Run { errand: .Move { paths: [w.path.clone()], to: home.then_to.clone() }, ask: .None })
+        }
+    }
+    for p in opens { s.todo.push(.Open { path: p.clone() }) }
+    s.settling = move waiting
+    if !again.is_empty() { s.todo.push(.Recheck { paths: move again }) }
+}
+
+/// Keeps the panel pointing at its files after they moved.
+pub fn State.shelf_follow(mut s: State, o: Outcome, where_to: str) {
+    // Undo takes back the latest errand, so the panel offers it only for its own.
+    s.shelf.undo = false
+    let moved: Vec<str> = []
+    for t in o.trips { if s.shelf.paths.contains(t.from) { moved.push(t.to.clone()) } }
+    if moved.is_empty() { return }
+    if o.deed is .Trashed | .Deleted { s.shelf_away(); return }
+    // From here the panel is about these files only, so its note stays true.
+    s.shelf.paths = move moved
+    s.shelf.note = if o.deed == .Moved { "→ $where_to" } else { "" }
+    s.shelf.undo = o.deed == .Moved
+    s.shelf.no += 1
+}
+
+/// The panel goes. The count goes on, so the next one gets a clock of its own.
+priv fn State.shelf_away(mut s: State) { s.shelf = Shelf { no: s.shelf.no + 1 } }
+
+pub fn State.on_shelf(mut s: State, act: ShelfAct) {
+    if s.shelf.paths.is_empty() { return }
+    // Leave out what was renamed or removed since.
+    let paths: Vec<str> = []
+    for p in s.shelf.paths { if s.lib.find(p).is_some() || s.own.contains(p) || s.home_of(p) is .None { paths.push(p.clone()) } }
+    if paths.is_empty() { s.shelf_away(); return }
+    match act {
+        .View => {
+            let last = paths[paths.len() - 1].clone()
+            s.shelf_away()
+            let here = if s.lib.find(last) is .Some(i) { opens_here(last, s.lib.files[i].kind) } else { true }
+            s.todo.push(if here { .Preview { paths: [last] } } else { .Open { path: last } })
+        }
+        .Copy => {
+            s.todo.push(.Copy { paths })
+            s.shelf.note = tr(s.lang, .Copied)
+            s.shelf.no += 1
+        }
+        .AirDrop => s.todo.push(.AirDrop { paths })
+        .Undo => { s.shelf.undo = false; send(mut s, .Undo) }
+        .Over => s.shelf.held = true
+        .Out => { s.shelf.held = false; s.shelf.no += 1 }
+        .Close => s.shelf_away()
+    }
+}

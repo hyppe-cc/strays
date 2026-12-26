@@ -1,0 +1,301 @@
+/// The viewer, laid out as in Strays 1.3: the name and a way out on top, arrows at the sides, and what can be done below.
+/// One file at a time from the current context. It takes the place of the grid in the main window, and fills the preview window.
+namespace strays
+
+const TOP: f32 = 60.0
+/// The details and the actions at the bottom.
+const ACTS_H: f32 = 64.0
+const CLIP_H: f32 = 52.0
+/// The room at each side for an arrow.
+const ASIDE: f32 = 70.0
+const ARROW: f32 = 44.0
+
+/// Where the viewer lies in its window.
+pub fn State.viewer(s: State) -> ui.Rect {
+    if s.alone { return ui.Rect { x: 0.0, y: 0.0, w: s.win_w, h: s.win_h } }
+    ui.Rect { x: SIDE_W, y: EDGE, w: std.num.max<f32>(s.win_w - SIDE_W - EDGE, 0.0), h: std.num.max<f32>(s.win_h - 2.0 * EDGE, 0.0) }
+}
+
+/// The part of it for the picture. It depends only on what is shown, never on what has loaded, so nothing moves meanwhile.
+pub fn State.stage(s: State) -> ui.Rect {
+    let all = s.viewer()
+    let used = TOP + ACTS_H + if s.is_clip() { CLIP_H } else { 0.0 }
+    ui.Rect { x: all.x, y: all.y + TOP, w: all.w, h: std.num.max<f32>(all.h - used, 40.0) }
+}
+
+/// Where a PDF lies: macOS draws it over everything, so it always leaves the arrows free.
+pub fn State.paper(s: State) -> ui.Rect {
+    let at = s.stage()
+    ui.Rect { x: at.x + ASIDE, y: at.y, w: std.num.max<f32>(at.w - 2.0 * ASIDE, 40.0), h: at.h }
+}
+
+/// The most a picture can take of the stage. In the preview window it reaches the edges, and the arrows lie over it.
+pub fn State.room(s: State) -> (f32, f32) {
+    let at = s.stage()
+    if s.is_pdf_open() { (s.paper().w, at.h) } else if s.alone { (at.w, at.h) } else { (std.num.max<f32>(at.w - 2.0 * ASIDE, 40.0), at.h - 12.0) }
+}
+
+/// The size of a picture: its own when it is known, or that of the preview that has loaded.
+pub fn State.shape(s: State, path: str) -> ui.Size {
+    let small = s.tiles.map.lookup(path) ?? Pic {}
+    if small.own_w > 0.0 { return ui.Size { w: small.own_w, h: small.own_h } }
+    let large = s.large.map.lookup(path) ?? Pic {}
+    if large.own_w > 0.0 { return ui.Size { w: large.own_w, h: large.own_h } }
+    ui.Size { w: large.w, h: large.h }
+}
+
+fn draw_viewer(s: State, mut v: ui.View<Msg>, k: Tone) {
+    let some = s.in_sight()
+    let clip = some && s.is_clip()
+    let at = s.stage()
+    // It fades in over the files, and out again. The preview window does that by itself.
+    let bg = v.style(if s.alone { ui.Style { bg: .Some(rgb(k.ground)) } } else { ui.Style { bg: .Some(rgb(k.ground)), radius: ROUND, squircle: true, clip_children: true, fade_enter: true, blocks_input: !s.closing, opacity: if s.closing { 0.0 } else { 1.0 }, transition: .Curve(SOFT) } })
+    v.col("viewer", ui.Box { h: .Fill, style: bg }) { mut v =>
+        if !s.closing { viewer_keys(s, mut v) }
+        // After its last file left, the preview stays for as long as that can be undone.
+        if some { viewer_top(s, mut v, k, at.w) } else { v.spacer("top", .Fill, px(TOP)) }
+        v.stack("room", ui.Box { h: px(at.h), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            v.col("stage", ui.Box { h: .Fill, gap: 12.0, align: .Center, justify: .Center }) { mut v =>
+                // A PDF fades by itself, over this and in another size.
+                if some && !(s.closing && s.is_pdf_open()) { viewer_picture(s, mut v, k) }
+                if s.alone && s.guests.is_empty() {
+                    v.system_symbol("icon", "photo.on.rectangle.angled", 44.0, 32.0, 0u8, tint(rgb(k.dim, 0.6)))
+                    v.text("nothing", tr(s.lang, .NothingHere), v.style(ui.Style { color: .Some(rgb(k.dim)), font: BODY }))
+                }
+            }
+            if some { viewer_arrows(s, mut v, k) }
+            if !s.closing { draw_toast(s, mut v, k) }
+        }
+        if !s.closing { v.on_input { move e => match e.kind {
+            .Down { clicks, .. } => {
+                // The rest of a double click that opened the viewer.
+                if s.fresh { return .Take }
+                if s.can_zoom() && clicks == 2 { return .Send(if s.zoom > 1.0 { .ZoomKey { way: 0 } } else { .Closer { by: 2.5, x: e.rect.x + e.x, y: e.rect.y + e.y } }) }
+                if s.zoom > 1.0 { return .Pass }
+                .Send(if clicks == 2 { .Leave } else if clip { .TogglePlay } else { .Wake })
+            }
+            .Wheel { dx, dy, .. } => if s.zoom > 1.0 { .Send(.Pan { dx, dy }) } else { .Pass }
+            _ => .Pass
+        } } }
+        v.on_drag { ev =>
+            if s.zoom <= 1.0 || s.closing { return .None }
+            match ev.kind { .Start => .Some(.Grab), .Move => .Some(.PanTo { x: ev.x - ev.start_x, y: ev.y - ev.start_y }), _ => .None }
+        }
+        if clip { viewer_clip(s, mut v, k, at.w) }
+        if some { viewer_acts(s, mut v, k) }
+    }
+}
+
+priv fn viewer_keys(s: State, mut v: ui.View<Msg>) {
+    let none = ui.Mods {}
+    let cmd = ui.Mods { cmd: true }
+    v.key(.Escape, none, .Close)
+    v.key(.Space, none, .Close)
+    v.key(.Left, none, .Step { by: -1 })
+    v.key(.Right, none, .Step { by: 1 })
+    v.key(.Up, none, .Step { by: -1 })
+    v.key(.Down, none, .Step { by: 1 })
+    v.key(.Char { ch: 'k' }, none, .TogglePlay)
+    file_keys(mut v)
+    v.key(.Char { ch: 'c' }, cmd, .Do { act: .Copy })
+    v.key(.Char { ch: 'o' }, cmd, .Do { act: .Open })
+    v.key(.Char { ch: 'r' }, cmd, .Do { act: .Reveal })
+    v.key(.Char { ch: '=' }, cmd, .ZoomKey { way: 1 })
+    v.key(.Char { ch: '-' }, cmd, .ZoomKey { way: -1 })
+    v.key(.Char { ch: '0' }, cmd, .ZoomKey { way: 0 })
+}
+
+/// A round button with an icon.
+priv fn round_button(mut v: ui.View<Msg>, key: str, name: str, icon: str, size: f32, part: f32, back: ui.Color, over: ui.Color, ink: u32, move msg: Msg) {
+    v.stack(key, ui.Box { w: px(size), h: px(size) }) { mut v =>
+        v.button_box("hit", name, .Fill, .Fill, v.style(ui.Style { font: UNSEEN, corners: .Circle, bg: .Some(back), hover_bg: .Some(over), pressed_bg: .Some(over) }), move msg)
+        v.system_symbol("icon", icon, size, size * part, 2u8, tint(rgb(ink)))
+    }
+}
+
+/// The way out, the name, and which one of how many.
+priv fn viewer_top(s: State, mut v: ui.View<Msg>, k: Tone, w: f32) {
+    let ix = s.shown[s.cursor_at].to_u64()
+    // In the preview window the window's own buttons come first.
+    v.row("top", ui.Box { h: px(TOP), gap: 14.0, align: .Center, pad: ui.Insets { left: if s.alone { 92.0 } else { 19.0 }, top: 0.0, right: 19.0, bottom: 0.0 } }) { mut v =>
+        if !s.alone { round_button(mut v, "close", tr(s.lang, .Close), "xmark", 30.0, 0.42, rgb(k.card), rgb(k.lit(k.card)), k.ink, .Leave) }
+        // From a folder that could be read, the main window can go on too.
+        let strays = s.alone && (s.home_of(s.cursor).is_some() || !s.base.is_empty())
+        let font = TITLE
+        let taken = if strays { v.measure_text(tr(s.lang, .InStrays), BODY) + 180.0 } else { 110.0 }
+        v.col("words", ui.Box { h: .Hug, gap: 1.0 }) { mut v =>
+            v.text("name", fit_name(mut v, s.lib.files[ix].name, font, std.num.max<f32>(w - taken, 60.0)), v.style(ui.Style { color: .Some(rgb(k.ink)), font }))
+            v.text("where", "${s.reel_at() + 1} ${tr(s.lang, .Of)} ${s.reel.len()}", v.style(ui.Style { color: .Some(rgb(k.dim)), font: TINY }))
+        }
+        if strays { v.button_styled("strays", tr(s.lang, .InStrays), push_style(mut v, k, false), .InStrays) }
+    }
+}
+
+/// One at each side, always at the same place, so the pointer can stay on it: the controls of a clip take room from the picture,
+/// and the arrows do not move up for them. Where there is nothing more, there is none.
+priv fn viewer_arrows(s: State, mut v: ui.View<Msg>, k: Tone) {
+    // Over a picture it is dark whatever the rest is.
+    let (back, over, ink) = if s.alone { (rgb(0, 0.5), rgb(0, 0.75), WHITE) } else { (rgb(k.card), rgb(k.lit(k.card)), k.ink) }
+    let side = (ASIDE - ARROW) / 2.0
+    let lower: f32 = if s.is_clip() { std.num.clamp<f32>(s.stage().h - ARROW, 0.0, CLIP_H) } else { 0.0 }
+    v.row("arrows", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: side, top: lower, right: side, bottom: 0.0 } }) { mut v =>
+        if s.reel_at() > 0 { round_button(mut v, "previous", tr(s.lang, .Previous), "chevron.left", ARROW, 0.4, back, over, ink, .Step { by: -1 }) }
+        v.space()
+        if s.reel_at() + 1 < s.reel.len() { round_button(mut v, "next", tr(s.lang, .Next), "chevron.right", ARROW, 0.4, back, over, ink, .Step { by: 1 }) }
+    }
+}
+
+/// What surrounds the picture comes once the picture is there.
+/// Every step from the first small preview to the video itself fills the same frame, one over the other.
+priv fn viewer_picture(s: State, mut v: ui.View<Msg>, k: Tone) {
+    let ix = s.shown[s.cursor_at].to_u64()
+    let path = s.lib.path_of(ix)
+    let kind = s.lib.files[ix].kind
+    let (w, h) = s.room()
+    let own = s.shape(path)
+    let pic = s.large.map.lookup(path) ?? Pic {}
+    let video = s.clip.open && s.clip.frame && s.clip.w > 0.0
+    if !video && pic.image.is_none() && (kind is .Audio | .Other || pic.failed || s.clip.bad) {
+        v.col("none", ui.Box { w: .Hug, h: .Hug, gap: 14.0, align: .Center }) { mut v =>
+            draw_stand_in(s, mut v, k, ix, std.num.min<f32>(260.0, h / 2.0))
+            if s.clip.bad { v.text("why", tr(s.lang, .CantPlay), v.style(ui.Style { color: .Some(rgb(k.dim)), font: BODY })) }
+            if s.clip.bad || !opens_here(path, kind) { v.button_styled("app", tr(s.lang, .OpenInApp), push_style(mut v, k, true), .Do { act: .Open }) }
+        }
+        return
+    }
+    let size = if own.w > 0.0 { fit_in(own.w, own.h, w, h) } else if video { fit_in(s.clip.w, s.clip.h, w, h) } else { return }
+    let whole = video || !pic.image.is_none()
+    let small = s.tiles.map.lookup(path) ?? Pic {}
+    let side = std.num.min<f32>(size.w, size.h)
+    let (zoom, pan) = zoom_now(s, mut v)
+    let back = v.style(ui.Style { bg: .Some(rgb(k.card, if whole { 0.0 } else { 1.0 })) })
+    v.stack("frame", ui.Box { w: px(size.w), h: px(size.h), style: back }) { mut v =>
+        // The small one lies where the middle of the picture will be: it was cut from there, or from the top of a page.
+        v.col("middle", ui.Box { w: px(size.w), h: px(size.h), align: .Center, justify: if kind == .Doc { .Start } else { .Center } }) { mut v =>
+            if !small.image.is_none() {
+                // It stays until the picture over it is nearly there: two halves over black would blink darker.
+                let under = v.style(ui.Style { opacity: if whole { 0.0 } else { 1.0 }, opacity_window: ui.OpacityWindow { start: 0.0, end: 0.2 }, transition: .Curve(SOFT) })
+                v.image_styled("small", ui.Size { w: side, h: side }, small.image, under)
+            }
+        }
+        if !whole { return }
+        if video {
+            if ui.ExternalSlot.new(VIDEO_SLOT) is .Some(slot) { v.image("video", size, ui.ImageId.external(slot)) }
+        } else if zoom <= 1.0 {
+            v.image_styled("img", size, pic.image, v.style(ui.Style { fade_enter: true }))
+        } else {
+            // Growing around this point of the picture leaves its centre `pan` away from the middle.
+            let grow = zoom - 1.0
+            v.image_styled("img", size, pic.image, v.style(ui.Style { fade_enter: true, scale: zoom, anchor_x: 0.5 - pan.x / (size.w * grow), anchor_y: 0.5 - pan.y / (size.h * grow) }))
+        }
+    }
+}
+
+/// The zoom to draw: on its way after a key or a double click, and exact under the fingers.
+priv fn zoom_now(s: State, mut v: ui.View<Msg>) -> (f32, Spot) {
+    // Always asked for, so it knows where to leave from.
+    let zoom = v.spring("zoom", s.zoom, ui.motion.SNAP)
+    let x = v.spring("pan x", s.pan.x, ui.motion.SNAP)
+    let y = v.spring("pan y", s.pan.y, ui.motion.SNAP)
+    if s.glide { (zoom, Spot { x, y }) } else { (s.zoom, s.pan) }
+}
+
+/// Back and ahead 15 seconds, play, where it is, and the sound.
+priv fn viewer_clip(s: State, mut v: ui.View<Msg>, k: Tone, w: f32) {
+    let small = NOTE
+    let ink = rgb(k.dim)
+    let wide = w - 2.0 * ASIDE
+    v.row("clip", ui.Box { h: px(CLIP_H), align: .Center, justify: .Center }) { mut v =>
+        v.row("bar", ui.Box { w: px(wide), h: px(38.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { bg: .Some(rgb(k.card)), radius: ROUND_CARD, squircle: true }) }) { mut v =>
+            icon_button(mut v, k, "back", tr(s.lang, .Back15), "15.arrow.trianglehead.counterclockwise", k.card, k.lit(k.card), .Skip { by: -15.0 })
+            icon_button(mut v, k, "toggle", tr(s.lang, if s.clip.playing { .Pause } else { .Play }), if s.clip.playing { "pause.fill" } else { "play.fill" }, k.card, k.lit(k.card), .TogglePlay)
+            icon_button(mut v, k, "ahead", tr(s.lang, .Ahead15), "15.arrow.trianglehead.clockwise", k.card, k.lit(k.card), .Skip { by: 15.0 })
+            // Of a fixed width, so the slider stays while the numbers change.
+            v.text_box("at", clock_text(s.clip.at), px(48.0), .Hug, v.style(ui.Style { color: .Some(ink), text_align: .Some(.Right), font: small }))
+            v.spacer("gap", px(4.0), px(1.0))
+            let ratio: f32 = if s.clip.duration > 0.0 { (s.clip.at / s.clip.duration).to_f32() } else { 0.0 }
+            slider(mut v, k, "seek", clock_text(s.clip.at), ratio, std.num.max<f32>(wide - 20.0 - 4.0 * 30.0 - 2.0 * 48.0 - 8.0 - 8.0 * 6.0, 60.0)) { x => .Seek { ratio: x } }
+            v.spacer("gap2", px(4.0), px(1.0))
+            v.text_box("length", clock_text(s.clip.duration), px(48.0), .Hug, v.style(ui.Style { color: .Some(ink), font: small }))
+            icon_button(mut v, k, "sound", tr(s.lang, if s.muted { .SoundOn } else { .SoundOff }), if s.muted { "speaker.slash.fill" } else { "speaker.wave.2.fill" }, k.card, k.lit(k.card), .Mute)
+        }
+    }
+}
+
+/// Something to do with the file.
+priv struct ActItem { key: str, text: str, icon: str, msg: Msg, red: bool = false, w: f32 = 0.0 }
+
+priv const ACT_ICON: f32 = 18.0
+priv const ACT_SMALL: f32 = 36.0
+
+priv fn act_items(s: State) -> Vec<ActItem> {
+    let l = s.lang
+    let out: Vec<ActItem> = []
+    // Nothing opens from the Trash.
+    if !s.in_trash() { out.push(ActItem { key: "open", text: tr(l, .Open), icon: "arrow.up.forward.app", msg: .Do { act: .Open } }) }
+    out.push(ActItem { key: "reveal", text: tr(l, .Reveal), icon: "folder", msg: .Do { act: .Reveal } })
+    if !s.in_trash() { out.push(ActItem { key: "airdrop", text: tr(l, .AirDrop), icon: "airplayaudio", msg: .Do { act: .AirDrop } }) }
+    out.push(ActItem { key: "move", text: tr(l, .MoveTo), icon: "folder.badge.plus", msg: .Wake })
+    if !s.in_trash() { out.push(ActItem { key: "trash", text: tr(l, .TrashPlace), icon: "trash", msg: .Do { act: .Trash }, red: true }) }
+    out.push(ActItem { key: "delete", text: "${tr(l, .Delete)}…", icon: "xmark.bin", msg: .Do { act: .Delete }, red: true })
+    out
+}
+
+/// What the file is on the left, and what can be done with it on the right.
+/// In a narrow window the actions are only icons, and the details leave one by one.
+priv fn viewer_acts(s: State, mut v: ui.View<Msg>, k: Tone) {
+    let ix = s.shown[s.cursor_at].to_u64()
+    let all = s.viewer()
+    let font = BODY
+    let small = NOTE
+    let facts: Vec<(str, str)> = [("internaldrive", size_text(s.lib.files[ix].size)), ("calendar", when_text(s.lang, s.lib.files[ix].modified, s.now, s.zones))]
+    let own = s.tiles.map.lookup(s.cursor) ?? Pic {}
+    if s.is_clip() {
+        if s.clip.duration > 0.0 { facts.push(("clock", clock_text(s.clip.duration))) }
+    } else if s.lib.files[ix].kind == .Photo && own.own_w > 0.0 {
+        facts.push(("aspectratio", "${own.own_w.to_u64()} × ${own.own_h.to_u64()}"))
+    }
+    let items = act_items(s)
+    let labels: f32 = 8.0
+    for it in mut items { it.w = v.measure_text(it.text, font) + ACT_ICON + 28.0; labels += it.w }
+    let room = all.w - 38.0
+    let first = v.measure_text(facts[0].1, small) + 24.0
+    let named = labels + first + 16.0 <= room
+    if !named { for it in mut items { it.w = ACT_SMALL } }
+    let wide: f32 = 8.0
+    for it in items { wide += it.w }
+    // The menu opens at its button.
+    let x = all.x + all.w - 19.0 - wide + 4.0
+    for it in mut items {
+        if it.key == "move" { it.msg = .MoveSome { x, y: all.y + all.h - ACTS_H + 14.0, w: it.w } }
+        x += it.w
+    }
+    v.row("acts", ui.Box { h: px(ACTS_H), align: .Center, pad: ui.Insets.xy(19.0, 0.0) }) { mut v =>
+        let left = room - wide - 16.0
+        for f in facts {
+            let need = v.measure_text(f.1, small) + 40.0
+            if need > left + 16.0 { break }
+            left -= need
+            v.row(f.0, ui.Box { w: px(need), h: .Hug, gap: 7.0, align: .Center }) { mut v =>
+                v.system_symbol("icon", f.0, 15.0, 12.0, 0u8, tint(rgb(k.dim)))
+                v.text("text", f.1, v.style(ui.Style { color: .Some(rgb(k.dim)), font: small }))
+            }
+        }
+        v.space()
+        let pill = v.style(ui.Style { bg: .Some(rgb(k.card)), border_w: 1.0, border: .Some(rgb(k.rim)), corners: .Capsule })
+        v.row("pill", ui.Box { w: px(wide), h: px(36.0), align: .Center, pad: ui.Insets.xy(4.0, 0.0), style: pill }) { mut v => for it in items { act_button(mut v, k, it, named, font, k.lit(k.card)) } }
+    }
+}
+
+priv fn act_button(mut v: ui.View<Msg>, k: Tone, it: ActItem, named: bool, font: ui.Font, lit: u32) {
+    let ink = if it.red { rgb(k.red) } else { rgb(k.ink) }
+    let id = v.scope_id().child(it.key)
+    v.stack(it.key, ui.Box { w: px(it.w), h: px(28.0) }) { mut v =>
+        v.button_box("hit", it.text, .Fill, .Fill, v.style(ui.Style { font: UNSEEN, corners: .Capsule, bg: .Some(rgb(k.card)), hover_bg: .Some(rgb(if it.red { blend(k.card, k.red, 0.22) } else { lit })), pressed_bg: .Some(rgb(if it.red { blend(k.card, k.red, 0.34) } else { k.mix(lit, 0.1) })) }), it.msg.clone())
+        v.row("face", ui.Box { w: px(it.w), h: px(28.0), gap: 6.0, align: .Center, justify: .Center }) { mut v =>
+            v.system_symbol("icon", it.icon, ACT_ICON, 14.0, 1u8, tint(ink))
+            if named { v.text("text", it.text, v.style(ui.Style { color: .Some(ink), font })) }
+        }
+        if !named && v.hover_within(id) { tip_above(mut v, k, it.text, it.w) }
+    }
+}

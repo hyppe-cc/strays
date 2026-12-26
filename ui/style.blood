@@ -1,0 +1,106 @@
+/// How everything looks: the sizes of text, the grounds, the corners and what lights up. It comes from the menus,
+/// see `bridge/strays_menu.m` and `.claude/skills/strays-design/SKILL.md`. No view has a size or a colour of its own.
+namespace strays
+
+// ---- Text ---------------------------------------------------------------------------------
+
+/// What a page or a file is called.
+const TITLE: ui.Font = ui.Font.sized(15.0, ui.FACE_SEMIBOLD)
+/// What people press or are on.
+const STRONG: ui.Font = ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+/// Everything else that is read first.
+const BODY: ui.Font = ui.Font.sized(13.0, ui.FACE_MEDIUM)
+/// What explains or measures it.
+const NOTE: ui.Font = ui.Font.sized(12.0, ui.FACE_MEDIUM)
+/// Under a name, or over a column.
+const TINY: ui.Font = ui.Font.sized(11.0, ui.FACE_MEDIUM)
+/// For a button that shows only what lies over it. Its name is for VoiceOver.
+const UNSEEN: ui.Font = ui.Font.sized(0.0, ui.FACE_REGULAR)
+
+// ---- Colours ------------------------------------------------------------------------------
+
+const WHITE: u32 = 0xffffff
+/// Words on dark, also on a shell without colours.
+pub const INK: u32 = 0xf4f4f5
+/// Picked, or the one thing to do.
+const BLUE: u32 = 0x3b82f6
+/// Live.
+const GREEN: u32 = 0x34c759
+
+/// The colours of everything but the shell, dark or light as the space is. Every view gets it as `k`.
+@derive(Copy, Eq, Show) pub struct Tone {
+    pub light: bool = false
+    /// Under the files, the viewer, the menus, and whatever comes up over them.
+    pub ground: u32 = 0x100e12
+    /// What lies on it: tiles before their picture, folders, bars.
+    pub card: u32 = 0x1e1c21
+    /// Around what floats.
+    pub rim: u32 = 0x343238
+    pub ink: u32 = INK
+    pub dim: u32 = 0x9a98a1
+    /// Takes something away.
+    pub red: u32 = 0xff6b62
+    /// What the pointer is on is lit with this, that much.
+    pub glow: u32 = WHITE
+    pub part: f32 = 0.14
+}
+
+pub fn State.tone(s: State) -> Tone {
+    let shell = s.shell()
+    let k = if shell.light { Tone { light: true, ground: 0xfbfafc, card: 0xefedf2, rim: 0xd9d6de, ink: 0x1b1a1e, dim: 0x67646e, red: 0xcf3229, glow: 0x000000, part: 0.08 } } else { Tone {} }
+    if !shell.colors.is_empty() && shell.strength > 0.05 { k.glow = blend(shell.colors[0], if k.light { 0x000000 } else { WHITE }, if k.light { 0.2 } else { 0.45 }); k.part = 0.3 }
+    k
+}
+/// A solid ground under the pointer, in the tone of the space, as in the menus. It is mixed as the eye sees it:
+/// the canvas would make white of the same strength two or three times brighter.
+fn Tone.lit(k: Tone, under: u32, part: f32 = 1.0) -> u32 { blend(under, k.glow, k.part * part) }
+/// The same without the tone: a little of the ink over a ground.
+fn Tone.mix(k: Tone, under: u32, part: f32) -> u32 { blend(under, if k.light { 0x000000 } else { WHITE }, part) }
+
+/// The colour of a folder says what it holds. The bridge paints it, in this order, see `bridge/strays_folder.m`.
+@derive(Copy, Eq, Show) pub enum FoldHue { Any, Dev, Media, Docs }
+pub fn FoldHue.at(h: FoldHue) -> u64 { match h { .Any => 0, .Dev => 1, .Media => 2, .Docs => 3 } }
+pub const FOLD_HUES: u64 = 4
+/// The words on it: its own colour, as dark as they need. White is lost on fronts as pale as these.
+pub fn FoldHue.ink(h: FoldHue) -> u32 { match h { .Any => 0x0c2a5e, .Dev => 0x24125f, .Media => 0x5a0f33, .Docs => 0x56300a } }
+
+// ---- Corners ------------------------------------------------------------------------------
+
+/// The panel, and what floats.
+const ROUND: f32 = 12.0
+/// Tiles, folders and notices.
+const ROUND_CARD: f32 = 10.0
+/// Rows and buttons.
+const ROUND_ROW: f32 = 8.0
+/// What lies in a row.
+const ROUND_PART: f32 = 6.0
+
+// ---- What lights up -----------------------------------------------------------------------
+
+/// What lies under words in this ink on the shell, whose colour nobody knows. White over colours takes less of it, or the words would be lost.
+/// Dark ink over light needs more, for the same reason.
+fn ground(ink: u32, a: f32) -> ui.Color { rgb(ink, if ink == WHITE_INK { a * 0.7 } else if ink == DARK_INK { a * 2.0 } else { a }) }
+/// How strong it is: where people are, under the pointer, and pressed.
+const ON: f32 = 0.05
+const OVER: f32 = 0.022
+const DOWN: f32 = 0.08
+
+/// A ground for what can be filled in. Light over dark shows much more than dark over light.
+fn veil(ink: u32, a: f32) -> ui.Color { rgb(ink, if ink == DARK_INK { a } else { a * 0.4 }) }
+
+/// Around a name that is being typed, wherever that is: the blue ring says where the keyboard goes.
+fn typing_style(mut v: ui.View<Msg>, ink: u32) -> ui.StyleId {
+    let back = veil(ink, 0.1)
+    v.style(ui.Style { radius: ROUND_ROW, bg: .Some(back), hover_bg: .Some(back), border_w: 1.5, border: .Some(rgb(BLUE)), hover_border: .Some(rgb(BLUE)) })
+}
+/// The field in it, which has no look of its own.
+fn typing_field(mut v: ui.View<Msg>, ink: u32, font: ui.Font) -> ui.FieldSpec {
+    let clear = rgb(ink, 0.0)
+    // Lower than its row, so what is selected keeps clear of the ring.
+    ui.FieldSpec { h: px(20.0), font: .Some(font), style: v.style(ui.Style { pad: ui.Insets.xy(0.0, 0.0), color: .Some(rgb(ink)), caret_ink: .Some(rgb(ink)), bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), border: .Some(clear), font }) }
+}
+
+/// What floats over the files: the ground of the menus, with their rim.
+fn float_style(mut v: ui.View<Msg>, k: Tone, round: f32) -> ui.StyleId {
+    v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(rgb(k.ground)), border_w: 1.0, border: .Some(rgb(k.rim)), radius: round })
+}

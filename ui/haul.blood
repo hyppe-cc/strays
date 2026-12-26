@@ -1,0 +1,182 @@
+/// Folders that are moved or thrown away as a whole, and what is dropped on the sidebar.
+namespace strays
+
+/// A folder of the sidebar that went to the Trash, and the space it was in: undo puts it back there.
+pub struct Lost { pub space: u64, pub folder: Folder }
+priv const LOST_KEPT: u64 = 50
+
+/// What macOS makes in every home folder. It takes them back, or puts new ones there.
+priv const STANDARD: [str; 9] = ["Desktop", "Documents", "Downloads", "Library", "Movies", "Music", "Pictures", "Public", "Applications"]
+
+/// Folders that stay where they are: disks, the home folder and what macOS put in it, and all that is around them.
+pub fn State.is_fixed(s: State, path: str) -> bool {
+    let up = std.path.parent(path) ?? "/"
+    if path == "/" || up == "/" || up == "/Volumes" { return true }
+    if !s.home.is_empty() && is_under(s.home, path) || !s.trash.is_empty() && is_under(s.trash, path) { return true }
+    if s.home.is_empty() || up != s.home { return false }
+    let name = std.path.file_name(path) ?? ""
+    for n in STANDARD { if n == name { return true } }
+    false
+}
+
+/// Those that may go. Says so when some may not.
+fn State.loose(mut s: State, paths: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let kept = ""
+    for p in paths { if s.is_fixed(p) { kept = p.clone() } else { out.push(p.clone()) } }
+    if !kept.is_empty() { say(mut s, "${s.place_name(kept)}: ${tr(s.lang, .StaysPut)}", false) }
+    out
+}
+
+/// How many files lie in these folders, at any depth.
+fn State.held_in(s: State, paths: Vec<str>) -> u64 {
+    let n: u64 = 0
+    for p in paths { n += s.lib.count(Query { folder: p.clone(), whole: true }) }
+    n
+}
+
+/// The groups that only take folders, as they have none of their own: after the rows that take files, and the Trash.
+fn State.trays(s: State) -> Vec<u64> {
+    if s.in_trash() { return [] }
+    let out: Vec<u64> = []
+    for r in s.side() { if r.what is .Group { at } { if !r.takes { out.push(at) } } }
+    out
+}
+
+/// What was dropped on the sidebar: on the row number `row` of those that take files, then the Trash, then the groups
+/// without a folder, then anywhere else. The last two only take folders, and keep them in the sidebar.
+fn State.dropped(mut s: State, row: u64, move paths: Vec<str>, dirs: bool, mut cmds: ui.Cmds<Msg>) {
+    if s.drop_folder(row) is .Some(to) { on(mut s, .Into { paths, to }, mut cmds); return }
+    let takes = if s.in_trash() { 0 } else { [r.y for r in s.side() if r.takes].len() }
+    if row <= takes { on(mut s, .Discard { paths, dirs }, mut cmds); return }
+    if !dirs { return }
+    let trays = s.trays()
+    let at = row - takes - 1
+    let id: u64 = if at < trays.len() { s.groups[trays[at]].id } else { 0 }
+    for p in paths { s.keep_folder(p, id) }
+    side_to(mut s, s.side_scroll)
+}
+
+/// Pins a folder without going to it, in a group or on its own with 0. One that is there already only changes its group.
+priv fn State.keep_folder(mut s: State, path: str, id: u64) {
+    if path == "/" || !s.home.is_empty() && is_under(s.home, path) { say(mut s, tr(s.lang, .TooWide), false); return }
+    let known = false
+    for f in mut s.folders {
+        if f.path != path { continue }
+        known = true
+        if f.temp { f.temp = false; f.pinned = true }
+    }
+    if !known { s.folders.push(Folder { pinned: true, ..own_folder(path) }) }
+    s.inherit(path)
+    s.arrange()
+    s.todo.push(.Folders)
+    if id != 0 {
+        s.join_group(path, id)
+        // Otherwise nobody would see where it went.
+        if s.group(id) is .Some(i) { s.groups[i].shut = false }
+    }
+    s.refresh(true)
+}
+
+/// Where a path is now, when a folder around it moved.
+priv fn moved_to(path: str, went: Vec<Trip>) -> Option<str> {
+    for t in went { if is_under(path, t.from) { return .Some("${t.to}${path[t.from.len()..]}") } }
+    .None
+}
+
+/// The trips that were of whole folders, as far as anything here knows of them.
+priv fn State.folders_of(s: State, trips: Vec<Trip>) -> Vec<Trip> {
+    let left: Set<str> = Set.new()
+    for t in trips { if s.lib.find(t.from) is .None { let _ = left.insert(t.from.clone()) } }
+    if left.is_empty() { return [] }
+    let known: Vec<str> = s.lib.dirs.clone()
+    for f in s.everywhere() { known.push(f.path.clone()) }
+    known.push(s.query.folder.clone())
+    for p in s.spaces { known.push(p.place.clone()) }
+    for d in s.inside { known.push(d.clone()) }
+    let found: Set<str> = Set.new()
+    for d in known {
+        let at = d.clone()
+        while at.len() > 1 {
+            if left.contains(at) { let _ = found.insert(at.clone()) }
+            at = std.path.parent(at) ?? ""
+        }
+    }
+    [Trip { from: t.from.clone(), to: t.to.clone() } for t in trips if found.contains(t.from)]
+}
+
+/// After folders moved, the sidebar goes with them. Those in the Trash leave it, and come back with undo.
+fn State.follow_folders(mut s: State, o: Outcome) {
+    if !(o.deed is .Moved | .Grouped | .Trashed | .Undone) { return }
+    let went = s.folders_of(o.trips)
+    let binned = o.deed == .Trashed
+    let changed = false
+    // What the disk says about them comes a moment later.
+    for t in went { let _ = s.lib.remove_under(t.from, Set.new()) }
+    s.inside.retain { p => moved_to(p, went).is_none() }
+    if !went.is_empty() {
+        let here = s.spaces[s.space].id
+        let gone: Vec<Lost> = []
+        changed = tend(mut s.folders, mut s.groups, mut s.tops, went, binned, here, mut gone)
+        for i in 0..s.spaces.len() {
+            if i != s.space {
+                let p = std.mem.take(mut s.spaces[i].folders)
+                let g = std.mem.take(mut s.spaces[i].groups)
+                let t = std.mem.take(mut s.spaces[i].tops)
+                if tend(mut p, mut g, mut t, went, binned, s.spaces[i].id, mut gone) { changed = true }
+                s.spaces[i].folders = move p
+                s.spaces[i].groups = move g
+                s.spaces[i].tops = move t
+            }
+            if moved_to(s.spaces[i].place, went) is .Some(to) { s.spaces[i].place = if binned { "" } else { to } }
+        }
+        for l in gone { s.lost.push(l.clone()) }
+        while s.lost.len() > LOST_KEPT { let _ = try s.lost.remove(0) }
+        s.behind.retain { p => moved_to(p.place, went).is_none() }
+        s.ahead.retain { p => moved_to(p.place, went).is_none() }
+    }
+    if o.deed == .Undone {
+        let back: Vec<Lost> = [l.clone() for l in s.lost if under_any(l.folder.path, o.trips)]
+        s.lost.retain { l => !under_any(l.folder.path, o.trips) }
+        for l in back {
+            let .Some(i) = s.space_at(l.space) else { continue }
+            changed = true
+            if i == s.space { if !holds(s.folders, l.folder.path) { s.folders.push(l.folder.clone()) } }
+            else if !holds(s.spaces[i].folders, l.folder.path) { s.spaces[i].folders.push(l.folder.clone()) }
+        }
+    }
+    if changed { s.arrange(); s.todo.push(.Folders) }
+    // Who stood in it stays as near as there still is something.
+    for t in went {
+        if s.query.folder.is_empty() || !is_under(s.query.folder, t.from) { continue }
+        let up = std.path.parent(t.from) ?? ""
+        show_place(mut s, if s.has_place(up) { up } else { "" })
+        return
+    }
+    if changed || !went.is_empty() { s.refresh(true); side_to(mut s, s.side_scroll) }
+}
+
+priv fn holds(folders: Vec<Folder>, path: str) -> bool { for f in folders { if f.path == path { return true } }; false }
+priv fn under_any(path: str, trips: Vec<Trip>) -> bool { for t in trips { if is_under(path, t.to) { return true } }; false }
+
+/// The same for the sidebar of one space. Answers whether anything in it changed.
+priv fn tend(mut folders: Vec<Folder>, mut groups: Vec<SideGroup>, mut tops: Vec<str>, went: Vec<Trip>, binned: bool, space: u64, mut gone: Vec<Lost>) -> bool {
+    let changed = false
+    let kept: Vec<Folder> = []
+    for f in folders {
+        let .Some(to) = moved_to(f.path, went) else { kept.push(f.clone()); continue }
+        changed = true
+        if binned { gone.push(Lost { space, folder: f.clone() }); continue }
+        let g = f.clone()
+        // It keeps a name of its own, as the standard ones have.
+        if g.name == (std.path.file_name(g.path) ?? "") { g.name = std.path.file_name(to) ?? "" }
+        g.path = to
+        kept.push(g)
+    }
+    folders = move kept
+    for g in mut groups { if !g.path.is_empty() { if moved_to(g.path, went) is .Some(to) { g.path = if binned { "" } else { to }; changed = true } } }
+    let order: Vec<str> = []
+    for t in tops { if moved_to(t, went) is .Some(to) { if !binned { order.push(to) } } else { order.push(t.clone()) } }
+    tops = move order
+    changed
+}

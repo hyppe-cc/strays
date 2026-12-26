@@ -1,0 +1,632 @@
+/// Several sidebars, and that nothing about a folder depends on which of them is on screen.
+namespace strays
+
+/// The first space as `state` makes it, and Work with /u/w, which is on screen. /u/w has two files.
+priv fn two_spaces() -> State {
+    let s = state(6)
+    s.home = "/u"
+    for n in ["a", "b"] { let _ = s.lib.put(Found { path: "/u/w/$n.jpg", kind: .Photo, size: 1, modified: 1 }) }
+    add_space(mut s, "Work", "💼")
+    send(mut s, .Pin { path: "/u/w" })
+    s.todo.clear()
+    s
+}
+/// As people do: the form, its name, its icon, and the button.
+fn add_space(mut s: State, name: str, emoji: str) {
+    send(mut s, .AskSpace)
+    send(mut s, .SpaceName { text: name.clone() })
+    send(mut s, .SetIcon { what: .Space { id: s.spaces[s.space].id }, emoji: emoji.clone() })
+    send(mut s, .MakeSpace)
+}
+priv fn paths_of(folders: Vec<Folder>) -> Vec<str> { [f.path.clone() for f in folders] }
+priv fn is_asked(s: State) -> bool {
+    for t in s.todo { if t is .Run { ask, .. } { if ask.is_some() { return true } } }
+    false
+}
+
+test "a new space is empty, and never shows the whole library" {
+    let s = state(6)
+    add_space(mut s, "Work", "")
+    assert s.space == 1 && s.folders.is_empty() && s.groups.is_empty() && s.spaces[1].emoji == "💼"
+    assert s.shown.is_empty() && s.total == 0
+    // Only what is on the line and under it.
+    assert s.side().len() == 4 && s.side()[2].what == .Line
+    // One open for now does not fill it either, but it shows its own files.
+    send(mut s, .Peek { path: "/u/Downloads" })
+    assert s.shown.len() == 4 && s.folders[0].name == "Downloads" && s.folders[0].icon == "arrow.down.circle"
+    send(mut s, .Go { folder: "" })
+    assert s.shown.is_empty() && s.total == 0
+    send(mut s, .Pin { path: "/u/Downloads" })
+    send(mut s, .Go { folder: "" })
+    assert s.shown.len() == 4 && s.total == 4
+}
+
+test "going to another space and back leaves everything as it was" {
+    let s = two_spaces()
+    assert s.shown.len() == 2 && s.total == 2 && paths_of(s.folders) == ["/u/w"]
+    send(mut s, .ToSpace { at: 0 })
+    assert s.query.folder.is_empty() && s.shown.len() == 6 && s.total == 6
+    add_group(mut s, "G", "/u/Desktop", "", "🎨")
+    for i in 0..20 { send(mut s, .Pin { path: "/u/p$i" }) }
+    send(mut s, .Go { folder: "/u/Desktop" })
+    send(mut s, .Find { text: "f4" })
+    send(mut s, .Selecting { on: true })
+    send(mut s, .SideScroll { dy: 100.0 })
+    let (names, scroll) = (side_names(s), s.side_scroll)
+    assert scroll == 100.0
+    send(mut s, .Take { row: "/u/p1" })
+    send(mut s, .Drag { y: 200.0 })
+    send(mut s, .ToSpace { at: 1 })
+    assert !s.dragging && s.held_row.is_empty() && !s.selecting && s.query.text.is_empty()
+    assert s.query.folder == "/u/w" && s.side_scroll == 0.0 && side_names(s) == ["w", "-"]
+    send(mut s, .ToSpace { at: 0 })
+    assert s.query.folder == "/u/Desktop" && s.side_scroll == scroll && side_names(s) == names && s.shown.len() == 2
+    assert s.groups[1].emoji == "🎨"
+    // Going nowhere changes nothing.
+    s.todo.clear()
+    for at in [0u64, 7] { send(mut s, .ToSpace { at }) }
+    assert s.space == 0 && s.todo.is_empty()
+}
+
+test "changing space asks for nothing to be listed or watched again" {
+    let s = two_spaces()
+    let all = paths_of(s.everywhere())
+    send(mut s, .ToSpace { at: 0 })
+    for t in s.todo { assert !(t is .Folders) }
+    let now = paths_of(s.everywhere())
+    assert now.len() == all.len()
+    for p in all { assert now.contains(p) }
+}
+
+test "a guard of one space counts in all of them" {
+    let s = two_spaces()
+    send(mut s, .Guard { path: "/u/w", what: .Hide })
+    send(mut s, .Guard { path: "/u/w", what: .Ask })
+    send(mut s, .ToSpace { at: 0 })
+    // Even with a wider folder here.
+    let _ = s.lib.put(Found { path: "/u/w/deep/c.jpg", kind: .Photo, size: 1, modified: 1 })
+    send(mut s, .Go { folder: "/u" })
+    for i in 0..s.shown.len() { assert !is_under(s.path_at(i), "/u/w") }
+    s.todo.clear()
+    send(mut s, .Discard { paths: ["/u/w/a.jpg"] })
+    assert is_asked(s)
+    s.todo.clear()
+    send(mut s, .Discard { paths: ["/u/Downloads/f0"] })
+    assert !is_asked(s)
+    // The preview window knows it too.
+    s.preview([Found { path: "/u/w/a.jpg", kind: .Photo, size: 1, modified: 1 }], ui.Size { w: 100.0, h: 100.0 }, ui.Size { w: 1400.0, h: 900.0 })
+    send(mut s, .Peeked { msg: .Do { act: .Trash } })
+    let asked = is_asked(s)
+    if !s.peek.is_empty() { asked = asked || is_asked(s.peek[0]) }
+    assert asked
+}
+
+test "a live folder of another space still opens the panel and acts" {
+    let s = two_spaces()
+    send(mut s, .SetLive { path: "/u/w", on: true, then: .Show })
+    send(mut s, .ToSpace { at: 0 })
+    land(mut s, "/u/w/new.png", 1)
+    assert s.shelf.paths == ["/u/w/new.png"]
+    assert s.shelf_card() is .Some(c) && c.words[0] == "${tr(.En, .LandedIn)} w"
+    send(mut s, .OnShelf { act: .Close })
+    send(mut s, .ToSpace { at: 1 })
+    send(mut s, .ThenMove { path: "/u/w", to: "/u/Desktop" })
+    send(mut s, .ToSpace { at: 0 })
+    s.todo.clear()
+    land(mut s, "/u/w/more.png", 1)
+    for _i in 0..3 { send(mut s, .Settle) }
+    let moves = false
+    for t in s.todo { if t is .Run { errand, .. } { if errand is .Move { to, .. } { moves = to == "/u/Desktop" } } }
+    assert moves
+}
+
+test "a folder in two spaces has the same guards in both" {
+    let s = two_spaces()
+    send(mut s, .ToSpace { at: 0 })
+    send(mut s, .Guard { path: "/u/Downloads", what: .Ask })
+    s.todo.clear()
+    send(mut s, .AddToSpace { path: "/u/Downloads", id: 2 })
+    send(mut s, .AddToSpace { path: "/u/Downloads", id: 2 })
+    assert s.spaces[1].folders.len() == 2 && s.space_has(1, "/u/Downloads") && !s.space_has(1, "/u/Desktop")
+    send(mut s, .SetLive { path: "/u/Downloads", on: true, then: .Copy })
+    send(mut s, .ToSpace { at: 1 })
+    let mine = Folder { path: "", name: "", icon: "" }
+    for f in s.folders { if f.path == "/u/Downloads" { mine = f.clone() } }
+    assert mine.pinned && mine.ask && mine.live && mine.then == .Copy && mine.name == "Downloads" && mine.group == 0
+    send(mut s, .Guard { path: "/u/Downloads", what: .Ask })
+    send(mut s, .ToSpace { at: 0 })
+    assert !s.folders[0].ask && s.folders[0].live
+    // Let go in one, it stays live in the other. Pinned again, it has everything back.
+    send(mut s, .ToSpace { at: 1 })
+    send(mut s, .Unpin { path: "/u/Downloads" })
+    assert s.home_of("/u/Downloads/x") is .Some(f) && f.live && !f.temp
+    send(mut s, .Pin { path: "/u/Downloads" })
+    for f in s.folders { if f.path == "/u/Downloads" { assert f.live && f.pinned } }
+}
+
+test "the row and the side buttons stop at both ends" {
+    let s = two_spaces()
+    send(mut s, .StepSpace { by: 1 })
+    assert s.space == 1
+    send(mut s, .StepSpace { by: -1 })
+    send(mut s, .StepSpace { by: -1 })
+    assert s.space == 0
+    s.welcoming = true
+    send(mut s, .StepSpace { by: 1 })
+    assert s.space == 0
+    s.welcoming = false
+    send(mut s, .StepSpace { by: 1 })
+    assert s.space == 1
+}
+
+test "a space goes after a question, and its folders stay where others have them" {
+    let s = two_spaces()
+    send(mut s, .Pin { path: "/u/Downloads" })
+    send(mut s, .RemoveSpace { id: 2 })
+    assert s.spaces.len() == 2 && s.todo[s.todo.len() - 1] is .AskDrop { ask, .. } && !ask.info.contains(tr(.En, .SpaceGuards))
+    send(mut s, .Guard { path: "/u/w", what: .Hide })
+    send(mut s, .RemoveSpace { id: 2 })
+    assert s.todo[s.todo.len() - 1] is .AskDrop { ask, .. } && ask.info.contains(tr(.En, .SpaceGuards))
+    s.todo.clear()
+    send(mut s, .DropSpace { id: 2 })
+    assert s.spaces.len() == 1 && s.space == 0 && paths_of(s.everywhere()) == ["/u/Downloads", "/u/Desktop"]
+    let told = false
+    for t in s.todo { if t is .Folders { told = true } }
+    assert told
+    // The first one never goes, and an empty one needs no question.
+    send(mut s, .DropSpace { id: 1 })
+    assert s.spaces.len() == 1
+    add_space(mut s, "A", "")
+    add_space(mut s, "B", "")
+    send(mut s, .RemoveSpace { id: 2 })
+    assert s.spaces.len() == 2 && s.space == 1 && s.space_name(1) == "B" && s.spaces[1].emoji == "🎨"
+}
+
+test "spaces survive a relaunch, on the one that was on screen" {
+    let s = two_spaces()
+    add_group(mut s, "Clients", "/u/w", "", "🎨")
+    send(mut s, .Pin { path: "/u/Downloads" })
+    send(mut s, .Guard { path: "/u/w", what: .Hide })
+    send(mut s, .Peek { path: "/u/now" })
+    send(mut s, .ToSpace { at: 0 })
+    s.name_space(1)
+    s.naming.field.set("Mine")
+    send(mut s, .NameDone { what: .Space { id: 1 }, keep: true })
+    send(mut s, .Go { folder: "/u/Desktop" })
+    send(mut s, .ToSpace { at: 1 })
+    let again = state(6)
+    again.home = "/u"
+    assert restore_settings(encode_settings(s), mut again)
+    again.name_mac(mac_name("Ana's MacBook Air"))
+    assert again.space == 1 && again.spaces[0].media && !again.spaces[1].media && again.query.folder.is_empty() && side_names(again) == side_names(s)
+    assert again.groups[0].emoji == "🎨" && again.space_name(1) == "Work" && again.space_name(0) == "Mine"
+    for f in again.folders {
+        if f.path == "/u/w" { assert f.hide && f.pinned }
+        if f.path == "/u/Downloads" { assert f.icon == "arrow.down.circle" }
+        if f.path == "/u/now" { assert f.temp }
+    }
+    // The home folder has the name of this Mac, whoever it belongs to and whatever space shows.
+    assert again.place_name("/u") == "Ana"
+    send(mut again, .ToSpace { at: 0 })
+    assert again.query.folder == "/u/Desktop" && side_names(again) == ["Ana", "Downloads", "Desktop", "-"]
+    // What was saved from the first space, or before there were any, loads as the first one.
+    let old = state(6)
+    assert restore_settings("{\"version\":1,\"folders\":[{\"path\":\"/u/x\",\"pinned\":true,\"hide\":false,\"ask\":false}],\"groups\":[{\"id\":1,\"name\":\"\",\"shut\":true}],\"tops\":[\"/u/x\",\"1\"]}", mut old)
+    assert old.spaces.len() == 1 && old.space == 0 && old.folders[0].path == "/u/x" && old.groups[0].shut && old.space_name(0) == "Personal" && old.spaces[0].media
+    assert restore_settings("{\"version\":1,\"folders\":[],\"spaces\":[{\"id\":1},{\"id\":2,\"name\":\"Work\"}]}", mut old) && old.spaces[0].media && !old.spaces[1].media
+    // Turned off, it stays off.
+    old.spaces[0].media = false
+    assert restore_settings(encode_settings(old), mut again) && !again.spaces[0].media
+}
+
+test "each space chooses whether it shows only media" {
+    let s = two_spaces()
+    for name in ["/u/w/plan.md", "/u/w/run.sh", "/u/Downloads/tax.pdf"] { let _ = s.lib.put(Found { path: name.clone(), kind: kind_of(name) ?? .Other, size: 1, modified: 1 }) }
+    s.refresh()
+    assert s.shown.len() == 4 && s.total == 4 && !s.query.media
+    send(mut s, .MediaOnly { id: 2, on: true })
+    assert s.shown.len() == 2 && s.total == 2 && s.folders[0].count == 2
+    // Personal starts with it, and says what it leaves out when nothing else is there.
+    send(mut s, .ToSpace { at: 0 })
+    assert s.query.media && s.shown.len() == 6 && s.left_out == 0
+    let _ = s.lib.put(Found { path: "/u/Desktop/only/tax.pdf", kind: .Doc, size: 1, modified: 1 })
+    send(mut s, .Enter { path: "/u/Desktop/only" })
+    assert s.shown.is_empty() && s.left_out == 1
+    // A file asked for shows all the same, until the next folder.
+    s.look_at("/u/Desktop/only/tax.pdf")
+    assert !s.query.media && s.spaces[0].media && s.cursor == "/u/Desktop/only/tax.pdf"
+    send(mut s, .Go { folder: "" })
+    assert s.query.media && s.shown.len() == 6
+    send(mut s, .MediaOnly { id: 1, on: false })
+    assert s.shown.len() == 8
+    // The Trash always has everything.
+    send(mut s, .MediaOnly { id: 1, on: true })
+    s.trash = "/u/.Trash"
+    let _ = s.lib.put(Found { path: "/u/.Trash/a.md", kind: .Doc, size: 1, modified: 1 })
+    send(mut s, .Go { folder: "/u/.Trash" })
+    assert s.shown.len() == 1 && !s.query.media
+}
+
+test "the name of a space is typed in the row, which it has to itself" {
+    let s = two_spaces()
+    s.now = 5_000_000_000
+    let small = s.row().spaces[1].w
+    // The second press of the one that went there is no wish to name it.
+    s.turned_at = s.now - 100_000_000
+    send(mut s, .NameSpace { id: 2, pressed: true })
+    assert s.naming.what is .None
+    s.turned_at = 0
+    send(mut s, .NameSpace { id: 2, pressed: true })
+    let row = s.row()
+    assert s.names_space() && s.naming.field.value == "Work" && row.spaces[1].w == SIDE_W - 2.0 * SIDE_PAD && small < row.spaces[1].w
+    assert row.bin.w == 0.0 && row.spaces[0].w == 0.0 && s.row_at(SIDE_PAD + 1.0, spaces_top(s.win_h) + 5.0) == .Some(.Space { at: 1 })
+    let r = rig(s)
+    assert r.scene.rect_of(s.typed_field(.Space { id: 2 })).is_some()
+    s.naming.field.set(" Studio ")
+    input(mut r, mut s, .Key { key: .Enter })
+    assert s.naming.what is .None && s.space_name(1) == "Studio" && s.row().bin.w > 0.0
+    // Escape goes back, an empty name is none, and another space is done with it.
+    for keep in [false, true] {
+        send(mut s, .NameSpace { id: 2, pressed: false })
+        s.naming.field.set(if keep { " " } else { "No" })
+        send(mut s, .NameDone { what: .Space { id: 2 }, keep })
+        assert s.space_name(1) == "Studio"
+    }
+    send(mut s, .NameSpace { id: 1, pressed: false })
+    assert s.space == 0 && s.naming.field.value == "Personal"
+    s.naming.field.set("Mine")
+    send(mut s, .ToSpace { at: 1 })
+    assert s.space_name(0) == "Mine" && s.naming.what is .None
+}
+
+test "its icon can be changed while the name is typed, which keeps what was typed" {
+    let s = two_spaces()
+    s.now = 5_000_000_000
+    s.turned_at = 0
+    let r = rig(s)
+    let at = s.row_rect(s.row().spaces[1])
+    press_twice(mut r, mut s, at.x + 40.0, at.y + 15.0)
+    settle(mut r, mut s)
+    assert r.scene.focused() == s.typed_field(.Space { id: 2 })
+    input(mut r, mut s, .Commit { text: "Studio" })
+    s.todo.clear()
+    input(mut r, mut s, .Move { x: SIDE_PAD + 12.0, y: at.y + 15.0 })
+    r.scene.input_with(mut s, .Down { x: SIDE_PAD + 12.0, y: at.y + 15.0 }, paint, starts_typing)
+    assert s.space_name(1) == "Studio" && s.naming.what is .None
+    let asked = false
+    for t in s.todo { if t is .PickIcon { .. } { asked = true } }
+    assert asked
+}
+
+test "a folder made for a group finds it in the space it was asked in" {
+    let s = two_spaces()
+    add_group(mut s, "Clients", "", "/u/w", "")
+    let id = s.groups[0].id
+    send(mut s, .ToSpace { at: 0 })
+    // No other group has its number.
+    add_group(mut s, "Other", "", "", "")
+    assert s.groups[1].id != id
+    s.finished(Outcome { deed: .Grouped, made: "/u/w/Clients", group: id })
+    assert s.groups[1].path.is_empty() && paths_of(s.folders) == ["/u/Downloads", "/u/Desktop"]
+    send(mut s, .ToSpace { at: 1 })
+    assert s.groups[0].path == "/u/w/Clients"
+    send(mut s, .ToSpace { at: 0 })
+    s.finished(Outcome { deed: .Undone, made: "/u/w/Clients" })
+    send(mut s, .ToSpace { at: 1 })
+    assert s.groups[0].path.is_empty() && !paths_of(s.folders).contains("/u/w/Clients")
+}
+
+test "a file from Finder shows in the space that has its folder" {
+    let s = two_spaces()
+    s.look_at("/u/Desktop/f4")
+    assert s.space == 0 && s.query.folder == "/u/Desktop" && s.cursor == "/u/Desktop/f4"
+    // The space on screen comes first.
+    send(mut s, .ToSpace { at: 1 })
+    send(mut s, .Pin { path: "/u/Desktop" })
+    s.look_at("/u/Desktop/f5")
+    assert s.space == 1 && s.query.folder == "/u/Desktop"
+}
+
+test "a folder that vanished leaves every space, and only when it was open for now" {
+    let s = two_spaces()
+    send(mut s, .Peek { path: "/u/now" })
+    send(mut s, .ToSpace { at: 0 })
+    send(mut s, .Gone { path: "/u/now" })
+    send(mut s, .Gone { path: "/u/w" })
+    // It was on screen there, so that space goes back to All Files.
+    send(mut s, .ToSpace { at: 1 })
+    assert paths_of(s.folders) == ["/u/w"] && s.query.folder.is_empty()
+}
+
+test "the welcome is about the first space" {
+    let s = two_spaces()
+    send(mut s, .Welcome)
+    assert s.space == 0 && s.welcome_words().len() == 21
+    send(mut s, .Welcomed { live: .Some(1) })
+    assert s.folders[0].live && !s.folders[1].live
+}
+
+test "icons change, and a space always has one" {
+    let s = two_spaces()
+    add_group(mut s, "G", "", "", "")
+    let id = s.groups[0].id
+    send(mut s, .SetIcon { what: .Group { id }, emoji: "🌱" })
+    assert s.icon_now(.Group { id }) == "🌱"
+    send(mut s, .SetIcon { what: .Group { id }, emoji: "" })
+    assert s.icon_now(.Group { id }).is_empty()
+    send(mut s, .SetIcon { what: .Space { id: 2 }, emoji: "" })
+    assert s.space_emoji(1) == "💼"
+    send(mut s, .SetIcon { what: .Space { id: 1 }, emoji: "🐙" })
+    assert s.space_emoji(0) == "🐙"
+    // The group of this Mac keeps its house.
+    send(mut s, .ToSpace { at: 0 })
+    send(mut s, .SetIcon { what: .Group { id: HOME }, emoji: "🐙" })
+    assert s.icon_now(.Group { id: HOME }).is_empty()
+}
+
+test "the menus of spaces are whole and say what is there" {
+    let s = two_spaces()
+    send(mut s, .Pin { path: "/u/Downloads" })
+    let in_first = false
+    let depth: i64 = 0
+    for i in 0..s.folders.len() {
+        for m in folder_menu(s, i) {
+            if m.text.starts_with(">") { depth += 1 }
+            if m.text.starts_with("<") { depth -= 1 }
+            if m.text == "+Personal" && m.icon == "🏠" { in_first = s.folders[i].path == "/u/Downloads" }
+        }
+    }
+    assert depth == 0 && in_first
+    let gone = tr(.En, .RemoveSpace)
+    assert ![m.text.clone() for m in space_menu(s, 0)].contains(".$gone") && [m.text.clone() for m in space_menu(s, 1)].contains(".$gone")
+}
+
+/// The row at the bottom of the sidebar.
+priv fn row_id() -> ui.Id { ui.key("root").child("side").child("under").child("spaces") }
+
+test "the row of spaces is where clicks and menus look for it" {
+    let s = two_spaces()
+    s.trash = "/u/.Trash"
+    let r = rig(s)
+    for i in 0u64..2 { assert r.scene.rect_of(row_id().child("space ${s.spaces[i].id}")) == .Some(s.icon_spot(.Space { id: s.spaces[i].id })) }
+    let bin = r.scene.rect_of(row_id().child("bin")) ?? NOWHERE
+    assert bin.x == SIDE_PAD && bin.y == spaces_top(s.win_h) && bin.y + bin.h == s.win_h - EDGE
+    let first = r.scene.rect_of(row_id().child("space 1")) ?? NOWHERE
+    click(mut r, mut s, first.x + 12.0, first.y + 14.0)
+    assert s.space == 0
+    let plus = r.scene.rect_of(row_id().child("new")) ?? NOWHERE
+    assert plus.x + plus.w == SIDE_W - SIDE_PAD && plus.x == s.row().plus.x && s.row_at(plus.x + 3.0, plus.y + 5.0) == .Some(.NewSpace)
+    s.todo.clear()
+    click(mut r, mut s, plus.x + 13.0, plus.y + 14.0)
+    assert s.todo[0] is .NewMenu
+    click(mut r, mut s, bin.x + 10.0, bin.y + 10.0)
+    assert s.in_trash()
+    // More than fit: those around the one on screen, and each is where it is drawn.
+    for i in 0..8 { add_space(mut s, "S$i", "") }
+    assert spaces_shown(10, 0) == (0, 4) && spaces_shown(10, 5) == (3, 7) && spaces_shown(10, 9) == (6, 10)
+    send(mut s, .ToSpace { at: 5 })
+    let q = rig(s)
+    for i in 3u64..7 {
+        let at = q.scene.rect_of(row_id().child("space ${s.spaces[i].id}")) ?? NOWHERE
+        assert at.x + at.w <= plus.x && s.row_at(at.x + 12.0, at.y + 14.0) == .Some(.Space { at: i })
+        assert s.icon_spot(.Space { id: s.spaces[i].id }) == at
+    }
+    assert q.scene.rect_of(row_id().child("space ${s.spaces[2].id}")).is_none()
+}
+
+test "the one on screen shows its name, and nothing in the row ever overlaps" {
+    let s = two_spaces()
+    s.trash = "/u/.Trash"
+    for more in 0..5 {
+        if more > 0 { add_space(mut s, if more % 2 == 0 { "A very long name for a space" } else { "Mm" }, "") }
+        for lang in [Lang.En, Lang.Es] {
+            s.lang = lang
+            for at in 0..s.spaces.len() + 1 {
+                send(mut s, if at == s.spaces.len() { .Go { folder: s.trash.clone() } } else { .ToSpace { at } })
+                let row = s.row()
+                let x = row.bin.x + row.bin.w
+                let named: u64 = if row.bin.name > 0.0 { 1 } else { 0 }
+                for p in row.spaces { assert p.x > x && p.w - p.name >= 24.0; x = p.x + p.w; if p.name > 0.0 { named += 1 } }
+                assert x < row.plus.x && named == 1 && (row.bin.name > 0.0) == s.in_trash()
+                if !s.in_trash() { assert row.spaces[at - row.first].name > 0.0 }
+            }
+        }
+    }
+}
+
+test "the name opens while the others move over" {
+    let s = two_spaces()
+    s.trash = "/u/.Trash"
+    send(mut s, .ToSpace { at: 0 })
+    let r = rig(s)
+    let (one, two, bin) = (row_id().child("space 1"), row_id().child("space 2"), row_id().child("bin"))
+    let was = r.scene.rect_of(two) ?? NOWHERE
+    let wide = (r.scene.rect_of(one) ?? NOWHERE).w
+    click(mut r, mut s, was.x + 12.0, was.y + 14.0)
+    let to = s.row()
+    let steps: u64 = 0
+    let last = was.x
+    for i in 1u64..80 {
+        input(mut r, mut s, .Tick { now_ns: i * 16_000_000 })
+        let (a, b) = (r.scene.rect_of(one) ?? NOWHERE, r.scene.rect_of(two) ?? NOWHERE)
+        assert a.x + a.w <= b.x + 0.5 && a.w <= wide + 0.5
+        if b.x != last { steps += 1 }
+        last = b.x
+    }
+    assert steps > 5 && r.scene.rect_of(two) == .Some(s.row_rect(to.spaces[1]))
+    // The Trash opens the same way, and the spaces go to the right of its name.
+    let small = r.scene.rect_of(bin) ?? NOWHERE
+    click(mut r, mut s, small.x + 10.0, small.y + 10.0)
+    for i in 80u64..160 { input(mut r, mut s, .Tick { now_ns: i * 16_000_000 }) }
+    let open = r.scene.rect_of(bin) ?? NOWHERE
+    assert s.in_trash() && open.w > small.w + 30.0 && open == s.row_rect(s.row().bin)
+}
+
+test "the Trash lies before the first space" {
+    let s = two_spaces()
+    s.trash = "/u/.Trash"
+    send(mut s, .Go { folder: "/u/w" })
+    let (at, turn) = (s.space, s.turn)
+    // To it and back, the space is as it was.
+    send(mut s, .Go { folder: s.trash.clone() })
+    assert s.in_trash() && s.turn == turn - 1 && s.left[s.left.len() - 1].was.id == s.spaces[at].id && s.left[s.left.len() - 1].was.folders.len() == s.folders.len()
+    send(mut s, .StepSpace { by: -1 })
+    assert s.in_trash() && s.turn == turn - 1
+    send(mut s, .ToSpace { at })
+    assert !s.in_trash() && s.query.folder == "/u/w" && s.space == at && s.turn == turn
+    // With the side buttons: back from the first one, and forward to it.
+    send(mut s, .ToSpace { at: 0 })
+    send(mut s, .Find { text: "old" })
+    send(mut s, .StepSpace { by: -1 })
+    assert s.in_trash() && s.space == 0 && s.query.text.is_empty() && s.todo[s.todo.len() - 1] is .ListTrash
+    send(mut s, .StepSpace { by: 1 })
+    assert !s.in_trash() && s.space == 0 && s.query.folder == ""
+    // From the Trash to another space, which finds what it showed, and the one left does too.
+    send(mut s, .Go { folder: "/u/Downloads" })
+    send(mut s, .StepSpace { by: -1 })
+    send(mut s, .ToSpace { at: 1 })
+    assert s.query.folder == "/u/w" && s.spaces[0].place == "/u/Downloads" && s.left[s.left.len() - 1].was.id == 0
+    // Nothing is dropped on folders that do not show.
+    send(mut s, .Go { folder: s.trash.clone() })
+    assert s.drop_folder(0).is_none()
+    // A form that is not done waits in the row.
+    send(mut s, .AskSpace)
+    assert s.drafting()
+    send(mut s, .Go { folder: s.trash.clone() })
+    assert s.in_trash() && !s.drafting() && s.spaces.len() == 3 && s.spaces[2].draft
+    let r = rig(s)
+    assert r.scene.rect_of(s.page_id().child("bin").child("title")).is_some()
+}
+
+test "a space that is made slides in, and its form slides out" {
+    let s = two_spaces()
+    send(mut s, .AskSpace)
+    send(mut s, .SpaceName { text: "Work" })
+    let r = rig(s)
+    let id = s.spaces[s.space].id
+    let turn = s.turn
+    input(mut r, mut s, .Key { key: .Enter, mods: ui.Mods {} })
+    assert !s.drafting() && s.spaces[s.space].name == "Work" && s.turn == turn + 1
+    let gone = s.left[s.left.len() - 1]
+    assert gone.was.id == id && gone.was.draft && gone.at == turn && s.page_of(gone.was).drafting()
+    let seen: Vec<f32> = []
+    for i in 1u64..60 {
+        input(mut r, mut s, .Tick { now_ns: i * 16_000_000 })
+        seen.push(page_x(r, s.page_id()))
+    }
+    assert seen[0] > SIDE_W / 2.0 && seen[seen.len() - 1] == 0.0
+}
+
+test "Control and a number go to a space, also from the viewer and the form" {
+    let s = two_spaces()
+    let r = rig(s)
+    input(mut r, mut s, .Key { key: .Char { ch: '1' }, mods: ui.Mods { ctrl: true } })
+    assert s.space == 0
+    send(mut s, .Go { folder: "/u/Downloads" })
+    send(mut s, .Press { at: 0, extend: false, toggle: false, again: false })
+    send(mut s, .Release { at: 0 })
+    assert s.viewing
+    let q = rig(s)
+    input(mut q, mut s, .Key { key: .Char { ch: '2' }, mods: ui.Mods { ctrl: true } })
+    assert s.space == 1 && !s.viewing
+    // There is no ninth.
+    let t = rig(s)
+    input(mut t, mut s, .Key { key: .Char { ch: '9' }, mods: ui.Mods { ctrl: true } })
+    assert s.space == 1
+    send(mut s, .AskSpace)
+    let f = rig(s)
+    input(mut f, mut s, .Key { key: .Char { ch: '1' }, mods: ui.Mods { ctrl: true } })
+    assert s.space == 0 && s.spaces.len() == 3
+}
+
+/// Where the page of a space starts, from the left of the window.
+priv fn page_x(r: Rig, id: ui.Id) -> f32 { if r.scene.rect_of(id) is .Some(at) { at.x } else { 9999.0 } }
+
+test "switching slides the sidebar, forth and back, and leaves nothing behind" {
+    let s = two_spaces()
+    send(mut s, .ToSpace { at: 0 })
+    let r = rig(s)
+    let pages = ui.key("root").child("side").child("pages")
+    let first = s.page_id()
+    assert page_x(r, first) == 0.0
+    // To the next one: it comes from the right, right beside the one that goes to the left.
+    let row = ui.key("root").child("side").child("under").child("spaces")
+    let to = r.scene.rect_of(row.child("space 2")) ?? NOWHERE
+    click(mut r, mut s, to.x + 12.0, to.y + 14.0)
+    assert s.space == 1
+    let second = s.page_id()
+    let gone = pages.child("left ${s.left[s.left.len() - 1].at}").child("page 1").child("all")
+    let seen: Vec<f32> = []
+    for i in 1u64..60 {
+        input(mut r, mut s, .Tick { now_ns: i * 16_000_000 })
+        let x = page_x(r, second)
+        if x > 0.0 && x < SIDE_W { assert std.f32.abs(page_x(r, gone) + SIDE_W - x) < 1.0 }
+        if !seen.is_empty() { assert x <= seen[seen.len() - 1] }
+        seen.push(x)
+    }
+    assert seen[0] > SIDE_W / 2.0 && seen[seen.len() - 1] == 0.0
+    assert r.scene.rect_of(gone).is_none() && r.scene.rect_of(first).is_none()
+    // And back, from the left.
+    let one = s.icon_spot(.Space { id: 1 })
+    click(mut r, mut s, one.x + 12.0, one.y + 14.0)
+    assert s.space == 0
+    let back: Vec<f32> = []
+    for i in 60u64..120 {
+        input(mut r, mut s, .Tick { now_ns: i * 16_000_000 })
+        back.push(page_x(r, first))
+    }
+    assert back[0] < -SIDE_W / 2.0 && back[back.len() - 1] == 0.0
+}
+
+test "pages follow each other however fast people switch, also when a space goes" {
+    let s = two_spaces()
+    for i in 0..6 { add_space(mut s, "S$i", "") }
+    for i in 0..8 { send(mut s, .StepSpace { by: -1 }) }
+    assert s.space == 0 && s.left.len() <= 3
+    for p in s.left { assert p.at > s.turn && p.was.id != s.spaces[0].id }
+    // The form that is cancelled slides out though its space is no more.
+    send(mut s, .AskSpace)
+    send(mut s, .SpaceName { text: "Half" })
+    let id = s.spaces[s.space].id
+    send(mut s, .CancelSpace)
+    let last = s.left[s.left.len() - 1]
+    assert last.was.id == id && last.was.draft && last.was.name == "Half" && last.at == s.turn + 1
+    // The picture of it has all that it had.
+    assert s.page_of(last.was).drafting() && s.page_of(s.spaces[1]).folders.len() == s.spaces[1].folders.len()
+}
+
+test "with Reduce Motion the sidebar changes at once" {
+    let s = two_spaces()
+    send(mut s, .ToSpace { at: 0 })
+    s.calm = true
+    let r = rig(s)
+    r.scene.prefer(s.pace())
+    let first = s.page_id()
+    let to = r.scene.rect_of(ui.key("root").child("side").child("under").child("spaces").child("space 2")) ?? NOWHERE
+    click(mut r, mut s, to.x + 12.0, to.y + 14.0)
+    assert s.space == 1
+    input(mut r, mut s, .Tick { now_ns: 16_000_000 })
+    assert page_x(r, s.page_id()) == 0.0 && r.scene.rect_of(first).is_none()
+}
+
+priv fn asks_name(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    on(mut s, if msg is .ToSpace { .. } { .TypeName { tries: 0 } } else { move msg }, mut cmds)
+    move cmds
+}
+
+test "the form gets the keyboard however late it is drawn" {
+    for late in [1u64, 5, 15, 25] {
+        let s = two_spaces()
+        let r = rig(s)
+        let row = s.row().spaces[s.space]
+        let y = spaces_top(s.win_h) + 14.0
+        send(mut s, .AskSpace)
+        // A click stands for the question, as a message only comes with one here.
+        r.scene.input_with(mut s, .Down { x: row.x + 12.0, y }, paint, asks_name)
+        r.scene.input_with(mut s, .Up { x: row.x + 12.0, y }, paint, asks_name)
+        for i in late..60 { input(mut r, mut s, .Tick { now_ns: i * 16_000_000 }) }
+        assert r.scene.focused() == s.name_field()
+        input(mut r, mut s, .Commit { text: "Work" })
+        assert s.spaces[s.space].name == "Work"
+    }
+}

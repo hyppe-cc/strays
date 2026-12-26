@@ -1,0 +1,127 @@
+namespace strays
+
+/// Downloads holds Trip with 3 files; Work is pinned in a group.
+priv fn yard() -> State {
+    let s = State.new([Folder { path: "/u/Downloads", name: "Downloads", icon: "folder", group: HOME }], .En)
+    s.home = "/u"
+    s.trash = "/u/.Trash"
+    s.spaces[0].media = false
+    for path in ["Downloads/a.png", "Downloads/Trip/b.png", "Downloads/Trip/in/c.png", "Downloads/Trip/in/d.png", "Work/e.png"] { let _ = s.lib.put(Found { path: "/u/$path", kind: .Photo, size: 5, modified: 1 }) }
+    send(mut s, .Pin { path: "/u/Work" })
+    send(mut s, .Go { folder: "/u/Downloads" })
+    s.todo.clear()
+    s
+}
+priv fn has(s: State, path: str) -> bool { for f in s.folders { if f.path == path { return true } }; false }
+priv fn offers(m: Vec<MenuItem>, text: str) -> bool { for i in m { if i.text == text { return true } }; false }
+
+test "a whole folder goes to the Trash only after a question that says how much is in it" {
+    let s = yard()
+    assert offers(sub_menu(s, "/u/Downloads/Trip"), ".Move to Trash…")
+    send(mut s, .Discard { paths: ["/u/Downloads/Trip"], dirs: true })
+    assert s.todo.len() == 1
+    let .Run { errand: .Trash { paths }, ask: .Some(q) } = s.todo[0] else { assert false; return }
+    assert paths == ["/u/Downloads/Trip"] && q.info == "Trip, with 3 files inside."
+    // By key too, when the arrows are on it. Deleting forever is never what happens to a folder there.
+    for act in [Act.Trash, Act.Delete] {
+        s.todo.clear()
+        s.on_folder = .Some(0)
+        send(mut s, .Do { act })
+        assert s.todo.len() == 1 && s.todo[0] is .Run { errand: .Trash { .. }, ask: .Some(_) }
+    }
+    s.todo.clear()
+    s.on_folder = .None
+    send(mut s, .Do { act: .Trash })
+    assert s.todo.is_empty()
+}
+
+test "the folders of macOS, the home folder and what is around it stay" {
+    let s = yard()
+    for p in ["/", "/Users", "/Volumes/Disk", "/u", "/u/Downloads", "/u/Library", "/u/.Trash"] { assert s.is_fixed(p) }
+    for p in ["/u/Work", "/u/Downloads/Trip", "/u/Work/Music", "/Volumes/Disk/x"] { assert !s.is_fixed(p) }
+    for i in 0..s.folders.len() { assert offers(folder_menu(s, i), ".Move to Trash…") == (s.folders[i].path == "/u/Work") }
+    send(mut s, .Discard { paths: ["/u/Downloads"], dirs: true })
+    send(mut s, .Into { paths: ["/u/Downloads"], to: "/u/Work" })
+    assert s.todo.is_empty() && s.toast.text == "Downloads: macOS needs this folder where it is"
+}
+
+test "dropped on the sidebar a folder moves in, is trashed, or stays there" {
+    let s = yard()
+    add_group(mut s, "Bare", "", "", "")
+    s.todo.clear()
+    let takes = [r.what for r in s.side() if r.takes].len()
+    assert drop_spans(s.side(), s.win_h, 0.0).len() == 4 * (takes + 1)
+    // The group of this Mac, the new one, and the whole list.
+    assert pin_spans(s.side(), s.win_h, 0.0).len() == 4 * 3
+    let trip = "/u/Downloads/Trip"
+    let work: u64 = 0
+    for n in 0..takes { if s.drop_folder(n) == .Some("/u/Work") { work = n } }
+    send(mut s, .Dropped { row: work, paths: [trip.clone()], dirs: true })
+    assert s.todo.len() == 1 && s.todo[0] is .Run { errand: .Move { .. }, ask: .None }
+    // On itself, or on what is in it, nothing happens.
+    s.todo.clear()
+    send(mut s, .Dropped { row: work, paths: ["/u/Work"], dirs: true })
+    send(mut s, .Into { paths: [trip.clone()], to: "/u/Downloads/Trip/in" })
+    assert s.todo.is_empty()
+    send(mut s, .Dropped { row: takes, paths: [trip.clone()], dirs: true })
+    assert s.todo.len() == 1 && s.todo[0] is .Run { errand: .Trash { .. }, ask: .Some(_) }
+    // Files on the Trash still go at once.
+    s.todo.clear()
+    send(mut s, .Dropped { row: takes, paths: ["/u/Downloads/a.png"], dirs: false })
+    assert s.todo[0] is .Run { errand: .Trash { .. }, ask: .None }
+    // Anywhere else pins it, without going there, and on a group in that group.
+    send(mut s, .Dropped { row: takes + 3, paths: [trip.clone()], dirs: true })
+    assert has(s, trip) && s.query.folder == "/u/Downloads"
+    let trays = [s.groups[at].id for at in s.trays()]
+    let bare: u64 = 0
+    for n in 0..trays.len() { if trays[n] != HOME { bare = n } }
+    send(mut s, .Dropped { row: [r.what for r in s.side() if r.takes].len() + 1 + bare, paths: [trip.clone()], dirs: true })
+    for f in s.folders { if f.path == trip { assert f.group == trays[bare] && f.pinned } }
+    // In the Trash its row is the only one.
+    send(mut s, .Go { folder: s.trash.clone() })
+    s.todo.clear()
+    send(mut s, .Dropped { row: 0, paths: [trip.clone()], dirs: true })
+    assert s.todo[0] is .Run { errand: .Trash { .. }, ask: .Some(_) }
+}
+
+test "the sidebar follows a folder that moves, lets go of one in the Trash, and undo brings it back" {
+    let s = yard()
+    send(mut s, .Pin { path: "/u/Downloads/Trip" })
+    send(mut s, .Enter { path: "/u/Downloads/Trip/in" })
+    s.finished(Outcome { deed: .Moved, trips: [Trip { from: "/u/Downloads/Trip", to: "/u/Work/Trip" }] })
+    assert has(s, "/u/Work/Trip") && !has(s, "/u/Downloads/Trip")
+    assert s.query.folder == "/u/Downloads" && s.shown.len() == 1
+    s.finished(Outcome { deed: .Trashed, trips: [Trip { from: "/u/Work", to: "/u/.Trash/Work 2" }] })
+    assert !has(s, "/u/Work") && !has(s, "/u/Work/Trip") && s.toast.undo
+    s.finished(Outcome { deed: .Undone, trips: [Trip { from: "/u/.Trash/Work 2", to: "/u/Work" }] })
+    assert has(s, "/u/Work") && has(s, "/u/Work/Trip") && s.lost.is_empty()
+    for f in s.folders { if f.path == "/u/Work" { assert f.pinned } }
+    // A space that waits does the same.
+    s.spaces.push(Space { id: 9, name: "Other", folders: [Folder { pinned: true, ..own_folder("/u/Work/Trip") }], place: "/u/Work/Trip" })
+    s.finished(Outcome { deed: .Trashed, trips: [Trip { from: "/u/Work/Trip", to: "/u/.Trash/Trip" }] })
+    assert s.spaces[1].folders.is_empty() && s.spaces[1].place.is_empty()
+    s.finished(Outcome { deed: .Undone, trips: [Trip { from: "/u/.Trash/Trip", to: "/u/Work/Trip" }] })
+    assert s.spaces[1].folders.len() == 1 && has(s, "/u/Work/Trip")
+    // A file that moves is no folder.
+    s.finished(Outcome { deed: .Moved, trips: [Trip { from: "/u/Downloads/a.png", to: "/u/Work/a.png" }] })
+    assert s.lib.find("/u/Downloads/a.png").is_some()
+}
+
+test "a whole folder moves with what is in it, never into itself, and undo takes it back" {
+    provide { std.sys.Host, Mover } {
+        let t = std.r#test.TempDir.with_prefix("strays")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let trip = std.path.join(root, "Trip")
+        let safe = std.path.join(root, "safe")
+        std.sys.Fs.make_dir_all(std.path.join(trip, "in"))?
+        std.sys.Fs.make_dir_all(std.path.join(safe, "Trip"))?
+        std.sys.write_text(std.path.join(trip, "in/a.txt"), "a")?
+        assert run_errand(.Move { paths: [trip.clone()], to: std.path.join(trip, "in") }).failed == 1
+        let did = run_errand(.Move { paths: [trip.clone()], to: safe.clone() })
+        assert did.trips[0].to == std.path.join(safe, "Trip 2")
+        assert std.sys.Fs.read_text(std.path.join(safe, "Trip 2/in/a.txt"))? == "a" && !std.sys.Fs.exists(trip)?
+        assert run_errand(.Undo { trips: did.trips.clone(), made: "" }).failed == 0
+        assert std.sys.Fs.exists(std.path.join(trip, "in/a.txt"))?
+    }
+}

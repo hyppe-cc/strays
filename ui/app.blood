@@ -1,0 +1,1470 @@
+/// What the app knows and how it answers each message. Nothing here touches the system:
+/// `on` leaves requests in `todo`, and the loop in `main.blood` carries them out.
+namespace strays
+
+@derive(Copy, Eq) pub enum Win { Main, Peek }
+
+/// Something only the system can do.
+pub enum Task {
+    Open { path: str }
+    /// In the app a `.strays` file names.
+    OpenIn { paths: Vec<str>, app: str }
+    /// In Finder: a file where it lies, a folder from the inside.
+    Reveal { path: str }
+    Copy { paths: Vec<str> }
+    AirDrop { paths: Vec<str> }
+    /// Ask for the home folder, or open the page of System Settings that lists the folders.
+    Allow
+    PlaySet { on: bool }
+    PlaySeek { seconds: f64 }
+    PlayMute { on: bool }
+    /// Files to move, trash, delete or put back. `ask` holds the question to answer first.
+    Run { errand: Errand, ask: Option<Question> }
+    /// Ask for the folder to move these to.
+    MoveOut { paths: Vec<str> }
+    /// Ask for a folder to look into.
+    PickFolder
+    /// Finder's own Trash window.
+    FinderTrash
+    /// The page of System Settings that lets Strays see the Trash.
+    AllowTrash
+    /// List the Trash again.
+    ListTrash
+    ListHome
+    /// See which folders lie right inside the one on screen.
+    ListInside
+    /// Read the folders of the tree that are on screen.
+    ListTree
+    /// Put the cursor in the search field.
+    FocusSearch
+    /// Zoom the PDF: closer, further, or the whole width with 0.
+    PdfZoom { way: i32 }
+    /// How files are shown changed: save it.
+    Keep
+    /// Ask for the folder that files arriving in `path` move to by themselves.
+    PickThen { path: str }
+    /// Look at the size of these files again.
+    Recheck { paths: Vec<str> }
+    /// Offer folders to move these to, at a point of the panel or of the main window.
+    MoveMenu { paths: Vec<str>, win: Win, x: f32, y: f32, w: f32 }
+    /// Ask for the name of a new folder in `dir`, for these files or for none.
+    NameFolder { paths: Vec<str>, dir: str }
+    /// Ask for the name and the emoji of a space: the one with this number, or a new one with 0.
+    /// The menu of the `+` in the row of spaces, and the editor of a theme.
+    NewMenu
+    /// The menu of a folder above the files, from the button on it.
+    SubMenu { at: u64 }
+    /// Puts the keyboard in the form for a new space, or in the name of a group.
+    TypeName
+    PickTheme { id: u64 }
+    /// Ask before a space goes.
+    AskDrop { id: u64, ask: Question }
+    /// Offer emoji beside the row this is for.
+    PickIcon { what: IconOf }
+    /// Bring the main window to the front.
+    ShowMain
+    /// Put the welcome over the main window, and ask there for the home folder.
+    Welcome
+    WelcomeAllow
+    /// Show this file there, among its neighbours.
+    /// Outside the folders of the sidebar, `dir` opens for now.
+    InStrays { path: str, dir: str }
+    /// Open these files and folders in the preview window.
+    Preview { paths: Vec<str> }
+    /// Open them in the main window.
+    Bring { paths: Vec<str> }
+    /// The folders or their guards changed: watch, list and save accordingly.
+    Folders
+}
+
+pub struct Question { pub title: str, pub info: str, pub ok: str }
+
+@derive(Copy, Eq) pub enum Act { Open, Reveal, Copy, AirDrop, Move, Trash, Delete }
+@derive(Copy, Eq) pub enum GuardKind { Hide, Ask }
+
+pub enum Msg {
+    Wake
+    /// Time to look at the video, or save.
+    Frame
+    Save
+    Script
+    Go { folder: str }
+    /// Go into a folder that shows above the files, or back to one around it. A search ends here.
+    Enter { path: str }
+    /// Fold a folder of the tree, or unfold it.
+    Unfold { path: str }
+    /// The button on a folder above the files.
+    MoreOf { at: u64 }
+    OpenIn { paths: Vec<str>, app: str }
+    /// The app that this folder and all below it open in, or none with "".
+    ChooseApp { path: str, app: str }
+    /// Go to the folder around the one on screen.
+    Up
+    Find { text: str }
+    FocusSearch
+    SortBy { sort: Sort }
+    Layout { list: bool }
+    Zoom { want: f32 }
+    Scroll { dy: f32 }
+    /// The button went down on a file. `again` is the second click of a double one.
+    Press { at: u64, extend: bool, toggle: bool, again: bool }
+    /// It came up on the same file, with no drag in between: that opens it.
+    Release { at: u64 }
+    /// The pointer is over a file, or over none.
+    Over { at: Option<u64>, x: f32, y: f32 }
+    /// A click beside the files or, while selecting, on one of them.
+    Tap { at: Spot }
+    Move { dx: i64, dy: i64, extend: bool }
+    SelectAll
+    SelectNone
+    /// Start or end selecting: clicks pick files instead of opening them.
+    Selecting { on: bool }
+    /// Pick the file under the cursor, or let it go.
+    PickCursor
+    /// The hand draws a rectangle over the files, from one point of the window to another.
+    Band { from: Spot, to: Spot }
+    /// It is held past the edge of the list, which moves along.
+    BandPull
+    BandEnd
+    /// Put the selection in a new folder.
+    Group
+    NewFolder
+    MoveSome { x: f32, y: f32, w: f32 }
+    /// Look at the file here, whatever it is.
+    View
+    /// Open it as a click does: here, or in its own app.
+    OpenIt
+    Close
+    /// Close the viewer with the mouse: the picture goes back to its place.
+    Leave
+    /// The picture has travelled long enough: the rest follows.
+    /// The viewer covers the files, or is gone.
+    Faded
+    /// Long enough since a click opened the viewer: the next click is meant for it.
+    Calm
+    /// Zoom the picture around a point of the window, `by` times.
+    Closer { by: f32, x: f32, y: f32 }
+    Pan { dx: f32, dy: f32 }
+    /// The hand took the picture, and moved it this far since.
+    Grab
+    PanTo { x: f32, y: f32 }
+    /// The zoom keys: closer, further, or whole with 0.
+    ZoomKey { way: i32 }
+    Step { by: i64 }
+    TogglePlay
+    Seek { ratio: f32 }
+    /// Jump this many seconds ahead, or back.
+    Skip { by: f64 }
+    Mute
+    Do { act: Act }
+    /// AirDrop just this file, whatever is selected.
+    SendOne { path: str }
+    Into { paths: Vec<str>, to: str }
+    Undo
+    HideToast
+    Pin { path: str }
+    PickFolder
+    /// Look into a folder without pinning it.
+    Peek { path: str }
+    Unpin { path: str }
+    CloseFolder { path: str }
+    ClearFolders
+    /// To the Trash. `dirs` says that there are folders among them, which always asks.
+    Discard { paths: Vec<str>, dirs: bool = false }
+    /// Files or folders dropped on the sidebar, see `State.dropped`.
+    Dropped { row: u64, paths: Vec<str>, dirs: bool }
+    FinderTrash
+    AllowTrash
+    Guard { path: str, what: GuardKind }
+    Show { path: str }
+    SideScroll { dy: f32 }
+    /// The button went down on a row of the sidebar that can move, it moved, and it came up. Escape lets go.
+    Take { row: str }
+    Drag { y: f32 }
+    Land
+    LetGo
+    Fold { id: u64 }
+    /// A press on the row of a group: it shows on the right, and once there it folds.
+    OpenGroup { id: u64 }
+    /// Shows the folders inside one of the sidebar, or hides them.
+    FoldFolder { path: str }
+    /// A new group, for a folder or for none. Its row comes with the name ready to type over.
+    NewGroup { path: str }
+    /// The name of a group is typed in its row. `pressed` when a double press asked for it, whose first press already did what it does.
+    NameGroup { id: u64, pressed: bool }
+    NameTyped { change: ui.FieldChange }
+    /// That name is done, or goes back to what it was. A new group goes then.
+    NameDone { what: IconOf, keep: bool }
+    /// The name of a space is typed in its place in the row. The first press of a double one may have just gone there.
+    NameSpace { id: u64, pressed: bool }
+    /// Whether a space shows only photos, video and sound.
+    MediaOnly { id: u64, on: bool }
+    /// Make a real folder in `dir` for a group that has none.
+    BackGroup { id: u64, dir: str }
+    /// Put a folder in a group, or on its own with 0.
+    Join { path: str, id: u64 }
+    DropGroup { id: u64 }
+    /// Go to a space by its place in the row, or so many further.
+    ToSpace { at: u64 }
+    StepSpace { by: i64 }
+    /// Back to the folder that was on screen before, or forward again.
+    StepPlace { by: i64 }
+    /// The same gesture does one or the other: over the sidebar it changes the space, over the files the folder.
+    Side { x: f32, by: i64 }
+    /// The `+` in the row of spaces.
+    AskNew
+    /// Goes to a space that is not made yet. `MakeSpace` makes it, and `CancelSpace` takes it back.
+    AskSpace
+    SpaceName { text: str }
+    /// The field can take the keyboard only once it is drawn, and nothing tells when. So it is asked a few times.
+    TypeName { tries: u64 }
+    MakeSpace
+    CancelSpace
+    PickTheme { id: u64 }
+    /// As `read_theme` reads it; empty takes it off.
+    SetTheme { id: u64, text: str }
+    /// Take a space away, after a question if it holds something.
+    RemoveSpace { id: u64 }
+    DropSpace { id: u64 }
+    AddToSpace { path: str, id: u64 }
+    PickIcon { what: IconOf }
+    /// Empty is the usual icon of a group.
+    SetIcon { what: IconOf, emoji: str }
+    /// A folder open for now is no longer on disk.
+    Gone { path: str }
+    SetLive { path: str, on: bool, then: Then }
+    PickThen { path: str }
+    ThenMove { path: str, to: str }
+    MoveOther { paths: Vec<str> }
+    Settle
+    /// Something that happened in the preview window.
+    Peeked { msg: Msg }
+    /// Go on in the main window with the file of the preview.
+    InStrays
+    /// Everything in the Trash, after a question.
+    EmptyTrash
+    OnShelf { act: ShelfAct }
+    Allow
+    /// Show the welcome again, and what was decided there. Without `live` the switches were never seen.
+    Welcome
+    Welcomed { live: Option<u64> }
+}
+
+@derive(Copy, Eq) pub struct Spot { pub x: f32 = 0.0, pub y: f32 = 0.0 }
+
+pub struct Folder {
+    pub path: str
+    pub name: str
+    pub icon: str
+    pub count: u64 = 0
+    /// The group it is in, or 0.
+    pub group: u64 = 0
+    /// Added by the user, so it can also be removed.
+    pub pinned: bool = false
+    /// Open for now: it leaves with Clear, and its files stay out of All Files.
+    pub temp: bool = false
+    /// Guard: its files stay out of All Files.
+    pub hide: bool = false
+    /// Guard: deleting inside it asks first.
+    pub ask: bool = false
+    /// New files here open the panel, and then this happens by itself.
+    pub live: bool = false
+    pub then: Then = .Show
+    pub then_to: str = ""
+    /// The folders right inside it, and whether the sidebar shows them.
+    pub steps: Vec<str> = []
+    pub open: bool = false
+}
+
+/// Something that can be taken back: where files went, and the folder made for them.
+pub struct Past { pub trips: Vec<Trip>, pub made: str = "" }
+
+/// A short word about what just happened.
+pub struct Toast { pub text: str = "", pub undo: bool = false, pub no: u64 = 0 }
+
+/// The video or sound open in the viewer.
+@derive(Copy) pub struct Clip {
+    pub open: bool = false
+    /// macOS cannot play it.
+    pub bad: bool = false
+    pub playing: bool = false
+    pub frame: bool = false
+    pub at: f64 = 0.0
+    pub duration: f64 = 0.0
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+}
+
+/// What was asked for the preview. `shown` once the files themselves are there, without their neighbours.
+pub struct Look { pub no: u64, pub paths: Vec<str>, pub since: i64, pub shown: bool = false }
+
+pub struct State {
+    pub lang: Lang = .En
+    pub lib: Library
+    pub sync: Sync
+    pub folders: Vec<Folder>
+    /// The groups of the sidebar, and what it shows above the line from top to bottom: a group by its number, a folder by its path.
+    pub groups: Vec<SideGroup> = [SideGroup { id: HOME, name: "" }]
+    pub tops: Vec<str> = []
+    /// Every space in the order of the row, and which one is on screen. See `spaces.blood`.
+    pub spaces: Vec<Space> = [Space { media: true }]
+    pub space: u64 = 0
+    /// Which page the sidebar is at, and the pages it left a moment ago. See `Page`.
+    pub turn: i64 = 0
+    pub left: Vec<Page> = []
+    /// When it last went to another page.
+    pub turned_at: i64 = 0
+    /// The space from where a new one was asked for, by its number.
+    pub draft_from: u64 = 1
+    /// The cards on its form.
+    pub cards: ui.ImageId = ui.ImageId.none()
+    /// What this Mac is called, without its model.
+    pub mac: str = ""
+    /// The row of the sidebar under a press, by the same names, and whether it moved: then it is being dragged.
+    pub held_row: str = ""
+    pub dragging: bool = false
+    pub drag_y: f32 = 0.0
+    pub query: Query
+    /// Positions in `lib.files` of what the grid shows, good for library revision `rev`.
+    pub shown: Vec<u32> = []
+    priv rev: u64 = 0
+    pub total: u64 = 0
+    /// Media Only waits while a file is on screen that it would leave out, until another folder comes.
+    pub lifted: bool = false
+    /// How many files it leaves out here, when nothing else is left.
+    pub left_out: u64 = 0
+    /// The folders above the files, and the way to the one on screen from its folder in the sidebar.
+    pub subs: Vec<Sub> = []
+    pub trail: Vec<str> = []
+    /// What a project shows instead. See `tree.blood`.
+    pub tree: Tree = Tree {}
+    /// The apps on this Mac that open folders, and the pictures of folders: every back, every front, and the papers.
+    pub apps: Vec<str> = []
+    pub folds: Vec<ui.ImageId> = []
+    /// The group or space whose name is being typed.
+    pub naming: Naming = Naming {}
+    /// The folders seen in this space before the one on screen, and those that Back left, the nearest last in both.
+    /// The group on screen, which is All Files with only its folders. Then `query.folder` is empty.
+    pub in_group: u64 = 0
+    /// The one that the last press on its row folded or unfolded: a second press is about its name.
+    pub turned: u64 = 0
+    pub behind: Vec<Seen> = []
+    pub ahead: Vec<Seen> = []
+    /// What the disk says lies right inside `inside_of`. The library does not know of folders without files.
+    pub inside: Vec<str> = []
+    pub inside_of: str = ""
+    /// The folder the arrow keys are on, while they are above the files.
+    pub on_folder: Option<u64> = .None
+    /// The folder just left upwards. The keys go on it once it shows: one without files waits for the disk.
+    priv came: str = ""
+
+    pub want: f32 = 170.0
+    /// Rows with details instead of thumbnails.
+    pub list: bool = false
+    /// The file under the pointer. The app keeps this itself: `hover_within` forgets it for one frame each
+    /// time the wheel turns, which made its label blink at the end of a scroll.
+    pub over: Option<u64> = .None
+    pub spot: Spot = Spot {}
+    pub now: i64 = 0
+    pub zones: Vec<Zone> = []
+    pub scroll: f32 = 0.0
+    pub win_w: f32 = 1080.0
+    pub win_h: f32 = 720.0
+
+    /// Selection by path, so it survives files coming and going.
+    pub picked: Set<str> = Set.new()
+    /// The file that arrow keys start from and the viewer shows.
+    pub cursor: str = ""
+    pub cursor_at: u64 = 0
+    priv anchor: u64 = 0
+
+    pub selecting: bool = false
+    /// The rectangle being drawn: its first corner moves with the files, the other one stays under the pointer.
+    pub banding: bool = false
+    pub band_from: Spot = Spot {}
+    pub band_to: Spot = Spot {}
+    /// What was selected before it.
+    priv band_base: Set<str> = Set.new()
+    /// Positions in `shown` of the files the viewer can show: it skips the rest.
+    pub reel: Vec<u64> = []
+
+    /// The tile pressed inside a larger selection: it becomes the only one if no drag follows.
+    pub held: Option<u64> = .None
+    /// What Command-Z takes back, latest last.
+    pub undo: Vec<Past> = []
+    /// Folders of the sidebar that are in the Trash.
+    pub lost: Vec<Lost> = []
+    pub toast: Toast = Toast {}
+    pub side_scroll: f32 = 0.0
+    /// The menu that is open, and its number. The bridge says which of these was chosen.
+    pub offered: Vec<MenuItem> = []
+    pub menu_no: u64 = 0
+
+    /// The Trash folder.
+    pub trash: str = ""
+    /// The preview window, while there is one: a state of its own, so the main window stays as it was.
+    pub peek: Vec<State> = []
+    /// This is that state, and these are its files, in the order they came.
+    pub alone: bool = false
+    pub guests: Vec<str> = []
+    /// The folder they were found in, or empty.
+    pub base: str = ""
+    /// What was asked for the preview and is still being found.
+    pub looking: Option<Look> = .None
+    pub look_no: u64 = 0
+    /// Its window can close.
+    pub done: bool = false
+    /// How large it opened.
+    pub open_w: f32 = 0.0
+    pub open_h: f32 = 0.0
+    /// The main window was wanted at some point. A file opened from Finder does not need it.
+    pub main_on: bool = false
+    /// Just started, and macOS has not said yet whether it was to show a file.
+    pub starting: bool = false
+    /// The file to show once the library is there.
+    pub sought: str = ""
+    /// The welcome was shown once, and whether it shows now.
+    pub welcomed: bool = false
+    pub welcoming: bool = false
+    /// macOS asks for less movement.
+    pub calm: bool = false
+    pub shelf: Shelf = Shelf {}
+    pub settling: Vec<Settling> = []
+    /// Where Strays itself just put files, and the folders it is putting some in, one entry per errand.
+    pub own: Set<str> = Set.new()
+    pub quiet: Vec<Vec<str>> = []
+    pub home: str = ""
+
+    pub viewing: bool = false
+    /// Goes up with each step, so what waits for calm starts waiting again.
+    pub step_no: u64 = 0
+    pub clip: Clip = Clip {}
+    pub muted: bool = false
+    /// A click just opened the viewer: a second one right after belongs to a double click.
+    pub fresh: bool = false
+    /// The viewer is fading in, over the files.
+    pub opening: bool = false
+    /// The viewer is closed, and still fading out over the files.
+    pub closing: bool = false
+    /// The zoom changed in one step, so it is shown on its way. Fingers and drags are followed exactly.
+    pub glide: bool = false
+    /// The picture's zoom, and how far it was moved from the centre.
+    pub zoom: f32 = 1.0
+    pub pan: Spot = Spot {}
+    /// Where it was when the hand took it.
+    pub pan_from: Spot = Spot {}
+
+    pub tiles: Pics
+    pub large: Pics
+    /// Home was allowed, so a folder that still cannot be read was refused in System Settings.
+    pub home_allowed: bool = false
+    /// The save timer fired.
+    pub save_due: bool = false
+    /// Something changed since the last save.
+    pub unsaved: bool = false
+    pub todo: Vec<Task> = []
+    pub fd: i32 = -1
+    /// Steps left of the development script, see `script.blood`.
+    pub script: Vec<str> = []
+    pub script_due: bool = false
+    /// What the script answers to questions.
+    pub answer: bool = false
+    pub named: str = ""
+}
+
+pub fn State.new(move folders: Vec<Folder>, lang: Lang) -> State {
+    for f in mut folders { if f.system() { f.group = HOME } }
+    let s = State {
+        lang, folders: move folders, lib: Library.new(), sync: Sync {}, query: Query {}
+        tiles: Pics.new(200), large: Pics.new(5)
+    }
+    s.arrange()
+    s
+}
+
+/// How people call a folder: by its name in the sidebar when it is there.
+pub fn State.place_name(s: State, dir: str) -> str {
+    if group_of(dir) is .Some(id) { return if s.group(id) is .Some(i) { s.group_name(i) } else { "" } }
+    for f in s.everywhere() { if f.path == dir { return f.name.clone() } }
+    if dir == s.home { return s.home_name() }
+    if dir == s.trash { return tr(s.lang, .TrashPlace) }
+    std.path.file_name(dir) ?? dir.clone()
+}
+
+/// The home folder goes by the name of this Mac.
+pub fn State.home_name(s: State) -> str { if s.group(HOME) is .Some(i) { if !s.groups[i].name.is_empty() { return s.groups[i].name.clone() } }; if s.mac.is_empty() { tr(s.lang, .HomePlace) } else { s.mac.clone() } }
+
+/// How much things may move.
+pub fn State.pace(s: State) -> ui.MotionPref { if s.calm { .Reduced } else { .Full } }
+
+pub fn State.in_trash(s: State) -> bool { !s.trash.is_empty() && s.query.folder == s.trash }
+/// The PDF on screen, if that is what the viewer shows.
+pub fn State.is_pdf_open(s: State) -> bool { s.in_sight() && is_pdf(s.cursor) }
+/// Only folders of this space: the notice names them.
+pub fn State.has_notice(s: State) -> bool {
+    if s.in_trash() { return false }
+    for f in s.folders { if s.sync.blocked.contains(f.path) { return true } }
+    false
+}
+pub fn State.grid(s: State) -> Grid { s.grid_in(s.win_w, s.win_h) }
+pub fn State.grid_in(s: State, w: f32, h: f32) -> Grid {
+    if s.in_tree() { return tree_grid(grid_for(w, h, 0, s.want, s.has_notice(), true, s.has_foot()), s.tree.rows.len()) }
+    grid_for(w, h, s.shown.len(), s.want, s.has_notice(), s.list, s.has_foot(), s.subs.len())
+}
+
+/// The folder of the sidebar that the one on screen belongs to: itself, the nearest around it, or the home folder.
+pub fn State.stand(s: State) -> str {
+    let best = ""
+    for f in s.folders { if is_under(s.query.folder, f.path) && f.path.len() > best.len() { best = f.path.clone() } }
+    if best.is_empty() && !s.home.is_empty() && is_under(s.query.folder, s.home) && !s.in_trash() { best = s.home.clone() }
+    if best.is_empty() { s.query.folder.clone() } else { best }
+}
+/// It shows what was read from the home folder, which nobody watches.
+pub fn State.from_home(s: State) -> bool { !s.home.is_empty() && s.stand() == s.home }
+
+/// Every folder from the one in the sidebar to the one on screen, or none when that is the same.
+priv fn State.find_trail(s: State) -> Vec<str> {
+    let base = s.stand()
+    let here = s.query.folder.clone()
+    if s.alone || here.is_empty() || base == here || s.in_trash() { return [] }
+    let out: Vec<str> = [base.clone()]
+    let end = base.len()
+    while end < here.len() {
+        end += 1
+        while end < here.len() && here.byte(end) != '/' { end += 1 }
+        out.push(here[..end].clone())
+    }
+    out
+}
+/// The path at the bottom: from All Files, which is "", down to the folder on screen.
+pub fn State.path(s: State) -> Vec<str> {
+    if s.in_trash() { return [s.trash.clone()] }
+    let out: Vec<str> = [""]
+    let around = s.group_around()
+    if !around.is_empty() { out.push(around) }
+    for p in s.trail { out.push(p.clone()) }
+    if s.trail.is_empty() && !s.query.folder.is_empty() { out.push(s.query.folder.clone()) }
+    out
+}
+/// The group that the place on screen lies in, or is, as a place. Not the one of this Mac, nor one with a folder of its own: those are in the path.
+priv fn State.group_around(s: State) -> str {
+    if s.in_group != 0 { return group_place(s.in_group) }
+    let here = s.stand()
+    if here.is_empty() { return "" }
+    for f in s.folders {
+        if f.path != here || f.temp || f.group == 0 || f.group == HOME { continue }
+        if s.group(f.group) is .Some(i) { if s.groups[i].path.is_empty() { return group_place(f.group) } }
+    }
+    ""
+}
+/// How much the Trash holds, whatever a search leaves out.
+pub fn State.trash_count(s: State) -> u64 {
+    let n: u64 = 0
+    if !s.trash.is_empty() { for f in s.lib.files { if is_under(s.lib.dirs[f.dir.to_u64()], s.trash) { n += 1 } } }
+    n
+}
+/// The bar at the bottom: while selecting, and always in a Trash with something in it.
+pub fn State.has_foot(s: State) -> bool { s.selecting || (s.in_trash() && !s.shown.is_empty()) }
+pub fn State.path_at(s: State, i: u64) -> str { s.lib.path_of(s.shown[i].to_u64()) }
+
+/// Looks at the library again after it or the query changed. Selection and viewer follow their files.
+pub fn State.refresh(mut s: State, force: bool = false) {
+    if !force && s.rev == s.lib.rev { return }
+    s.tend_tree()
+    let tree = s.in_tree()
+    s.rev = s.lib.rev
+    // It may have left meanwhile.
+    if s.in_group != 0 && s.group(s.in_group) is .None { s.in_group = 0 }
+    let hidden: Vec<str> = []
+    // A folder open for now adds nothing to All Files, and neither does the home folder.
+    let roots: Vec<str> = []
+    for f in s.folders { if !f.temp { roots.push(f.path.clone()) } }
+    // A guard counts in every space.
+    for f in s.everywhere() { if f.hide { hidden.push(f.path.clone()) } }
+    let all = roots.clone()
+    if s.in_group != 0 { roots = [f.path.clone() for f in s.folders if !f.temp && f.group == s.in_group] }
+    s.query.roots = roots.clone()
+    if !s.trash.is_empty() { hidden.push(s.trash.clone()) }
+    s.query.hidden = hidden.clone()
+    let media = !s.alone && !s.in_trash() && !s.lifted && s.project().is_empty() && s.spaces[s.space].media
+    s.query.media = media
+    s.over = .None
+    // For the library no folders means all of them, but an empty space has nothing to show.
+    let bare = roots.is_empty()
+    s.shown = if s.alone { s.guest_list() } else if bare && s.query.folder.is_empty() { [] } else { s.lib.select(s.query) }
+    s.total = if all.is_empty() { 0 } else { s.lib.count(Query { roots: move all, hidden: hidden.clone(), media }) }
+    s.left_out = if media && s.shown.is_empty() && s.query.text.is_empty() && !(bare && s.query.folder.is_empty()) { s.lib.count(Query { folder: s.query.folder.clone(), roots, hidden: hidden.clone() }) } else { 0 }
+    let before: str = if s.on_folder is .Some(i) { if i < s.subs.len() { s.subs[i].path.clone() } else { "" } } else { s.came.clone() }
+    let more: Vec<str> = if s.inside_of == s.query.folder { s.inside.clone() } else { [] }
+    s.subs = if s.alone || s.in_trash() { [] } else { s.lib.subfolders(s.query, more) }
+    if tree { s.lay_tree() }
+    s.on_folder = s.sub_at(before)
+    if s.on_folder.is_some() { s.came = "" }
+    s.trail = s.find_trail()
+    for f in mut s.folders { f.count = s.lib.count(Query { folder: f.path.clone(), hidden: hidden.clone(), media, whole: true }) }
+    let steps = s.lib.steps([f.path.clone() for f in s.folders], hidden)
+    for i in 0..s.folders.len() { s.folders[i].steps = steps[i].clone() }
+    if !s.picked.is_empty() {
+        let still: Set<str> = Set.new()
+        for i in 0..s.shown.len() { let p = s.path_at(i); if s.picked.contains(p) { let _ = still.insert(p) } }
+        s.picked = move still
+    }
+    s.reel = [i for i in 0..s.shown.len() if s.can_show(i)]
+    if s.cursor.is_empty() { s.scroll = s.grid().clamp(s.scroll); return }
+    let found = false
+    if s.lib.find(s.cursor) is .Some(ix) {
+        for i in 0..s.shown.len() { if s.shown[i].to_u64() == ix { s.cursor_at = i; found = true; break } }
+    }
+    if !found {
+        // The file is gone: the viewer moves on to the one that took its place.
+        if s.reel.is_empty() || !s.viewing {
+            s.cursor = ""
+            s.viewing = false
+        } else {
+            set_cursor(mut s, s.reel[std.num.min<u64>(s.reel_at(), s.reel.len() - 1)])
+        }
+    }
+    s.scroll = s.grid().clamp(s.scroll)
+}
+
+/// Where a folder is among those above the files.
+pub fn State.sub_at(s: State, path: str) -> Option<u64> {
+    for i in 0..s.subs.len() { if s.subs[i].path == path { return .Some(i) } }
+    .None
+}
+
+/// Whether the viewer can show the file at `i`. What was opened from Finder it always takes.
+pub fn State.can_show(s: State, i: u64) -> bool { s.alone || opens_here(s.lib.files[s.shown[i].to_u64()].name, s.kind_at(i)) }
+
+/// Where the cursor is among the files the viewer can show, or where the next of them is.
+pub fn State.reel_at(s: State) -> u64 {
+    let lo: u64 = 0
+    let hi = s.reel.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if s.reel[mid] < s.cursor_at { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+fn State.guest_list(s: State) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for p in s.guests { if s.lib.find(p) is .Some(i) { out.push(i.to_u32()) } }
+    out
+}
+
+priv fn set_cursor(mut s: State, at: u64) {
+    s.glide = false
+    s.closing = false
+    s.on_folder = .None
+    s.came = ""
+    s.cursor_at = at
+    s.cursor = s.path_at(at)
+    s.step_no += 1
+    unzoom(mut s)
+}
+
+/// Selects tile `at` and nothing else.
+pub fn State.pick_only(mut s: State, at: u64) {
+    s.picked = Set.new()
+    let _ = s.picked.insert(s.path_at(at))
+    s.anchor = at
+    set_cursor(mut s, at)
+}
+
+/// Moves the cursor to a file without changing the selection.
+pub fn State.point_at(mut s: State, at: u64) { set_cursor(mut s, at) }
+
+/// Selects tile `at`: alone, together with what was selected, or as the end of a range.
+/// While selecting, only clicks add and remove files, so walking to a file leaves the selection as it is.
+pub fn State.select(mut s: State, at: u64, extend: bool, toggle: bool) {
+    if at >= s.shown.len() { return }
+    let path = s.path_at(at)
+    if extend && !s.cursor.is_empty() {
+        if !s.selecting { s.picked = Set.new() }
+        let a = std.num.min<u64>(std.num.min<u64>(s.anchor, at), s.shown.len() - 1)
+        let b = std.num.min<u64>(std.num.max<u64>(s.anchor, at), s.shown.len() - 1)
+        for i in a..b + 1 { let _ = s.picked.insert(s.path_at(i)) }
+    } else if toggle {
+        if !s.picked.remove(path) { let _ = s.picked.insert(path) }
+        s.anchor = at
+    } else if !s.selecting {
+        s.pick_only(at)
+        return
+    }
+    set_cursor(mut s, at)
+}
+
+/// Starts selecting, or ends it and lets the files go.
+priv fn set_selecting(mut s: State, on: bool) {
+    if on == s.selecting { return }
+    s.selecting = on
+    s.banding = false
+    s.held = .None
+    // A file that was only looked at is not a selection yet.
+    if !on || s.picked.len() < 2 { s.picked = Set.new() }
+    s.scroll = s.grid().clamp(s.scroll)
+}
+
+/// Whether a drag from this point of the window draws a rectangle. From a selected file it carries the
+/// selection, and outside of selecting any file is carried.
+pub fn State.may_band(s: State, from: Spot) -> bool {
+    let g = s.grid()
+    if s.viewing || from.y < g.top - g.head || from.y > g.top + g.view_h || s.sub_under(from.x, from.y).is_some() { return false }
+    match s.file_at(from.x, from.y) { .Some(i) => s.selecting && !s.picked.contains(s.path_at(i)), .None => true }
+}
+
+/// Selects what the rectangle touches, on top of what was selected before it.
+priv fn reband(mut s: State) {
+    let g = s.grid()
+    let picked = s.band_base.clone()
+    for i in s.files_in(s.band_from, Spot { x: s.band_to.x, y: s.band_to.y - g.top + s.scroll }) { let _ = picked.insert(s.path_at(i)) }
+    s.picked = move picked
+}
+
+/// How far the list should move by itself, while the rectangle is held above or below it.
+pub fn State.band_pull(s: State) -> f32 {
+    if !s.banding { return 0.0 }
+    let g = s.grid()
+    let past: f32 = if s.band_to.y < g.top { s.band_to.y - g.top } else { std.num.max<f32>(s.band_to.y - g.top - g.view_h, 0.0) }
+    g.clamp(s.scroll + std.num.clamp<f32>(past * 0.3, -24.0, 24.0)) - g.clamp(s.scroll)
+}
+
+/// Where a new folder for these files goes: where they all are, or else the folder on screen.
+fn State.new_place(s: State, paths: [str]) -> str {
+    if paths.len() > 0 {
+        let first = std.path.parent(paths[0]) ?? ""
+        let same = true
+        for p in paths { if (std.path.parent(p) ?? "") != first { same = false } }
+        if same { return first }
+    }
+    if !s.query.folder.is_empty() && !s.in_trash() { return s.query.folder.clone() }
+    if paths.len() > 0 { if s.home_of(paths[0]) is .Some(f) { return f.path.clone() } }
+    for f in s.everywhere() { if f.system() { return f.path.clone() } }
+    s.home.clone()
+}
+
+/// The files an action applies to: the one in the viewer, or the selection in grid order.
+pub fn State.targets(s: State) -> Vec<str> {
+    if s.viewing { return [s.cursor.clone()] }
+    let out: Vec<str> = []
+    if s.picked.is_empty() { return out }
+    for i in 0..s.shown.len() {
+        let p = s.path_at(i)
+        if s.picked.contains(p) { out.push(p) }
+    }
+    out
+}
+
+/// "beach.jpg", or "3 files".
+pub fn State.what(s: State, paths: [str]) -> str {
+    if paths.len() == 1 { return std.path.file_name(paths[0]) ?? paths[0].clone() }
+    "${paths.len()} ${tr(s.lang, .Files)}"
+}
+
+fn say(mut s: State, move text: str, undo: bool) { s.toast = Toast { text, undo, no: s.toast.no + 1 } }
+
+priv fn unzoom(mut s: State) { s.zoom = 1.0; s.pan = Spot {} }
+
+/// Changes the picture's zoom and keeps the point (x, y) of the window where it is.
+priv fn zoom_to(mut s: State, zoom: f32, x: f32, y: f32) {
+    let to = std.num.clamp<f32>(zoom, 1.0, 12.0)
+    if to <= 1.01 { unzoom(mut s); return }
+    let at = s.stage()
+    let (cx, cy) = (x - at.x - at.w / 2.0, y - at.y - at.h / 2.0)
+    let k = to / s.zoom
+    s.pan = Spot { x: cx - (cx - s.pan.x) * k, y: cy - (cy - s.pan.y) * k }
+    s.zoom = to
+    pan_to(mut s, s.pan.x, s.pan.y)
+}
+
+/// Moves the picture, never past its own edges.
+priv fn pan_to(mut s: State, x: f32, y: f32) {
+    let own = s.shape(s.cursor)
+    let (w, h) = s.room()
+    let base = fit_in(own.w, own.h, w, h)
+    let most_x = std.num.max<f32>((base.w * s.zoom - w) / 2.0, 0.0)
+    let most_y = std.num.max<f32>((base.h * s.zoom - h) / 2.0, 0.0)
+    s.pan = Spot { x: std.num.clamp<f32>(x, 0.0 - most_x, most_x), y: std.num.clamp<f32>(y, 0.0 - most_y, most_y) }
+}
+
+/// Opens the file under the cursor as a click does.
+priv fn open_it(mut s: State) {
+    if s.cursor.is_empty() || s.cursor_at >= s.shown.len() { return }
+    if opens_here(s.cursor, s.kind_at(s.cursor_at)) {
+        if !s.viewing { fade_in(mut s) }
+        s.viewing = true
+        s.fresh = true
+        unzoom(mut s)
+    } else {
+        // Other apps refuse to open what is in the Trash.
+        let app: str = if s.alone { "" } else { s.lib.app_for(s.cursor) }
+        s.todo.push(if s.in_trash() { .Reveal { path: s.cursor.clone() } } else if app.is_empty() { .Open { path: s.cursor.clone() } } else { .OpenIn { paths: [s.cursor.clone()], app } })
+    }
+}
+
+/// Trashing asks first for whole folders, and inside a folder that has that guard. Deleting always asks, and so does
+/// throwing away what is in the Trash already.
+priv fn throw_away(mut s: State, move paths: Vec<str>, delete: bool, dirs: bool = false) {
+    paths = s.loose(paths)
+    if paths.is_empty() { return }
+    let guarded = false
+    let forever = delete
+    if !s.trash.is_empty() { for p in paths { if is_under(p, s.trash) { forever = true } } }
+    for f in s.everywhere() { if f.ask { for p in paths { if is_under(p, f.path) { guarded = true } } } }
+    let l = s.lang
+    let what: str = if dirs && paths.len() > 1 { "${paths.len()} ${tr(l, .Items)}" } else { s.what(paths) }
+    if forever {
+        let ask = Question { title: tr(l, .AskDelete), info: "$what. ${tr(l, .NoWayBack)}", ok: tr(l, .Delete) }
+        s.todo.push(.Run { errand: .Delete { paths, bin: s.trash.clone() }, ask: .Some(ask) })
+    } else if guarded || dirs {
+        let held = if dirs { s.held_in(paths) } else { 0 }
+        let ask = Question { title: tr(l, .AskTrash), info: "$what${if held > 0 { holding_text(l, held) } else { "" }}.${if guarded { " ${tr(l, .Protected)}" } else { "" }}", ok: tr(l, .Trash) }
+        s.todo.push(.Run { errand: .Trash { paths }, ask: .Some(ask) })
+    } else {
+        s.todo.push(.Run { errand: .Trash { paths }, ask: .None })
+    }
+}
+
+/// Everything in the Trash goes, also what a search leaves out, so the question says how much that is.
+priv fn empty_trash(mut s: State) {
+    if s.trash.is_empty() { return }
+    let n = s.trash_count()
+    let l = s.lang
+    let what = if n == 0 { tr(l, .AllItems) } else { "$n ${tr(l, if n == 1 { .OneItem } else { .Items })}. ${tr(l, .AllItems)}" }
+    s.todo.push(.Run { errand: .Empty { bin: s.trash.clone() }, ask: .Some(Question { title: tr(l, .AskEmpty), info: "$what ${tr(l, .NoWayBack)}", ok: tr(l, .EmptyTrash) }) })
+}
+
+/// Takes in what a worker did: something to undo, and a word about it.
+pub fn State.finished(mut s: State, move o: Outcome) {
+    if !s.quiet.is_empty() { let _ = s.quiet.remove(0) ?? [] }
+    // Its event may come later, and must not look like a file that arrived.
+    for t in o.trips { if s.home_of(t.to).is_some() && s.lib.find(t.to) is .None { let _ = s.own.insert(t.to.clone()) } }
+    if o.deed == .Grouped {
+        if o.made.is_empty() && o.trips.is_empty() { say(mut s, tr(s.lang, .NoFolder), false); return }
+        // The grid shows files, so the sidebar is where a new folder can be seen, and dropped on.
+        if o.group == 0 || !(s.back_group(o.group, o.made) || s.back_elsewhere(o.group, o.made)) { s.folders.push(Folder { temp: true, ..own_folder(o.made) }) }
+        s.arrange()
+        s.todo.push(.Folders)
+        s.refresh(true)
+    }
+    if o.deed == .AppSet {
+        if o.failed > 0 { say(mut s, "${std.path.file_name(o.made) ?? ""}: ${tr(s.lang, .NotWritten)}", false); return }
+        s.lib.set_app(o.made, o.app)
+        if !o.app.is_empty() { say(mut s, "${s.place_name(o.made)} → ${o.app}", false) }
+        s.refresh(true)
+        return
+    }
+    if o.deed == .Undone && !o.made.is_empty() { s.unback(o.made); s.forget(o.made); close_folders(mut s) { f => f.path == o.made } }
+    if o.deed == .Deleted { let_go(mut s, o.trips) }
+    s.follow_folders(o)
+    if o.trips.is_empty() && !o.made.is_empty() {
+        let name = std.path.file_name(o.made) ?? ""
+        say(mut s, "$name ${tr(s.lang, if o.deed == .Grouped { .Created } else { .Deleted })}", o.deed == .Grouped)
+        if o.deed == .Grouped { remember(mut s, Past { trips: [], made: o.made.clone() }) }
+    }
+    if !o.trips.is_empty() {
+        let what = s.what([t.from.clone() for t in o.trips])
+        let where_to = std.path.file_name(std.path.parent(o.trips[0].to) ?? "") ?? ""
+        for f in s.everywhere() { if (std.path.parent(o.trips[0].to) ?? "") == f.path { where_to = f.name.clone() } }
+        s.shelf_follow(o, where_to)
+        let can_undo = o.deed is .Moved | .Grouped | .Trashed
+        let text = match o.deed {
+            .Moved | .Grouped => "$what → $where_to"
+            .Trashed => "$what → ${tr(s.lang, .TrashPlace)}"
+            .Deleted => "$what ${tr(s.lang, .Deleted)}"
+            .AppSet => ""
+            .Undone => "$what ${tr(s.lang, .PutBack)}"
+        }
+        say(mut s, text, can_undo)
+        if can_undo { remember(mut s, Past { trips: o.trips.clone(), made: o.made.clone() }) }
+    }
+    if o.failed > 0 {
+        let undo = s.toast.undo && !o.trips.is_empty()
+        let (many, one, why): (Text, Text, Text) = if o.deed == .Deleted { (.Items, .OneItem, .NotDeleted) } else { (.Files, .OneFile, .Failed) }
+        say(mut s, "${o.failed} ${tr(s.lang, if o.failed == 1 { one } else { many })}: ${tr(s.lang, why)}", undo)
+    }
+}
+
+/// What is gone for good can no longer be put back.
+priv fn let_go(mut s: State, trips: Vec<Trip>) {
+    let gone: Set<str> = Set.new()
+    for t in trips { let _ = gone.insert(t.from.clone()) }
+    let kept: Vec<Past> = []
+    for past in s.undo {
+        let left = [Trip { from: t.from.clone(), to: t.to.clone() } for t in past.trips if !gone.contains(t.to)]
+        if !left.is_empty() || (past.trips.is_empty() && !past.made.is_empty()) { kept.push(Past { trips: move left, made: past.made.clone() }) }
+    }
+    s.undo = move kept
+}
+
+priv fn remember(mut s: State, move past: Past) {
+    if s.undo.len() >= 50 { let _ = try s.undo.remove(0) }
+    s.undo.push(past)
+}
+
+/// Opens one file in the viewer, from its own folder.
+pub fn State.look_at(mut s: State, path: str) {
+    s.viewing = false
+    set_selecting(mut s, false)
+    let holds = s.space_for(path)
+    s.query.text = ""
+    s.on_folder = .None
+    s.lifted = false
+    s.turn_to(if !holds.is_empty() { holds } else if is_under(path, s.home) && !s.home.is_empty() { s.home.clone() } else { "" })
+    requery(mut s)
+    if s.query.media && s.lib.find(path) is .Some(ix) {
+        if !s.shown.contains(ix.to_u32()) { s.lifted = true; s.refresh(true) }
+    }
+    for i in 0..s.shown.len() {
+        if s.path_at(i) != path { continue }
+        s.select(i, false, false)
+        s.scroll = s.reveal(i, s.scroll)
+        open_it(mut s)
+        s.fresh = false
+        break
+    }
+}
+
+/// Adds a folder to the sidebar and goes there: pinned, or open for now.
+priv fn add_folder(mut s: State, path: str, pinned: bool) {
+    s.leave_draft(false)
+    if path == s.home { go(mut s, path); return }
+    // Anything wider would bring in system files.
+    if path == "/" || is_under(s.home, path) { say(mut s, tr(s.lang, .TooWide), false); return }
+    let known = false
+    for f in mut s.folders {
+        if f.path != path { continue }
+        known = true
+        if pinned && f.temp { f.temp = false; f.pinned = true }
+    }
+    if !known { s.folders.push(Folder { pinned, temp: !pinned, ..own_folder(path) }) }
+    s.inherit(path)
+    s.arrange()
+    s.todo.push(.Folders)
+    go(mut s, path)
+}
+
+/// Takes folders open for now out of the sidebar.
+priv fn close_folders(mut s: State, gone: |Folder| -> bool) {
+    let left = false
+    let here = s.stand()
+    for f in s.folders { if f.temp && gone(f) && f.path == here { left = true } }
+    s.folders.retain { f => !(f.temp && gone(f)) }
+    s.todo.push(.Folders)
+    if left { go(mut s, "") } else { s.refresh(true) }
+    side_to(mut s, s.side_scroll)
+}
+
+fn go(mut s: State, folder: str) {
+    // The Trash is not a folder of the space.
+    let to_trash = !s.trash.is_empty() && folder == s.trash
+    if folder != s.place() && !s.in_trash() && !to_trash && !s.alone {
+        s.behind.push(s.seen())
+        s.ahead.clear()
+        if s.behind.len() > SEEN_KEPT { let _ = try s.behind.remove(0) }
+    }
+    show_place(mut s, folder)
+}
+
+/// A folder that was on screen, and how far it was scrolled.
+@derive(Eq, Show) pub struct Seen { pub place: str, pub scroll: f32 = 0.0 }
+priv const SEEN_KEPT: u64 = 50
+priv fn State.seen(s: State) -> Seen { Seen { place: s.place(), scroll: s.scroll } }
+/// The place on screen: a folder, a group, or "" for All Files.
+pub fn State.place(s: State) -> str { if s.in_group != 0 { group_place(s.in_group) } else { s.query.folder.clone() } }
+/// A group as a place. No folder is called so, as they all start with a slash.
+pub fn group_place(id: u64) -> str { "group:$id" }
+pub fn group_of(place: str) -> Option<u64> { if place.starts_with("group:") { (try std.num.parse_u64(place["group:".len()..])).ok() } else { .None } }
+
+/// Whether this space still has the folder.
+fn State.has_place(s: State, place: str) -> bool {
+    if group_of(place) is .Some(id) { return s.group(id).is_some() }
+    if place.is_empty() || (!s.home.is_empty() && is_under(place, s.home)) { return true }
+    for f in s.folders { if is_under(place, f.path) { return true } }
+    false
+}
+
+/// Back or forward through the folders seen in this space. Back first leaves the viewer, and leaves the Trash too.
+priv fn step_place(mut s: State, by: i64) {
+    if s.alone || s.welcoming || s.drafting() { return }
+    if s.viewing { if by < 0 { fade_out(mut s) }; return }
+    if s.in_trash() { if by < 0 { let at = s.space; s.to_space(at) }; return }
+    loop {
+        let to: Option<Seen> = if by < 0 { try s.behind.pop() } else { try s.ahead.pop() }
+        let .Some(to) = to else { return }
+        // It may have left meanwhile.
+        if !s.has_place(to.place) || to.place == s.place() { continue }
+        let here = s.seen()
+        if by < 0 { s.ahead.push(here) } else { s.behind.push(here) }
+        s.query.text = ""
+        show_place(mut s, to.place)
+        s.scroll = s.grid().clamp(to.scroll)
+        return
+    }
+}
+
+/// Shows a folder, without a word about the one before.
+fn show_place(mut s: State, folder: str) {
+    // The sidebar stays in reach while a file shows.
+    s.viewing = false
+    set_selecting(mut s, false)
+    // The form for a new space waits in the row.
+    if s.drafting() && !folder.is_empty() && folder == s.trash { s.leave_draft(false) }
+    s.lifted = false
+    s.turn_to(folder)
+    if s.in_trash() { s.todo.push(.ListTrash) }
+    if s.from_home() { s.todo.push(.ListHome) }
+    if !folder.is_empty() && !s.in_trash() { s.todo.push(.ListInside) }
+    s.doubt_tree()
+    // A folded group shows only the folder on screen, so the rows may be others now.
+    side_to(mut s, s.side_scroll)
+    requery(mut s)
+}
+
+/// Starts again with this folder, whatever was being searched.
+priv fn enter_folder(mut s: State, path: str) {
+    s.query.text = ""
+    go(mut s, path)
+}
+
+/// Goes to the folder around this one, with the arrow keys on the one it leaves.
+priv fn go_up(mut s: State) {
+    if s.place().is_empty() || s.in_trash() { return }
+    let from = s.query.folder.clone()
+    let path = s.path()
+    enter_folder(mut s, path[path.len() - 2])
+    s.on_folder = s.sub_at(from)
+    if s.on_folder is .Some(i) { s.scroll = s.reveal_sub(i, 0.0) } else { s.came = from }
+}
+
+/// The arrow keys among the folders above the files. Past the last row they go down to the files.
+priv fn walk_folders(mut s: State, at: u64, dx: i64, dy: i64) {
+    let g = s.grid()
+    let n = s.subs.len()
+    let to = at.to_i64() + dx + dy * g.fold_cols.to_i64()
+    if to >= 0 && to < n.to_i64() {
+        s.on_folder = .Some(to.to_u64())
+    } else if dy > 0 && at / g.fold_cols + 1 < g.fold_rows() {
+        // The last row may be shorter.
+        s.on_folder = .Some(n - 1)
+    } else if to > 0 && !s.shown.is_empty() {
+        s.select(0, false, false)
+        s.scroll = s.grid().reveal(0, s.scroll)
+        return
+    }
+    if s.on_folder is .Some(i) { s.scroll = g.reveal_folder(i, s.scroll) }
+}
+
+/// Scrolls the sidebar until the row that is being named is whole.
+priv fn show_naming(mut s: State) {
+    for r in s.side() {
+        if !(r.what is .Group { .. }) || !s.names_row(r.what) { continue }
+        side_to(mut s, std.num.min<f32>(std.num.max<f32>(s.side_scroll, r.y + r.h - side_room(s.win_h)), r.y))
+    }
+}
+priv fn side_to(mut s: State, y: f32) { s.side_scroll = std.num.clamp<f32>(y, 0.0, side_most(s.side(), s.win_h)) }
+
+pub fn State.kind_at(s: State, i: u64) -> Kind { s.lib.files[s.shown[i].to_u64()].kind }
+fn is_clip_kind(k: Kind) -> bool { k is .Video | .Audio }
+pub fn State.is_stale(s: State) -> bool { s.rev != s.lib.rev }
+pub fn State.is_video(s: State) -> bool { s.is_clip() && s.kind_at(s.cursor_at) == .Video }
+/// Pictures zoom here; a PDF does it by itself.
+pub fn State.can_zoom(s: State) -> bool { s.viewing && s.cursor_at < s.shown.len() && s.kind_at(s.cursor_at) == .Photo }
+pub fn State.is_clip(s: State) -> bool {
+    s.in_sight() && is_clip_kind(s.kind_at(s.cursor_at))
+}
+
+fn step(mut s: State, by: i64) {
+    let n = s.reel.len().to_i64()
+    if n == 0 { return }
+    let to = s.reel_at().to_i64() + by
+    if to < 0 || to >= n { return }
+    s.select(s.reel[to.to_u64()], false, false)
+    s.scroll = s.reveal(s.cursor_at, s.scroll)
+}
+
+priv fn requery(mut s: State) {
+    s.scroll = 0.0
+    s.picked = Set.new()
+    s.cursor = ""
+    s.on_folder = .None
+    s.came = ""
+    s.refresh(true)
+}
+
+pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Wake | .Frame => {}
+        .Script => s.script_due = true
+        .Save => s.save_due = true
+        .Go { folder } => go(mut s, folder)
+        .Enter { path } => enter_folder(mut s, path)
+        .Up => { if !s.alone && !s.drafting() { go_up(mut s) } }
+        .Find { text } => { if text != s.query.text { s.query.text = text; requery(mut s) } }
+        .FocusSearch => s.todo.push(.FocusSearch)
+        .SortBy { sort } => {
+            s.query.sort = sort
+            s.todo.push(.Keep)
+            let picked = s.picked.clone()
+            requery(mut s)
+            // Another order is no reason to start selecting again.
+            if s.selecting { s.picked = move picked }
+        }
+        .Layout { list } => {
+            s.list = list
+            s.over = .None
+            s.todo.push(.Keep)
+            s.scroll = if s.cursor.is_empty() { 0.0 } else { s.reveal(s.cursor_at, 0.0) }
+        }
+        .Zoom { want } => {
+            s.want = std.num.clamp<f32>(want, TILE_MIN, TILE_MAX)
+            s.todo.push(.Keep)
+            s.scroll = if s.cursor.is_empty() { s.grid().clamp(s.scroll) } else { s.reveal(s.cursor_at, s.scroll) }
+        }
+        .Scroll { dy } => {
+            let to = s.grid().clamp(s.scroll + dy)
+            // At either end nothing moves, so nothing on screen may change.
+            if to != s.scroll { s.scroll = to; s.over = .None; if s.banding { reband(mut s) } }
+        }
+        .Over { at, x, y } => {
+            // The wheel reports the pointer again where it was; only a real move counts.
+            if s.spot != (Spot { x, y }) { s.spot = Spot { x, y }; s.over = at }
+        }
+        .Press { at, extend, toggle, again } => {
+            s.held = .None
+            if again || at >= s.shown.len() { return }
+            if extend || toggle {
+                // More than one file is a selection, and what can be done with it shows below.
+                if !s.selecting { s.selecting = true; s.banding = false }
+                s.select(at, extend, toggle)
+                return
+            }
+            s.held = .Some(at)
+            // It may be the start of a drag of the whole selection.
+            if !(s.picked.len() > 1 && s.picked.contains(s.path_at(at))) { s.select(at, false, false) }
+        }
+        .Release { at } => {
+            let held = s.held
+            s.held = .None
+            if held != .Some(at) || at >= s.shown.len() { return }
+            s.select(at, false, false)
+            open_it(mut s)
+        }
+        .Tap { at } => match s.file_at(at.x, at.y) {
+            .Some(i) => { if s.selecting { s.select(i, false, true) } }
+            // While selecting, a click beside the files must not lose the selection.
+            .None => { if !s.selecting { s.picked = Set.new(); s.cursor = ""; s.on_folder = .None; s.came = "" } }
+        }
+        .Move { dx, dy, extend } => {
+            if s.in_tree() { s.walk_tree(dx, dy, extend); return }
+            if s.on_folder is .Some(i) { if !s.selecting { walk_folders(mut s, i, dx, dy); return } }
+            // From the first row of files, or with none, up is where the folders are.
+            let high = s.shown.is_empty() || (dy < 0 && !s.cursor.is_empty() && s.cursor_at < s.grid().cols)
+            if high && !extend && !s.selecting && !s.subs.is_empty() {
+                let g = s.grid()
+                let i = if s.shown.is_empty() { 0 } else { std.num.min<u64>((g.fold_rows() - 1) * g.fold_cols + s.cursor_at * g.fold_cols / g.cols, s.subs.len() - 1) }
+                s.picked = Set.new()
+                s.cursor = ""
+                s.on_folder = .Some(i)
+                s.scroll = g.reveal_folder(i, s.scroll)
+                return
+            }
+            if s.shown.is_empty() { return }
+            if s.cursor.is_empty() {
+                s.select(0, false, false)
+            } else {
+                let to = s.cursor_at.to_i64() + dx + dy * s.grid().cols.to_i64()
+                if to >= 0 && to < s.shown.len().to_i64() { s.select(to.to_u64(), extend, false) }
+            }
+            s.scroll = s.grid().reveal(s.cursor_at, s.scroll)
+        }
+        .SelectAll => {
+            s.picked = Set.new()
+            for i in 0..s.shown.len() { let _ = s.picked.insert(s.path_at(i)) }
+            s.selecting = true
+        }
+        .SelectNone => s.picked = Set.new()
+        .Selecting { on } => set_selecting(mut s, on)
+        .PickCursor => { if s.cursor_at < s.shown.len() && !s.cursor.is_empty() { s.select(s.cursor_at, false, true) } }
+        .Band { from, to } => {
+            if !s.banding {
+                if !s.may_band(from) { return }
+                s.held = .None
+                s.over = .None
+                if !s.selecting { s.picked = Set.new() }
+                s.band_base = s.picked.clone()
+                s.band_from = Spot { x: from.x, y: from.y - s.grid().top + s.scroll }
+                s.banding = true
+                s.selecting = true
+            }
+            s.band_to = to
+            reband(mut s)
+        }
+        .BandPull => {
+            let by = s.band_pull()
+            if by != 0.0 { s.scroll = s.grid().clamp(s.scroll + by); reband(mut s) }
+        }
+        .BandEnd => s.banding = false
+        .Group => {
+            let paths = s.targets()
+            if paths.is_empty() || s.in_trash() { return }
+            let dir = s.new_place(paths)
+            s.todo.push(.NameFolder { paths, dir })
+        }
+        .NewFolder => { if !s.in_trash() { let dir = s.new_place([]); s.todo.push(.NameFolder { paths: [], dir }) } }
+        .MoveSome { x, y, w } => { let paths = s.targets(); if !paths.is_empty() { s.todo.push(.MoveMenu { paths, win: if s.alone { .Peek } else { .Main }, x, y, w }) } }
+        .View => {
+            if s.in_tree() { if s.on_folder is .Some(i) { let path = s.subs[i].path.clone(); s.unfold(path); return } }
+            if s.on_folder is .Some(i) { enter_folder(mut s, s.subs[i].path.clone()); return }
+            if s.shown.is_empty() { return }
+            if s.cursor.is_empty() && !to_reel(mut s) { s.select(0, false, false) }
+            open_it(mut s)
+            s.fresh = false
+        }
+        .Unfold { path } => s.unfold(path)
+        .OpenIn { paths, app } => s.todo.push(.OpenIn { paths, app })
+        .ChooseApp { path, app } => { let dir = s.app_place(path); s.todo.push(.Run { errand: .SetApp { dir, app }, ask: .None }) }
+        .OpenIt => {
+            if s.in_tree() { if s.on_folder is .Some(i) { let path = s.subs[i].path.clone(); s.unfold(path); return } }
+            if s.on_folder is .Some(i) { enter_folder(mut s, s.subs[i].path.clone()); return }
+            if s.shown.is_empty() { return }
+            if s.cursor.is_empty() { s.select(0, false, false) }
+            open_it(mut s)
+        }
+        .Calm => s.fresh = false
+        .Faded => { s.opening = false; s.closing = false }
+        .Leave => {
+            if s.alone { s.done = true } else { fade_out(mut s) }
+        }
+        .Closer { by, x, y } => { if s.can_zoom() { s.glide = true; zoom_to(mut s, s.zoom * by, x, y) } }
+        .Pan { dx, dy } => { s.glide = false; pan_to(mut s, s.pan.x - dx, s.pan.y - dy) }
+        .Grab => { s.glide = false; s.pan_from = s.pan }
+        .PanTo { x, y } => pan_to(mut s, s.pan_from.x + x, s.pan_from.y + y)
+        .ZoomKey { way } => {
+            if s.is_pdf_open() { s.todo.push(.PdfZoom { way }); return }
+            if !s.can_zoom() { return }
+            s.glide = true
+            if way == 0 { unzoom(mut s); return }
+            let at = s.stage()
+            zoom_to(mut s, if way > 0 { s.zoom * 1.5 } else { s.zoom / 1.5 }, at.x + at.w / 2.0, at.y + at.h / 2.0)
+        }
+        .Close => {
+            if s.dragging { s.let_go(); return }
+            if s.alone {
+                s.done = true
+            } else if s.viewing {
+                fade_out(mut s)
+            } else if s.selecting {
+                set_selecting(mut s, false)
+            } else if !s.query.text.is_empty() {
+                s.query.text = ""
+                requery(mut s)
+            } else {
+                s.picked = Set.new()
+                s.on_folder = .None
+                s.came = ""
+            }
+        }
+        .Step { by } => step(mut s, by)
+        .TogglePlay => {
+            if s.clip.open { s.todo.push(.PlaySet { on: !s.clip.playing }) }
+        }
+        .Seek { ratio } => {
+            if s.clip.open { s.todo.push(.PlaySeek { seconds: ratio.to_f64() * s.clip.duration }) }
+        }
+        .Skip { by } => {
+            if s.clip.open { s.todo.push(.PlaySeek { seconds: std.num.clamp<f64>(s.clip.at + by, 0.0, std.num.max<f64>(s.clip.duration, 0.0)) }) }
+        }
+        .Mute => s.todo.push(.PlayMute { on: !s.muted })
+        .Do { act } => {
+            let paths = s.targets()
+            // The arrows may be on a folder. Whole folders never go for good from here, only to the Trash.
+            if act is .Trash | .Delete && paths.is_empty() && !s.selecting {
+                if s.on_folder is .Some(i) { if i < s.subs.len() { throw_away(mut s, [s.subs[i].path.clone()], false, true) } }
+                return
+            }
+            if paths.is_empty() { return }
+            if act is .Trash | .Delete { throw_away(mut s, move paths, act == .Delete); return }
+            s.todo.push(match act {
+                .Open => .Open { path: paths[0].clone() }
+                .Reveal => .Reveal { path: paths[0].clone() }
+                .Copy => .Copy { paths }
+                .AirDrop => .AirDrop { paths }
+                .Move | .Trash | .Delete => .MoveOut { paths }
+            })
+        }
+        .EmptyTrash => empty_trash(mut s)
+        .SendOne { path } => s.todo.push(.AirDrop { paths: [path] })
+        .Into { paths, to } => {
+            // Nothing goes into itself, nor where it is already.
+            let paths = s.loose([p.clone() for p in paths if !is_under(to, p)])
+            if !paths.is_empty() { s.todo.push(.Run { errand: .Move { paths, to }, ask: .None }) }
+        }
+        .Undo => {
+            if (try s.undo.pop()).ok() is .Some(past) { s.todo.push(.Run { errand: .Undo { trips: past.trips.clone(), made: past.made.clone() }, ask: .None }) }
+        }
+        .HideToast => {
+            s.toast.text = ""
+            // Its last file left, and the time to take that back is over.
+            if s.alone && s.shown.is_empty() { s.done = true }
+        }
+        .Peeked { msg } => {
+            // What can be undone is remembered in one place.
+            if msg is .Undo { on(mut s, .Undo, mut cmds); return }
+            if s.peek.is_empty() { return }
+            on(mut s.peek[0], move msg, mut cmds)
+            if s.peek[0].done {
+                // What it asked for last still counts.
+                s.todo.append_move(std.mem.take(mut s.peek[0].todo))
+                s.peek.clear()
+            }
+        }
+        .InStrays => { if !s.cursor.is_empty() { s.todo.push(.InStrays { path: s.cursor.clone(), dir: s.base.clone() }); s.done = true } }
+        .Pin { path } => add_folder(mut s, path, true)
+        .Peek { path } => add_folder(mut s, path, false)
+        .PickFolder => s.todo.push(.PickFolder)
+        .Unpin { path } => {
+            // It stays at hand until it is closed. What it did as a pinned folder ends here.
+            for f in mut s.folders { if f.path == path && f.pinned { f = Folder { temp: true, count: f.count, ..own_folder(path) } } }
+            s.arrange()
+            s.todo.push(.Folders)
+            s.refresh(true)
+        }
+        .CloseFolder { path } => close_folders(mut s) { f => f.path == path }
+        .ClearFolders => close_folders(mut s) { _f => true }
+        .Discard { paths, dirs } => { if !paths.is_empty() { throw_away(mut s, move paths, false, dirs) } }
+        .Dropped { row, paths, dirs } => s.dropped(row, move paths, dirs, mut cmds)
+        .FinderTrash => s.todo.push(.FinderTrash)
+        .AllowTrash => {
+            // The Trash has two locks: the sandbox, which the home folder opens, and Full Disk Access.
+            if s.home_allowed { s.todo.push(.AllowTrash) } else { s.todo.push(.Allow); s.todo.push(.ListTrash) }
+        }
+        .Guard { path, what } => {
+            for f in mut s.folders {
+                if f.path != path { continue }
+                if what == .Hide { f.hide = !f.hide } else { f.ask = !f.ask }
+            }
+            s.share_rules(path)
+            s.todo.push(.Folders)
+            s.refresh(true)
+        }
+        .SetLive { path, on, then } => {
+            for f in mut s.folders { if f.path == path { f.live = on; f.then = then } }
+            s.share_rules(path)
+            s.todo.push(.Folders)
+            s.refresh(true)
+        }
+        .PickThen { path } => s.todo.push(.PickThen { path })
+        .ThenMove { path, to } => {
+            for f in mut s.folders { if f.path == path { f.live = true; f.then = .Move; f.then_to = to.clone() } }
+            s.share_rules(path)
+            s.todo.push(.Folders)
+            s.refresh(true)
+        }
+        .MoveOther { paths } => s.todo.push(.MoveOut { paths })
+        .Settle => s.settle()
+        .OnShelf { act } => s.on_shelf(act)
+        .Show { path } => s.todo.push(.Reveal { path })
+        .SideScroll { dy } => side_to(mut s, s.side_scroll + dy)
+        .Take { row } => { s.held_row = row.clone(); s.dragging = false }
+        .Drag { y } => { if !s.held_row.is_empty() { s.dragging = true; s.drag_y = y } }
+        .Land => {
+            if s.slot(s.drag_y) is .Some(slot) { s.land(slot) }
+            s.let_go()
+            side_to(mut s, s.side_scroll)
+        }
+        .LetGo => s.let_go()
+        .OpenGroup { id } => {
+            let .Some(i) = s.group(id) else { return }
+            let there = s.in_group == id
+            s.turned = if there { id } else { 0 }
+            if there || s.groups[i].shut { s.groups[i].shut = !s.groups[i].shut; s.todo.push(.Keep) }
+            if there { side_to(mut s, s.side_scroll) } else { go(mut s, group_place(id)) }
+        }
+        .Fold { id } => {
+            if s.group(id) is .Some(i) { s.groups[i].shut = !s.groups[i].shut }
+            s.todo.push(.Keep)
+            side_to(mut s, s.side_scroll)
+        }
+        .FoldFolder { path } => {
+            for f in mut s.folders { if f.path == path { f.open = !f.open } }
+            s.todo.push(.Keep)
+            side_to(mut s, s.side_scroll)
+        }
+        .NewGroup { path } => { if !s.alone && !s.welcoming && !s.drafting() && !s.in_trash() { s.new_group(path); show_naming(mut s) } }
+        .NameGroup { id, pressed } => {
+            if pressed && s.turned == id { if s.group(id) is .Some(i) { s.groups[i].shut = !s.groups[i].shut } }
+            s.turned = 0
+            s.name_group(id)
+            show_naming(mut s)
+        }
+        .NameTyped { change } => { let _ = s.naming.field.apply_change(change) }
+        .NameSpace { id, pressed } => {
+            if pressed && s.now - s.turned_at < 600_000_000 || s.alone || s.welcoming { return }
+            s.name_space(id)
+        }
+        .MediaOnly { id, on } => {
+            let .Some(at) = s.space_at(id) else { return }
+            s.spaces[at].media = on
+            s.todo.push(.Keep)
+            if at != s.space { return }
+            s.lifted = false
+            // Folders may come or go too.
+            if !s.query.folder.is_empty() && !s.in_trash() { s.todo.push(.ListInside) }
+            if s.viewing { s.refresh(true) } else { requery(mut s) }
+        }
+        .NameDone { what, keep } => { if s.names(what) { s.end_name(keep); side_to(mut s, s.side_scroll) } }
+        .BackGroup { id, dir } => {
+            let real: str = if s.group(id) is .Some(i) { if s.groups[i].path.is_empty() { folder_name(s.groups[i].name) } else { "" } } else { "" }
+            if !dir.is_empty() && !real.is_empty() { s.todo.push(.Run { errand: .FolderFor { group: id, dir, name: real }, ask: .None }) }
+        }
+        .Join { path, id } => s.join_group(path, id)
+        .DropGroup { id } => { s.drop_group(id); side_to(mut s, s.side_scroll) }
+        .ToSpace { at } => { if !s.alone && !s.welcoming { s.to_space(at) } }
+        .StepSpace { by } => s.step_space(by)
+        .StepPlace { by } => step_place(mut s, by)
+        .Side { x, by } => { if x < SIDE_W { s.step_space(by) } else { step_place(mut s, by) } }
+        .MoreOf { at } => s.todo.push(.SubMenu { at })
+        .AskNew => s.todo.push(.NewMenu)
+        .AskSpace => { if !s.alone && !s.welcoming { s.start_space() } }
+        .SpaceName { text } => { if s.drafting() { s.spaces[s.space].name = text.clone() } }
+        .TypeName { tries } => {
+            // Once there is a name, the field has it. That of a group or a space starts with one.
+            if s.drafting() && s.spaces[s.space].name.is_empty() || s.naming.what.is_some() {
+                if tries > 0 { cmds.focus(if s.naming.what is .Some(what) { s.typed_field(what) } else { s.name_field() }) }
+                if tries < NAME_TRIES { cmds.after(std.time.millis(60), .TypeName { tries: tries + 1 }) }
+            }
+        }
+        .CancelSpace => s.leave_draft(true)
+        .PickTheme { id } => s.todo.push(.PickTheme { id })
+        .SetTheme { id, text } => s.set_theme(id, text)
+        .MakeSpace => s.make_space()
+        .RemoveSpace { id } => { if s.ask_drop(id) is .Some(ask) { s.todo.push(.AskDrop { id, ask }) } else { s.drop_space(id) } }
+        .DropSpace { id } => s.drop_space(id)
+        .AddToSpace { path, id } => s.add_to_space(path, id)
+        .PickIcon { what } => {
+            if s.names(what) { s.end_name(true) }
+            s.todo.push(.PickIcon { what })
+        }
+        .SetIcon { what, emoji } => s.set_icon(what, emoji)
+        .Gone { path } => { s.forget(path); close_folders(mut s) { f => f.path == path } }
+        .Allow => s.todo.push(.Allow)
+        .Welcome => { if !s.welcoming { s.to_space(0); s.welcoming = true; s.todo.push(.Welcome) } }
+        .Welcomed { live } => end_welcome(mut s, live)
+    }
+}
+
+/// Puts the cursor on a file the viewer can show: the one it is on, or the next of them. False when there is none.
+priv fn to_reel(mut s: State) -> bool {
+    if s.reel.is_empty() { return false }
+    let at = s.reel[s.reel_at() % s.reel.len()]
+    if s.cursor.is_empty() || at != s.cursor_at { s.select(at, false, false) }
+    true
+}
+
+/// Runs a message that did not come from the window. None of these move the keyboard focus.
+pub fn send(mut st: State, move msg: Msg) {
+    let cmds = ui.Cmds<Msg>.new()
+    on(mut st, move msg, mut cmds)
+}

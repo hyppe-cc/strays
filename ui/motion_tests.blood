@@ -1,0 +1,57 @@
+/// What fades, and what must stay put.
+namespace strays
+
+priv fn with_pic(mut s: State, i: u64) {
+    if ui.ExternalSlot.new(VIDEO_SLOT) is .Some(slot) { s.tiles.map.insert(s.path_at(i), Pic { image: ui.ImageId.external(slot), own_w: 400.0, own_h: 300.0 }) }
+}
+
+priv fn press(mut s: State, i: u64) {
+    send(mut s, .Press { at: i, extend: false, toggle: false, again: false })
+    send(mut s, .Release { at: i })
+}
+
+test "the files stay under the viewer while it fades in, and not after" {
+    let s = state(40)
+    with_pic(mut s, 3)
+    let body = ui.key("root").child("edge").child("body")
+    press(mut s, 3)
+    assert s.viewing && s.opening
+    let r = rig(s)
+    assert r.scene.rect_of(body.child("files")).is_some() && r.scene.rect_of(body.child("viewer")) == .Some(s.viewer())
+    // A step does not fade anything again.
+    send(mut s, .Faded)
+    send(mut s, .Step { by: 1 })
+    let after = rig(s)
+    assert !s.opening && after.scene.rect_of(body.child("files")).is_none() && after.scene.rect_of(body.child("viewer")).is_some()
+}
+
+test "every way out of the viewer shows its file whole, and a new file does not wait for the fade" {
+    for way in [Msg.Leave, Msg.Close] {
+        let s = state(400)
+        press(mut s, 3)
+        for _i in 0..150 { send(mut s, .Step { by: 1 }) }
+        send(mut s, way.clone())
+        assert !s.viewing && !s.opening && s.closing
+        // It still shows, and the files are already there for the next click.
+        let r = rig(s)
+        let body = ui.key("root").child("edge").child("body")
+        assert r.scene.rect_of(body.child("viewer")).is_some() && r.scene.rect_of(body.child("files")).is_some()
+        let g = s.grid()
+        assert g.reveal(s.cursor_at, s.scroll) == s.scroll && s.scroll > 0.0
+        press(mut s, s.cursor_at)
+        assert s.viewing && s.opening && !s.closing
+    }
+}
+
+test "a zoom in one step glides, and dragging follows the hand" {
+    let s = state(40)
+    // Only photos zoom, and every other file here is a video.
+    with_pic(mut s, 2)
+    press(mut s, 2)
+    send(mut s, .ZoomKey { way: 1 })
+    assert s.zoom > 1.0 && s.glide
+    send(mut s, .Grab)
+    assert !s.glide
+    send(mut s, .Step { by: 1 })
+    assert s.zoom == 1.0 && !s.glide
+}

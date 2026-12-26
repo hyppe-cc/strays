@@ -1,0 +1,67 @@
+/// The form for a new space. It takes the place of the sidebar's rows until the space is made or cancelled.
+namespace strays
+
+fn draw_new_space(s: State, mut v: ui.View<Msg>) {
+    let ink = s.ink()
+    let id = s.spaces[s.space].id
+    let name: str = s.spaces[s.space].name.clone()
+    let ready = !name.trim().is_empty()
+    v.col("form", ui.Box { h: px(spaces_top(s.win_h) - SIDE_TOP) }) { mut v =>
+        v.row("cards", ui.Box { h: px(FORM_CARDS), justify: .Center }) { mut v =>
+            if !s.cards.is_none() { v.image("fan", ui.Size { w: CARDS_W, h: CARDS_H }, s.cards) }
+        }
+        v.col("words", ui.Box { h: px(FORM_WORDS), gap: 6.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+            v.text("title", tr(s.lang, .MakeSpace), v.style(ui.Style { color: .Some(rgb(ink)), font: TITLE }))
+            v.text_box("why", tr(s.lang, .NewSpaceInfo), .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(ink, 0.75)), text_align: .Some(.Center), font: NOTE }))
+        }
+        v.row("name", ui.Box { h: px(FORM_ROW), align: .Center, pad: ui.Insets { left: 7.0, top: 0.0, right: 6.0, bottom: 0.0 }, style: v.style(ui.Style { radius: ROUND_ROW, bg: .Some(veil(ink, 0.14)) }) }) { mut v =>
+            v.stack("icon", ui.Box { w: px(24.0), h: px(24.0) }) { mut v =>
+                v.button_box("hit", tr(s.lang, .ChangeIcon), .Fill, .Fill, v.style(ui.Style { font: UNSEEN, radius: ROUND_PART, bg: .Some(veil(ink, 0.06)), hover_bg: .Some(veil(ink, 0.14)), pressed_bg: .Some(veil(ink, 0.2)) }), .PickIcon { what: .Space { id } })
+                if s.spaces[s.space].emoji.is_empty() { v.system_symbol("add", "plus.square.dashed", 24.0, 15.0, 1u8, tint(rgb(ink, 0.6))) } else { draw_emoji(mut v, s.spaces[s.space].emoji, 24.0, 24.0, 15.0, 1.0) }
+            }
+            v.stack("text", ui.Box { h: .Fill }) { mut v =>
+                let font = BODY
+                let clear = rgb(ink, 0.0)
+                v.field("field", tr(s.lang, .SpaceName), name, ui.FieldSpec { h: .Fill, font: .Some(font), style: v.style(ui.Style { color: .Some(rgb(ink, if name.is_empty() { 0.5 } else { 1.0 })), caret_ink: .Some(rgb(ink)), bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), border: .Some(clear), font }) }) { move text => .SpaceName { text } }
+            }
+        }
+        v.spacer("gap", .Fill, px(FORM_GAP))
+        v.row("theme", ui.Box { h: px(FORM_ROW), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: ROUND_ROW, bg: .Some(veil(ink, 0.07)), hover_bg: .Some(veil(ink, 0.12)) }) }) { mut v =>
+            v.on_click(.PickTheme { id })
+            v.system_symbol("icon", "paintbrush.fill", 18.0, 12.0, 1u8, tint(rgb(ink, 0.7)))
+            v.text_box("label", tr(s.lang, .ChooseTheme), .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(ink)), font: BODY }))
+            if s.spaces[s.space].theme is .Some(t) {
+                v.stack("colors", ui.Box { w: px(12.0 + 6.0 * (t.colors.len() - 1).to_f32()), h: px(12.0) }) { mut v =>
+                    for i in 0..t.colors.len() {
+                        v.row("at $i", ui.Box { h: .Fill, pad: ui.Insets { left: 6.0 * i.to_f32(), top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => v.rect("dot", ui.Box { w: px(12.0), h: px(12.0), style: v.style(ui.Style { bg: .Some(rgb(t.colors[i])), corners: .Circle, border_w: 1.0, border: .Some(rgb(ink, 0.5)) }) }) }
+                    }
+                }
+            }
+        }
+        v.spacer("media gap", .Fill, px(FORM_GAP))
+        let media = s.spaces[s.space].media
+        v.row("media", ui.Box { h: px(FORM_ROW), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: ROUND_ROW, bg: .Some(veil(ink, 0.07)), hover_bg: .Some(veil(ink, 0.12)) }) }) { mut v =>
+            v.on_click(.MediaOnly { id, on: !media })
+            v.system_symbol("icon", "photo.on.rectangle", 18.0, 12.0, 1u8, tint(rgb(ink, 0.7)))
+            v.text_box("label", tr(s.lang, .MediaOnly), .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(ink)), font: BODY }))
+            v.system_symbol("mark", if media { "checkmark.circle.fill" } else { "circle" }, 18.0, 14.0, 1u8, tint(rgb(ink, if media { 1.0 } else { 0.45 })))
+        }
+        v.spacer("free", .Fill, .Fill)
+        let font = STRONG
+        v.button_box("make", tr(s.lang, .MakeIt), .Fill, px(FORM_ROW), v.style(ui.Style { radius: ROUND_ROW, text_align: .Some(.Center), font, color: .Some(rgb(ink, if ready { 1.0 } else { 0.4 })), bg: .Some(veil(ink, if ready { 0.2 } else { 0.08 })), hover_bg: .Some(veil(ink, if ready { 0.28 } else { 0.08 })), pressed_bg: .Some(veil(ink, if ready { 0.34 } else { 0.08 })) }), .MakeSpace)
+        v.button_box("cancel", tr(s.lang, .Cancel), .Fill, px(34.0), v.style(ui.Style { radius: ROUND_ROW, text_align: .Some(.Center), font: BODY, color: .Some(rgb(ink, 0.6)), hover_color: .Some(rgb(ink)), bg: .Some(veil(ink, 0.0)), hover_bg: .Some(veil(ink, 0.0)), pressed_bg: .Some(veil(ink, 0.06)) }), .CancelSpace)
+        v.spacer("end", .Fill, px(8.0))
+    }
+}
+
+/// What the page on screen holds.
+fn State.page_id(s: State) -> ui.Id { ui.key("root").child("side").child("pages").child(s.page_key()).child("all") }
+/// Where the name of a group is typed, or that of a space.
+fn State.typed_field(s: State, what: IconOf) -> ui.Id {
+    match what {
+        .Group { id } => s.page_id().child("rows").child("$id").child("row").child("name")
+        .Space { id } => ui.key("root").child("side").child("under").child("spaces").child("space $id").child("typing").child("name")
+    }
+}
+/// The field for the name, which takes the keyboard when the form comes up.
+fn State.name_field(s: State) -> ui.Id { s.page_id().child("form").child("name").child("text").child("field") }

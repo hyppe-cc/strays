@@ -1,0 +1,196 @@
+/// The row at the bottom of the sidebar: the Trash, the spaces, and the button for a new one.
+/// The one on screen has its name beside its icon, and the others make room for it.
+/// Clicks, menus and popovers look here for where each lies.
+namespace strays
+
+pub const SPACE_H: f32 = 32.0
+/// The emoji of a space, smaller than its name so the row stays quiet.
+priv const SPACE_EMOJI: f32 = 11.0
+/// The Trash without its name, and the button for a new space.
+pub const SPACE_END: f32 = 26.0
+/// How many spaces fit.
+pub const SPACES_MOST: u64 = 4
+/// Between the spaces and what is at either end.
+priv const APART: f32 = 4.0
+/// Less than this shows no name that can be read.
+priv const NAME_LEAST: f32 = 18.0
+
+/// Where one lies, from the left of the window. The last `name` of its width is for its name.
+@derive(Copy, Eq, Show) pub struct RowSpot { pub x: f32, pub w: f32, pub name: f32 = 0.0 }
+
+@derive(Eq, Show) pub struct SpaceRow {
+    /// The space that shows first.
+    pub first: u64
+    pub bin: RowSpot
+    pub spaces: Vec<RowSpot>
+    pub plus: RowSpot
+}
+
+/// Where the row starts: always at the bottom of the window.
+pub fn spaces_top(win_h: f32) -> f32 { win_h - EDGE - SPACE_H }
+/// What is above it ends here.
+pub fn side_end(win_h: f32) -> f32 { spaces_top(win_h) - 6.0 }
+
+/// The first space that shows and the one after the last, with the one on screen among them.
+pub fn spaces_shown(count: u64, on: u64) -> (u64, u64) {
+    if count <= SPACES_MOST { return (0, count) }
+    let first = std.num.min<u64>(if on > SPACES_MOST / 2 { on - SPACES_MOST / 2 } else { 0 }, count - SPACES_MOST)
+    (first, first + SPACES_MOST)
+}
+
+/// How wide a space is without its name, and the gap after it, when `n` show: the fewer, the more room.
+priv fn space_room(n: u64) -> (f32, f32) { if n < 3 { (30.0, 6.0) } else if n == 3 { (26.0, 4.0) } else { (24.0, 2.0) } }
+
+/// About how wide a name is in the row. The clicks need to know it too, and only the view can measure.
+pub fn name_width(name: str) -> f32 {
+    let out: f32 = 0.0
+    for c in name.chars() {
+        out += if c == 'i' || c == 'l' || c == 'j' || c == 't' || c == 'f' || c == 'r' || c == ' ' || c == '.' || c == 'I' { 4.2 } else if c == 'm' || c == 'w' || c == 'M' || c == 'W' { 10.6 } else if c >= 'A' && c <= 'Z' { 8.4 } else if c >= 0x2e80 { 12.5 } else { 7.1 }
+    }
+    out + 2.0
+}
+
+pub fn State.row(s: State) -> SpaceRow {
+    let (first, end) = spaces_shown(s.spaces.len(), s.space)
+    let n = end - first
+    // A name that is typed gets the whole row.
+    if s.names_space() {
+        let wide = SIDE_W - 2.0 * SIDE_PAD
+        let spaces: Vec<RowSpot> = [if i == s.space { RowSpot { x: SIDE_PAD, w: wide, name: wide - 30.0 } } else { RowSpot { x: if i < s.space { SIDE_PAD } else { SIDE_PAD + wide }, w: 0.0 } } for i in first..end]
+        return SpaceRow { first, bin: RowSpot { x: SIDE_PAD, w: 0.0 }, spaces, plus: RowSpot { x: SIDE_PAD + wide, w: 0.0 } }
+    }
+    let (one, gap) = space_room(n)
+    let binned = s.in_trash()
+    let all = n.to_f32() * (one + gap) - gap
+    let left = SIDE_W - 2.0 * SIDE_PAD - 2.0 * SPACE_END - all - 2.0 * APART
+    let name = std.num.min<f32>(name_width(if binned { tr(s.lang, .TrashPlace) } else { s.space_name(s.space) }) + 7.0, left)
+    if name < NAME_LEAST { name = 0.0 }
+    let bin = RowSpot { x: SIDE_PAD, w: SPACE_END + if binned { name } else { 0.0 }, name: if binned { name } else { 0.0 } }
+    let plus = RowSpot { x: SIDE_W - SIDE_PAD - SPACE_END, w: SPACE_END }
+    if !binned { all += name }
+    // In the middle, unless the name of the Trash needs that room.
+    let x = std.num.max<f32>(std.num.min<f32>((SIDE_W - all) / 2.0, plus.x - APART - all), bin.x + bin.w + APART)
+    let spaces: Vec<RowSpot> = []
+    for i in first..end {
+        let its: f32 = if i == s.space && !binned { name } else { 0.0 }
+        spaces.push(RowSpot { x, w: one + its, name: its })
+        x += one + its + gap
+    }
+    SpaceRow { first, bin, spaces, plus }
+}
+
+/// What is under a point of the window, if it is in the row.
+pub fn State.row_at(s: State, x: f32, y: f32) -> Option<SideWhat> {
+    if x < SIDE_PAD || x > SIDE_W - SIDE_PAD || y < spaces_top(s.win_h) || y > spaces_top(s.win_h) + SPACE_H { return .None }
+    let row = s.row()
+    if s.names_space() { return .Some(.Space { at: s.space }) }
+    if x <= row.bin.x + row.bin.w { return .Some(.Trash) }
+    for i in 0..row.spaces.len() { if x >= row.spaces[i].x && x <= row.spaces[i].x + row.spaces[i].w { return .Some(.Space { at: row.first + i }) } }
+    .Some(.NewSpace)
+}
+
+fn State.row_rect(s: State, at: RowSpot) -> ui.Rect { ui.Rect { x: at.x, y: spaces_top(s.win_h), w: at.w, h: SPACE_H } }
+
+/// Draws the row. Answers what the pointer is on when its name does not show: its middle and its name.
+fn draw_spaces(s: State, mut v: ui.View<Msg>) -> Option<(f32, str)> {
+    let over: Option<(f32, str)> = .None
+    let ink = s.ink()
+    let row = s.row()
+    v.row("spaces", ui.Box { h: px(SPACE_H), align: .Center }) { mut v =>
+        let bin = tr(s.lang, .TrashPlace)
+        let x = SIDE_PAD
+        if row_piece(s, mut v, "bin", bin, "", "trash", row.bin, SPACE_END, mut x, .Go { folder: s.trash.clone() }) { over = .Some((row.bin.x + row.bin.w / 2.0, bin)) }
+        for i in 0..row.spaces.len() {
+            let at = row.first + i
+            let name = s.space_name(at)
+            // One that is not made yet is only a dot.
+            let dot = s.spaces[at].draft && s.spaces[at].emoji.is_empty()
+            let (emoji, icon): (str, str) = if dot { ("", "circle.fill") } else { (s.space_emoji(at), "") }
+            if row_piece(s, mut v, "space ${s.spaces[at].id}", name, emoji, icon, row.spaces[i], row.spaces[i].w - row.spaces[i].name, mut x, .ToSpace { at }) { over = .Some((row.spaces[i].x + row.spaces[i].w / 2.0, name)) }
+        }
+        if s.names_space() { return }
+        v.spacer("free", .Fill, px(1.0))
+        v.stack("new", ui.Box { w: px(SPACE_END), h: px(SPACE_H) }) { mut v =>
+            v.button_box("hit", tr(s.lang, .NewItem), .Fill, .Fill, row_style(mut v, ink, false), .AskNew)
+            v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.system_symbol("icon", "plus", SPACE_END, 13.0, 1u8, tint(rgb(ink, 0.7))) }
+        }
+    }
+    over
+}
+
+/// One of them. It glides to its place and width, and `x`, where the last one ended, goes on to its end.
+/// Answers whether the pointer is on it and its whole name is not to be seen.
+priv fn row_piece(s: State, mut v: ui.View<Msg>, key: str, name: str, emoji: str, icon: str, to: RowSpot, face: f32, mut x: f32, move msg: Msg) -> bool {
+    let ink = s.ink()
+    let on = key == "bin" && s.in_trash() || !s.in_trash() && key == "space ${s.spaces[s.space].id}"
+    let left = v.spring("x $key", to.x, ui.motion.GLIDE)
+    let wide = std.num.max<f32>(v.spring("w $key", to.w, ui.motion.GLIDE), 1.0)
+    let gap = std.num.max<f32>(left - x, 0.0)
+    x += gap + wide
+    // The others leave while a name is typed.
+    if to.w == 0.0 && wide < 2.0 { x -= wide; v.spacer("to $key", px(gap), px(1.0)); return false }
+    v.spacer("to $key", px(gap), px(1.0))
+    if on && s.names_space() { type_space(s, mut v, key, emoji, wide); return false }
+    let id = v.scope_id().child(key)
+    let over = v.hover_within(id)
+    let font = NOTE
+    let short = if to.name > 0.0 { fit_end(mut v, name, font, to.name - 5.0) } else { "" }
+    v.stack(key, ui.Box { w: px(wide), h: px(SPACE_H), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        v.button_box("hit", name, .Fill, .Fill, row_style(mut v, ink, on), move msg)
+        if on && key != "bin" {
+            let id = s.spaces[s.space].id
+            v.on_input { move e => if e.kind is .Down { button, clicks } { if button == .Left && clicks == 2 { .Send(.NameSpace { id, pressed: true }) } else { .Pass } } else { .Pass } }
+        }
+        let bright: f32 = if on || over { 1.0 } else if emoji.is_empty() { 0.6 } else { 0.45 }
+        if emoji.is_empty() {
+            v.col("face", ui.Box { w: px(face), h: .Fill, align: .Center, justify: .Center }) { mut v => v.system_symbol("icon", icon, face, if icon == "trash" { 14.0 } else { 7.0 }, 1u8, tint(rgb(ink, bright))) }
+        } else {
+            draw_emoji(mut v, emoji, face, SPACE_H, SPACE_EMOJI, bright)
+        }
+        if to.name > 0.0 {
+            // It comes to light as its room opens.
+            let part = std.num.clamp<f32>((wide - face) / to.name, 0.0, 1.0)
+            v.row("name", ui.Box { w: px(face + to.name), h: .Fill, align: .Center, pad: ui.Insets { left: face - 1.0, top: 0.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { opacity: part * part, blocks_input: false }) }) { mut v =>
+                v.text("text", short, v.style(ui.Style { color: .Some(rgb(ink)), font }))
+            }
+        }
+    }
+    over && short != name
+}
+
+/// The space on screen while its name is typed: its icon, which can be changed too, the name, and a button that ends it.
+priv fn type_space(s: State, mut v: ui.View<Msg>, key: str, emoji: str, wide: f32) {
+    let ink = s.ink()
+    let what = IconOf.Space { id: s.spaces[s.space].id }
+    v.stack(key, ui.Box { w: px(wide), h: px(SPACE_H), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        v.row("typing", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 3.0, top: 0.0, right: 5.0, bottom: 0.0 }, style: typing_style(mut v, ink) }) { mut v =>
+            let on_icon = v.hover_within(v.scope_id().child("icon"))
+            v.stack("icon", ui.Box { w: px(26.0), h: px(24.0) }) { mut v =>
+                v.button_box("hit", tr(s.lang, .ChangeIcon), .Fill, .Fill, v.style(ui.Style { font: UNSEEN, radius: ROUND_PART, bg: .Some(veil(ink, 0.0)), hover_bg: .Some(veil(ink, 0.14)), pressed_bg: .Some(veil(ink, 0.2)) }), .PickIcon { what })
+                draw_emoji(mut v, emoji, 26.0, 24.0, SPACE_EMOJI, 1.0)
+            }
+            v.spacer("gap", px(5.0), px(1.0))
+            v.text_field("name", tr(s.lang, .SpaceName), s.naming.field, typing_field(mut v, ink, BODY)) { move change => .NameTyped { change } }
+            // A press anywhere else is done with it. By the time one on the icon comes up this row is gone, so it counts here.
+            v.on_input { move e => if e.kind is .Blur { .Send(if on_icon { .PickIcon { what } } else { .NameDone { what, keep: true } }) } else { .Pass } }
+            small_button(mut v, ink, "done", tr(s.lang, .Done), "checkmark", .NameDone { what, keep: true })
+        }
+    }
+}
+
+/// So few letters say more from the start than from both ends.
+priv fn fit_end(mut v: ui.View<Msg>, name: str, font: ui.Font, w: f32) -> str {
+    if v.measure_text(name, font) <= w { return name.clone() }
+    let keep = name.len()
+    while keep > 0 {
+        keep = name.floor_char_boundary(keep - 1)
+        let short: str = "${name[..keep].trim()}…"
+        if v.measure_text(short, font) <= w { return short }
+    }
+    ""
+}
+
+/// The ground of a button in the row.
+priv fn row_style(mut v: ui.View<Msg>, ink: u32, on: bool) -> ui.StyleId {
+    v.style(ui.Style { font: UNSEEN, radius: ROUND_ROW, bg: .Some(ground(ink, if on { ON } else { 0.0 })), hover_bg: .Some(ground(ink, if on { ON } else { OVER })), pressed_bg: .Some(ground(ink, DOWN)) })
+}

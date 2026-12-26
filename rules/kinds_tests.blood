@@ -1,0 +1,27 @@
+namespace strays
+
+test "kinds come from the extension, in any case" {
+    assert kind_of("IMG_1.HEIC") == .Some(.Photo)
+    assert kind_of("clip.final.mp4") == .Some(.Video)
+    assert kind_of("song.m4a") == .Some(.Audio)
+    assert kind_of("invoice.pdf") == .Some(.Doc)
+    assert kind_of("setup.dmg") == .Some(.Doc)
+}
+
+test "code and nameless files are of no kind, and what nobody put there is noise" {
+    for name in ["main.swift", "index.js", ".png", "Makefile", "data.json", "x.", "a. jpg"] { assert kind_of(name) == .None }
+    for name in [".DS_Store", "~$$letter.docx", "Icon\r", "film.mkv.crdownload", "a.part"] { assert is_noise(name) }
+    for name in ["main.swift", "part", "data.json", "Icon"] { assert !is_noise(name) }
+    assert is_media(.Audio) && !is_media(.Doc) && !is_media(.Other)
+}
+
+test "a .ts file is video only when its packets line up" {
+    let v: Vec<u8> = Vec.filled(400, 0)
+    assert !is_transport_stream(v)
+    v[0] = 0x47
+    v[188] = 0x47
+    assert !is_transport_stream(v)
+    v[376] = 0x47
+    assert is_transport_stream(v)
+    assert !is_transport_stream([])
+}

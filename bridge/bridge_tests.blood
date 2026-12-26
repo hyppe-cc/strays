@@ -1,0 +1,8 @@
+namespace strays
+
+test "paths are joined with NUL between them" {
+    assert nul_joined([]).len() == 0
+    let b = nul_joined(["/a", "/b c"])
+    assert b.len() == 7
+    assert b.view_of()[2] == 0
+}

@@ -1,0 +1,250 @@
+/// Where things go in the main window. Drawing, clicks and thumbnail loading share this arithmetic.
+namespace strays
+
+pub const SIDE_W: f32 = 220.0
+/// The strip the window buttons sit on.
+pub const BAR_H: f32 = 52.0
+pub const NOTICE_H: f32 = 48.0
+/// The translucent shell that shows around the content panel.
+pub const EDGE: f32 = 8.0
+/// The sidebar: where its rows start, a row's height, and the distance from one to the next.
+pub const SIDE_TOP: f32 = 58.0
+pub const SIDE_ROW: f32 = 32.0
+pub const SIDE_STEP: f32 = 34.0
+pub const SIDE_PAD: f32 = 10.0
+const PAD: f32 = 16.0
+const GAP: f32 = 10.0
+/// The list: a row, and the headers above the first one.
+pub const LIST_ROW: f32 = 44.0
+pub const LIST_HEAD: f32 = 28.0
+/// A row of the tree of a project.
+pub const TREE_ROW: f32 = 28.0
+/// The path of the folder on screen, always at the bottom.
+pub const TRAIL_H: f32 = 32.0
+/// The folders above the files: always a grid, whatever size and shape the files have. How high one is for its width,
+/// and, of that height, where its front starts and how much lies under its words. `strays_folder.m` paints them so.
+pub const FOLD_SHAPE: f32 = 0.75
+pub const FOLD_FRONT: f32 = 0.286
+pub const FOLD_FOOT: f32 = 0.12
+priv const FOLD_WANT: f32 = 200.0
+/// Between the last of them and the first file.
+priv const FOLD_END: f32 = 18.0
+/// The bar at the bottom while selecting.
+pub const FOOT_H: f32 = 58.0
+/// The name and the size under a tile.
+pub const LABEL_H: f32 = 40.0
+pub const TILE_MIN: f32 = 120.0
+pub const TILE_MAX: f32 = 320.0
+
+@derive(Copy, Eq, Show)
+pub struct Grid {
+    pub count: u64
+    pub cols: u64
+    /// A tile's width, its height with the name under it, and the space between two. A list is one column of wide, low tiles.
+    pub tile: f32
+    pub tall: f32
+    pub gap: f32
+    /// Top left of the first tile, in window points.
+    pub left: f32
+    pub top: f32
+    pub view_h: f32
+    /// The folders above the files, which scroll away with them: how many, in how many columns, how wide, and how much room they take.
+    pub folders: u64 = 0
+    pub fold_cols: u64 = 1
+    pub fold_w: f32 = 0.0
+    pub fold_h: f32 = 0.0
+    pub lead: f32 = 0.0
+    /// The names of the list's columns, between the folders and the first file. They stay when the folders are gone.
+    pub head: f32 = 0.0
+}
+
+/// Picks the number of columns whose tiles come closest to `want` points when they fill the row.
+pub fn grid_for(w: f32, h: f32, count: u64, want: f32, notice: bool, list: bool = false, foot: bool = false, folders: u64 = 0) -> Grid {
+    let inner = std.num.max<f32>(w - SIDE_W - EDGE - 2.0 * PAD, TILE_MIN)
+    let top = EDGE + BAR_H + if notice { NOTICE_H } else { 0.0 } + if list { LIST_HEAD } else { 0.0 }
+    let view_h = std.num.max<f32>(h - top - EDGE - TRAIL_H - if foot { FOOT_H } else { 0.0 }, 0.0)
+    let fold_cols = std.num.max<u64>(((inner + GAP) / (FOLD_WANT + GAP) + 0.5).to_u64(), 1)
+    let fold_w = (inner - GAP * (fold_cols - 1).to_f32()) / fold_cols.to_f32()
+    let fold_h = fold_w * FOLD_SHAPE
+    let lead: f32 = if folders == 0 { 0.0 } else { ((folders + fold_cols - 1) / fold_cols).to_f32() * (fold_h + GAP) - GAP + FOLD_END }
+    if list { return Grid { count, cols: 1, tile: inner, tall: LIST_ROW, gap: 0.0, left: SIDE_W + PAD, top, view_h, folders, fold_cols, fold_w, fold_h, lead, head: LIST_HEAD } }
+    let fit = ((inner + GAP) / (want + GAP) + 0.5).to_u64()
+    let cols: u64 = if fit < 1 { 1 } else { fit }
+    let tile = (inner - GAP * (cols - 1).to_f32()) / cols.to_f32()
+    Grid { count, cols, tile, tall: tile + LABEL_H, gap: GAP, left: SIDE_W + PAD, top, view_h, folders, fold_cols, fold_w, fold_h, lead }
+}
+
+/// The same place for a tree: only its rows, from the top.
+pub fn tree_grid(g: Grid, rows: u64) -> Grid {
+    Grid { count: rows, cols: 1, tile: g.tile, tall: TREE_ROW, gap: 0.0, left: g.left, top: g.top - g.head, view_h: g.view_h + g.head, fold_w: g.fold_w, fold_h: g.fold_h }
+}
+
+pub fn Grid.row_h(g: Grid) -> f32 { g.tall + g.gap }
+pub fn Grid.rows(g: Grid) -> u64 { (g.count + g.cols - 1) / g.cols }
+pub fn Grid.max_scroll(g: Grid) -> f32 {
+    std.num.max<f32>(g.lead + g.rows().to_f32() * g.row_h() + PAD - g.view_h, 0.0)
+}
+pub fn Grid.clamp(g: Grid, y: f32) -> f32 { std.num.clamp<f32>(y, 0.0, g.max_scroll()) }
+
+/// The rows on screen, as `first..end`.
+pub fn Grid.visible(g: Grid, scroll: f32) -> (u64, u64) {
+    let first = (g.past(scroll) / g.row_h()).to_u64()
+    let end = (std.num.max<f32>(scroll - g.lead + g.view_h, 0.0) / g.row_h()).to_u64() + 1
+    (std.num.min<u64>(first, g.rows()), std.num.min<u64>(end, g.rows()))
+}
+
+/// How much of the files themselves was scrolled away, and how much room the folders above them still take on screen.
+pub fn Grid.past(g: Grid, scroll: f32) -> f32 { std.num.max<f32>(scroll - g.lead, 0.0) }
+pub fn Grid.above(g: Grid, scroll: f32) -> f32 { std.num.min<f32>(std.num.max<f32>(g.lead - scroll, 0.0), g.view_h) }
+
+pub fn Grid.fold_rows(g: Grid) -> u64 { (g.folders + g.fold_cols - 1) / g.fold_cols }
+pub fn Grid.fold_step(g: Grid) -> f32 { g.fold_h + GAP }
+/// The folder under a point of the window.
+pub fn Grid.folder_at(g: Grid, x: f32, y: f32, scroll: f32) -> Option<u64> {
+    let top = g.top - g.head
+    if x < g.left || y < top || y >= top + g.above(scroll) { return .None }
+    let dy = y - top + scroll
+    let col = ((x - g.left) / (g.fold_w + GAP)).to_u64()
+    let row = (dy / g.fold_step()).to_u64()
+    if col >= g.fold_cols || x - g.left - col.to_f32() * (g.fold_w + GAP) > g.fold_w || dy - row.to_f32() * g.fold_step() > g.fold_h { return .None }
+    let i = row * g.fold_cols + col
+    if i < g.folders { .Some(i) } else { .None }
+}
+/// The button for the menu of folder `i`, in the corner of its front.
+pub fn Grid.fold_more(g: Grid, i: u64, scroll: f32) -> ui.Rect {
+    let (col, row) = ((i % g.fold_cols).to_f32(), (i / g.fold_cols).to_f32())
+    ui.Rect { x: g.left + col * (g.fold_w + GAP) + g.fold_w - FOLD_MORE - 8.0, y: g.top - g.head + row * g.fold_step() - scroll + g.fold_h * FOLD_FRONT + 8.0, w: FOLD_MORE, h: FOLD_MORE }
+}
+pub const FOLD_MORE: f32 = 22.0
+/// The nearest scroll position that shows folder `i` whole.
+pub fn Grid.reveal_folder(g: Grid, i: u64, scroll: f32) -> f32 {
+    let y = (i / g.fold_cols).to_f32() * g.fold_step()
+    if y < scroll { return g.clamp(y) }
+    if y + g.fold_h > scroll + g.view_h { return g.clamp(y + g.fold_h - g.view_h) }
+    g.clamp(scroll)
+}
+
+/// The preview inside a list's row.
+pub const LIST_PIC: f32 = 32.0
+
+/// The tile under a point of the window.
+pub fn Grid.at(g: Grid, x: f32, y: f32, scroll: f32) -> Option<u64> {
+    if x < g.left || y < g.top + g.above(scroll) || y > g.top + g.view_h { return .None }
+    let dx = x - g.left
+    let dy = y - g.top + scroll - g.lead
+    let col = (dx / (g.tile + g.gap)).to_u64()
+    let row = (dy / g.row_h()).to_u64()
+    if col >= g.cols || dx - col.to_f32() * (g.tile + g.gap) > g.tile { return .None }
+    if dy - row.to_f32() * g.row_h() > g.tall { return .None }
+    let i = row * g.cols + col
+    if i < g.count { .Some(i) } else { .None }
+}
+
+/// The tiles that a rectangle touches. Its x counts from the window's edge, its y from the top of all that scrolls.
+pub fn Grid.touched(g: Grid, a: Spot, b: Spot) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let (x0, x1) = (std.num.min<f32>(a.x, b.x) - g.left, std.num.max<f32>(a.x, b.x) - g.left)
+    let (y0, y1) = (std.num.max<f32>(std.num.min<f32>(a.y, b.y) - g.lead, 0.0), std.num.max<f32>(a.y, b.y) - g.lead)
+    if y1 < 0.0 { return out }
+    let last = std.num.min<u64>((y1 / g.row_h()).to_u64() + 1, g.rows())
+    for row in (y0 / g.row_h()).to_u64()..last {
+        // The gap under a row belongs to nobody.
+        if row.to_f32() * g.row_h() + g.tall < y0 { continue }
+        for col in 0..g.cols {
+            let x = col.to_f32() * (g.tile + g.gap)
+            let i = row * g.cols + col
+            if i < g.count && x <= x1 && x + g.tile >= x0 { out.push(i) }
+        }
+    }
+    out
+}
+
+/// The nearest scroll position that shows tile `i` whole.
+pub fn Grid.reveal(g: Grid, i: u64, scroll: f32) -> f32 {
+    let y = g.lead + (i / g.cols).to_f32() * g.row_h()
+    if y < scroll { return g.clamp(y) }
+    if y + g.row_h() > scroll + g.view_h { return g.clamp(y + g.row_h() - g.view_h) }
+    g.clamp(scroll)
+}
+
+/// What a row of the sidebar is. Folders and groups are named by their position in `State.folders` and `State.groups`,
+/// and a step, which is a folder inside one of them, by that in `Folder.steps` too.
+@derive(Copy, Eq, Show) pub enum SideWhat { All, Group { at: u64 }, Folder { at: u64 }, Step { at: u64, step: u64 }, Gap, Line, Add, Trash, Space { at: u64 }, NewSpace }
+
+/// One row, measured from the top of the part that scrolls.
+@derive(Copy, Eq, Show) pub struct SideRow {
+    pub what: SideWhat
+    pub y: f32
+    pub h: f32
+    /// Files can be dropped on it.
+    pub takes: bool = false
+}
+
+fn add_row(mut rows: Vec<SideRow>, what: SideWhat, h: f32, takes: bool = false) {
+    let y: f32 = if rows.is_empty() { 0.0 } else { rows[rows.len() - 1].y + rows[rows.len() - 1].h }
+    rows.push(SideRow { what, y, h, takes })
+}
+
+/// The form for a new space, from `SIDE_TOP` down: its cards, its words, and the rows for the name and the theme.
+pub const FORM_CARDS: f32 = 58.0
+/// The picture on top, which the bridge draws.
+pub const CARDS_W: f32 = 120.0
+pub const CARDS_H: f32 = 56.0
+pub const FORM_WORDS: f32 = 96.0
+pub const FORM_ROW: f32 = 36.0
+pub const FORM_GAP: f32 = 6.0
+
+/// How much room the rows that scroll have.
+pub fn side_room(win_h: f32) -> f32 { std.num.max<f32>(side_end(win_h) - SIDE_TOP, SIDE_STEP) }
+
+/// The furthest the sidebar scrolls.
+pub fn side_most(rows: Vec<SideRow>, win_h: f32) -> f32 {
+    let last = rows[rows.len() - 1]
+    std.num.max<f32>(last.y + last.h - side_room(win_h), 0.0)
+}
+
+/// What is under a point of the window, if it is a row of the sidebar.
+pub fn side_at(rows: Vec<SideRow>, x: f32, y: f32, win_h: f32, scroll: f32) -> Option<SideWhat> {
+    if x < SIDE_PAD || x > SIDE_W - SIDE_PAD { return .None }
+    if y < SIDE_TOP || y >= SIDE_TOP + side_room(win_h) { return .None }
+    for r in rows {
+        let top = SIDE_TOP + r.y - scroll
+        if y >= top && y < top + r.h && !(r.what is .Gap | .Line) { return .Some(r.what) }
+    }
+    .None
+}
+
+/// Left, top, width and height of each row in the window that is a folder, then of the Trash: where files can be dropped. See `State.drop_folder`.
+/// A folder scrolled out of sight keeps its place with no height.
+pub fn drop_spans(rows: Vec<SideRow>, win_h: f32, scroll: f32) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for r in rows {
+        if !r.takes { continue }
+        let top = std.num.max<f32>(SIDE_TOP + r.y - scroll, SIDE_TOP)
+        let end = std.num.min<f32>(SIDE_TOP + r.y - scroll + SIDE_ROW, SIDE_TOP + side_room(win_h))
+        for n in [SIDE_PAD, top, SIDE_W - 2.0 * SIDE_PAD, std.num.max<f32>(end - top, 0.0)] { out.push(n) }
+    }
+    for n in [SIDE_PAD, spaces_top(win_h), SPACE_END, SPACE_H] { out.push(n) }
+    out
+}
+
+/// The same for what only takes folders: the groups without one, then the whole list, which counts where no row does.
+pub fn pin_spans(rows: Vec<SideRow>, win_h: f32, scroll: f32) -> Vec<f32> {
+    let out: Vec<f32> = []
+    if rows.is_empty() { return out }
+    for r in rows {
+        if !(r.what is .Group { .. }) || r.takes { continue }
+        let top = std.num.max<f32>(SIDE_TOP + r.y - scroll, SIDE_TOP)
+        let end = std.num.min<f32>(SIDE_TOP + r.y - scroll + SIDE_ROW, SIDE_TOP + side_room(win_h))
+        for n in [SIDE_PAD, top, SIDE_W - 2.0 * SIDE_PAD, std.num.max<f32>(end - top, 0.0)] { out.push(n) }
+    }
+    for n in [SIDE_PAD, SIDE_TOP, SIDE_W - 2.0 * SIDE_PAD, side_room(win_h)] { out.push(n) }
+    out
+}
+
+/// The largest size with the shape of `w` by `h` that fits the space. Never enlarges.
+pub fn fit_in(w: f32, h: f32, space_w: f32, space_h: f32) -> ui.Size {
+    if w <= 0.0 || h <= 0.0 { return ui.Size { w: 0.0, h: 0.0 } }
+    let k = std.num.min<f32>(1.0, std.num.min<f32>(space_w / w, space_h / h))
+    ui.Size { w: w * k, h: h * k }
+}

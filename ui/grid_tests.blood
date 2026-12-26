@@ -1,0 +1,39 @@
+namespace strays
+
+test "tiles fill the row and a point finds its tile" {
+    let g = grid_for(1020.0, 700.0, 50, 160.0, false)
+    assert g.cols == 5
+    assert g.tile > 130.0 && g.tile < 190.0
+    assert g.at(g.left + 1.0, g.top + 1.0, 0.0) == .Some(0)
+    assert g.at(g.left + g.tile + 1.0, g.top + 1.0, 0.0) == .None
+    assert g.at(g.left + g.tile + g.gap + 1.0, g.top + 1.0, g.row_h()) == .Some(6)
+    // The name under a picture belongs to it.
+    assert g.at(g.left + 1.0, g.top + g.tile + LABEL_H - 1.0, 0.0) == .Some(0)
+    assert g.at(10.0, g.top + 1.0, 0.0) == .None
+}
+
+test "scrolling stops at the ends and follows the cursor" {
+    let g = grid_for(1000.0, 700.0, 50, 160.0, false)
+    assert g.clamp(-5.0) == 0.0
+    assert g.clamp(1.0e9) == g.max_scroll()
+    assert g.reveal(0, 300.0) == 0.0
+    let y = g.reveal(49, 0.0)
+    let (first, end) = g.visible(y)
+    assert first < end && end == g.rows()
+    let few = grid_for(1000.0, 700.0, 3, 160.0, true)
+    assert few.max_scroll() == 0.0 && few.visible(0.0) == (0, 1)
+    assert grid_for(100.0, 100.0, 0, 160.0, false).visible(0.0) == (0, 0)
+}
+
+test "a preview keeps its shape and is never enlarged" {
+    let s = fit_in(4000.0, 2000.0, 1000.0, 1000.0)
+    assert s.w == 1000.0 && s.h == 500.0
+    let small = fit_in(64.0, 32.0, 1000.0, 1000.0)
+    assert small.w == 64.0 && small.h == 32.0
+}
+
+test "the list is one column of rows" {
+    let g = grid_for(1000.0, 700.0, 50, 160.0, false, true)
+    assert g.cols == 1 && g.rows() == 50 && g.row_h() == LIST_ROW
+    assert g.at(g.left + 300.0, g.top + 2.0 * LIST_ROW + 1.0, 0.0) == .Some(2)
+}

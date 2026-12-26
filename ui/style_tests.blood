@@ -1,0 +1,22 @@
+namespace strays
+
+test "the files are light or dark with their space" {
+    let s = state(1)
+    assert s.tone() == Tone {}
+    s.spaces[0].theme = .Some(Theme { colors: [0xf2d5a0], look: .Light })
+    assert s.tone().light
+    s.spaces[0].theme = .Some(Theme { colors: [0xf2d5a0], look: .Dark })
+    assert !s.tone().light
+}
+
+test "words can be read dark and light" {
+    let s = state(1)
+    for look in [Shade.Light, Shade.Dark] {
+        for c in [0xf2d5a0u32, 0x3b82f6, 0xb2456e, 0x101010] {
+            s.spaces[0].theme = .Some(Theme { colors: [c], look, strength: 1.0 })
+            let k = s.tone()
+            for under in [k.ground, k.card, k.lit(k.ground), k.lit(k.card)] { assert contrast(k.ink, under) >= 4.5 }
+            for under in [k.ground, k.card] { assert contrast(k.dim, under) >= 4.5 && contrast(k.red, under) >= 4.0 }
+        }
+    }
+}
