@@ -138,9 +138,11 @@ test "clicks, drags and rectangles land on the row under them" {
     for i in 0..s.tree.rows.len() {
         assert s.file_at(g.left + 60.0, mid(g, i)) == s.tree.rows[i].file && s.sub_under(g.left + 60.0, mid(g, i)) == s.tree.rows[i].folder
     }
-    // A press on code opens it in the app of the folder, and one on a picture shows it here.
+    // A press on code shows it beside the tree, with the app of the folder for its button. One on a picture opens it large.
     click(mut r, mut s, g.left + 80.0, mid(g, 6))
-    assert s.cursor == "/u/Flock/shop/c.php" && !s.viewing && s.todo[s.todo.len() - 1] is .OpenIn { app, .. } && app == "Code"
+    assert s.cursor == "/u/Flock/shop/c.php" && !s.viewing && s.reading && s.read == s.cursor
+    send(mut s, .OpenRead)
+    assert s.todo[s.todo.len() - 1] is .OpenIn { app, .. } && app == "Code"
     // On a folder it folds.
     click(mut r, mut s, g.left + 80.0, mid(g, 0))
     assert s.tree.rows.len() == 5

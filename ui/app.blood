@@ -132,6 +132,9 @@ pub enum Msg {
     MoveSome { x: f32, y: f32, w: f32 }
     /// Look at the file here, whatever it is.
     View
+    /// Close the reader, or open what it shows in its own app.
+    CloseReader
+    OpenRead
     /// Open it as a click does: here, or in its own app.
     OpenIt
     Close
@@ -436,6 +439,14 @@ pub struct State {
     pub home: str = ""
 
     pub viewing: bool = false
+    /// The reader is open beside the files, and the file in it. That stays while the arrow keys are on a folder.
+    pub reading: bool = false
+    pub read: str = ""
+    /// What was read of it, and the file that was asked for, as it was then.
+    pub sheet: Sheet = Sheet {}
+    pub asked: Edition = Edition {}
+    /// One that macOS could not show after all.
+    pub unread: Edition = Edition {}
     /// Goes up with each step, so what waits for calm starts waiting again.
     pub step_no: u64 = 0
     pub clip: Clip = Clip {}
@@ -507,7 +518,8 @@ pub fn State.has_notice(s: State) -> bool {
     false
 }
 pub fn State.grid(s: State) -> Grid { s.grid_in(s.win_w, s.win_h) }
-pub fn State.grid_in(s: State, w: f32, h: f32) -> Grid {
+pub fn State.grid_in(s: State, all: f32, h: f32) -> Grid {
+    let w = all - s.reader_in(all)
     if s.in_tree() { return tree_grid(grid_for(w, h, 0, s.want, s.has_notice(), true, s.has_foot()), s.tree.rows.len()) }
     grid_for(w, h, s.shown.len(), s.want, s.has_notice(), s.list, s.has_foot(), s.subs.len())
 }
@@ -610,6 +622,8 @@ pub fn State.refresh(mut s: State, force: bool = false) {
         s.picked = move still
     }
     s.reel = [i for i in 0..s.shown.len() if s.can_show(i)]
+    // The viewer moves on to another file, and the reader with it.
+    if s.reading && !s.viewing && s.lib.find(s.read) is .None { s.reading = false }
     if s.cursor.is_empty() { s.scroll = s.grid().clamp(s.scroll); return }
     let found = false
     if s.lib.find(s.cursor) is .Some(ix) {
@@ -620,6 +634,7 @@ pub fn State.refresh(mut s: State, force: bool = false) {
         if s.reel.is_empty() || !s.viewing {
             s.cursor = ""
             s.viewing = false
+            if s.reading && s.lib.find(s.read) is .None { s.reading = false }
         } else {
             set_cursor(mut s, s.reel[std.num.min<u64>(s.reel_at(), s.reel.len() - 1)])
         }
@@ -634,7 +649,7 @@ pub fn State.sub_at(s: State, path: str) -> Option<u64> {
 }
 
 /// Whether the viewer can show the file at `i`. What was opened from Finder it always takes.
-pub fn State.can_show(s: State, i: u64) -> bool { s.alone || opens_here(s.lib.files[s.shown[i].to_u64()].name, s.kind_at(i)) }
+pub fn State.can_show(s: State, i: u64) -> bool { s.alone || goes_big(s.lib.files[s.shown[i].to_u64()].name, s.kind_at(i)) }
 
 /// Where the cursor is among the files the viewer can show, or where the next of them is.
 pub fn State.reel_at(s: State) -> u64 {
@@ -660,6 +675,7 @@ priv fn set_cursor(mut s: State, at: u64) {
     s.came = ""
     s.cursor_at = at
     s.cursor = s.path_at(at)
+    if s.reading { s.read = s.cursor.clone() }
     s.step_no += 1
     unzoom(mut s)
 }
@@ -710,7 +726,7 @@ priv fn set_selecting(mut s: State, on: bool) {
 /// selection, and outside of selecting any file is carried.
 pub fn State.may_band(s: State, from: Spot) -> bool {
     let g = s.grid()
-    if s.viewing || from.y < g.top - g.head || from.y > g.top + g.view_h || s.sub_under(from.x, from.y).is_some() { return false }
+    if s.viewing || from.x >= s.files_end() || from.y < g.top - g.head || from.y > g.top + g.view_h || s.sub_under(from.x, from.y).is_some() { return false }
     match s.file_at(from.x, from.y) { .Some(i) => s.selecting && !s.picked.contains(s.path_at(i)), .None => true }
 }
 
@@ -791,15 +807,17 @@ priv fn pan_to(mut s: State, x: f32, y: f32) {
 /// Opens the file under the cursor as a click does.
 priv fn open_it(mut s: State) {
     if s.cursor.is_empty() || s.cursor_at >= s.shown.len() { return }
-    if opens_here(s.cursor, s.kind_at(s.cursor_at)) {
+    let kind = s.kind_at(s.cursor_at)
+    if goes_big(s.cursor, kind) || (s.alone && opens_here(s.cursor, kind)) {
         if !s.viewing { fade_in(mut s) }
         s.viewing = true
         s.fresh = true
         unzoom(mut s)
+    } else if s.alone || is_media(kind) {
+        let path = s.cursor.clone()
+        open_away(mut s, path)
     } else {
-        // Other apps refuse to open what is in the Trash.
-        let app: str = if s.alone { "" } else { s.lib.app_for(s.cursor) }
-        s.todo.push(if s.in_trash() { .Reveal { path: s.cursor.clone() } } else if app.is_empty() { .Open { path: s.cursor.clone() } } else { .OpenIn { paths: [s.cursor.clone()], app } })
+        open_reader(mut s)
     }
 }
 
@@ -906,6 +924,7 @@ priv fn remember(mut s: State, move past: Past) {
 /// Opens one file in the viewer, from its own folder.
 pub fn State.look_at(mut s: State, path: str) {
     s.viewing = false
+    s.reading = false
     set_selecting(mut s, false)
     let holds = s.space_for(path)
     s.query.text = ""
@@ -1008,6 +1027,7 @@ priv fn step_place(mut s: State, by: i64) {
 fn show_place(mut s: State, folder: str) {
     // The sidebar stays in reach while a file shows.
     s.viewing = false
+    s.reading = false
     set_selecting(mut s, false)
     // The form for a new space waits in the row.
     if s.drafting() && !folder.is_empty() && folder == s.trash { s.leave_draft(false) }
@@ -1219,9 +1239,13 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.on_folder is .Some(i) { enter_folder(mut s, s.subs[i].path.clone()); return }
             if s.shown.is_empty() { return }
             if s.cursor.is_empty() && !to_reel(mut s) { s.select(0, false, false) }
+            // Space opens a file and closes it again, in the reader as in the viewer.
+            if s.reading && s.read == s.cursor && !is_media(s.kind_at(s.cursor_at)) { close_reader(mut s); return }
             open_it(mut s)
             s.fresh = false
         }
+        .CloseReader => close_reader(mut s)
+        .OpenRead => { if s.reading { let path = s.read.clone(); open_away(mut s, path) } }
         .Unfold { path } => s.unfold(path)
         .OpenIn { paths, app } => s.todo.push(.OpenIn { paths, app })
         .ChooseApp { path, app } => { let dir = s.app_place(path); s.todo.push(.Run { errand: .SetApp { dir, app }, ask: .None }) }
@@ -1257,6 +1281,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 fade_out(mut s)
             } else if s.selecting {
                 set_selecting(mut s, false)
+            } else if s.reading {
+                close_reader(mut s)
             } else if !s.query.text.is_empty() {
                 s.query.text = ""
                 requery(mut s)

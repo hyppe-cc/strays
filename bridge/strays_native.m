@@ -322,17 +322,41 @@ static void fit_pdf(void) {
     if (!g_pdf.autoScales) g_pdf.scaleFactor = 1.5;
 }
 
-// Keys the PDF view keeps while it has the focus: moving around, and copying selected words. The rest are the app's.
-static BOOL pdf_wants(NSEvent *e) {
-    if (e.modifierFlags & NSEventModifierFlagCommand)
-        return [e.charactersIgnoringModifiers isEqualToString:@"c"] && g_pdf.currentSelection.string.length;
+BOOL strays_moves_page(NSEvent *e) {
+    if (e.modifierFlags & NSEventModifierFlagCommand) return NO;
     switch (e.keyCode) {
         case 125: case 126: case 115: case 116: case 119: case 121: return YES;  // up, down, Home, Page Up, End, Page Down
         default: return NO;
     }
 }
 
-int32_t strays_pdf_show(uint64_t host, const uint8_t *path, uint64_t len, float x, float y, float w, float h) {
+static BOOL holds_keys(NSView *v, NSWindow *win) { return [win.firstResponder isKindOfClass:NSView.class] && [(NSView *)win.firstResponder isDescendantOf:v]; }
+
+void strays_let_keys_go(NSView *v) { if (v.window && holds_keys(v, v.window)) focus_canvas(v.window); }
+
+void strays_share_keys(NSView *v, BOOL (^wants)(NSEvent *e), void (^focus)(void)) {
+    [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *e) {
+        NSWindow *win = e.window;
+        if (is_gone(v) || !win || !holds_keys(v, win) || wants(e)) return e;
+        focus_canvas(win);
+        [NSApp postEvent:e atStart:YES];
+        // Then the arrows scroll the pages again.
+        if (focus) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            if (!is_gone(v) && win.firstResponder == strays_canvas_of(win)) focus();
+        });
+        return nil;
+    }];
+}
+
+// Keys the PDF view keeps while it has the focus: moving around, and copying selected words. The rest are the app's.
+static BOOL pdf_wants(NSEvent *e) {
+    if (e.modifierFlags & NSEventModifierFlagCommand)
+        return [e.charactersIgnoringModifiers isEqualToString:@"c"] && g_pdf.currentSelection.string.length;
+    return strays_moves_page(e);
+}
+
+int32_t strays_pdf_show(uint64_t host, const uint8_t *path, uint64_t len, int64_t stamp, uint32_t keys, float x, float y, float w, float h) {
+    static int64_t was;
     @autoreleasepool {
         NSWindow *win = strays_window(host);
         NSView *root = win.contentView;
@@ -344,26 +368,19 @@ int32_t strays_pdf_show(uint64_t host, const uint8_t *path, uint64_t len, float 
             g_pdf.displayMode = kPDFDisplaySinglePageContinuous;
             strays_pdf_tone();
             g_pdf.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-            [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *e) {
-                NSResponder *r = e.window.firstResponder;
-                if (is_gone(g_pdf) || ![r isKindOfClass:NSView.class] || ![(NSView *)r isDescendantOf:g_pdf] || pdf_wants(e)) return e;
-                NSWindow *win = e.window;
-                focus_canvas(win);
-                [NSApp postEvent:e atStart:YES];
-                // Then the arrows scroll the pages again.
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-                    if (!is_gone(g_pdf) && win.firstResponder == strays_canvas_of(win)) focus_pdf();
-                });
-                return nil;
-            }];
+            strays_share_keys(g_pdf, ^BOOL(NSEvent *e) { return pdf_wants(e); }, ^{ focus_pdf(); });
         }
         NSString *file = strays_text(path, len);
-        BOOL fresh = is_gone(g_pdf) || g_pdf.superview != root || ![file isEqualToString:g_pdf_path];
-        if (![file isEqualToString:g_pdf_path]) {
+        BOOL same = [file isEqualToString:g_pdf_path], fresh = is_gone(g_pdf) || g_pdf.superview != root || !same;
+        if (!same || stamp != was) {
             PDFDocument *doc = [[PDFDocument alloc] initWithURL:[NSURL fileURLWithPath:file]];
             if (!doc) return -1;
             g_pdf_path = file;
+            // It was written again, so people go on at the page they were on.
+            NSUInteger page = same && g_pdf.currentPage ? [g_pdf.document indexForPage:g_pdf.currentPage] : 0;
             g_pdf.document = doc;
+            if (page && page < doc.pageCount) [g_pdf goToPage:[doc pageAtIndex:page]];
+            was = stamp;
         }
         g_pdf.frame = NSMakeRect(x, root.bounds.size.height - y - h, w, h);
         if (g_pdf.superview != root) [root addSubview:g_pdf];
@@ -372,7 +389,7 @@ int32_t strays_pdf_show(uint64_t host, const uint8_t *path, uint64_t len, float 
             fit_pdf();
             PDFPage *first = [g_pdf.document pageAtIndex:0];
             [g_pdf goToDestination:[[PDFDestination alloc] initWithPage:first atPoint:NSMakePoint(0, NSMaxY([first boundsForBox:g_pdf.displayBox]))]];
-            focus_pdf();
+            if (keys) focus_pdf();
         }
         return 0;
     }
@@ -385,7 +402,7 @@ void strays_pdf_hide(uint32_t softly) {
         if (!softly) g_pdf.hidden = YES;
         return;
     }
-    if ([g_pdf.window.firstResponder isKindOfClass:NSView.class] && [(NSView *)g_pdf.window.firstResponder isDescendantOf:g_pdf]) focus_canvas(g_pdf.window);
+    strays_let_keys_go(g_pdf);
     if (softly) strays_fade(g_pdf, NO); else g_pdf.hidden = YES;
     // The page stays while it fades.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{

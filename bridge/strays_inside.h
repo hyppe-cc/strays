@@ -11,6 +11,10 @@ NSWindow *strays_shelf_window(void);  // the live panel, while it shows
 NSWindow *strays_intro_window(void);  // the welcome, while it shows
 BOOL strays_less_motion(void);  // macOS asks for less movement
 void strays_fade(NSView *v, BOOL in);  // shows or hides it softly
+// While the keyboard is in `v`, it keeps what `wants` says and the app gets the rest. Then `focus` takes the keyboard back, if there is one.
+void strays_share_keys(NSView *v, BOOL (^wants)(NSEvent *e), void (^focus)(void));
+BOOL strays_moves_page(NSEvent *e);  // up, down, Home, End, Page Up or Page Down
+void strays_let_keys_go(NSView *v);  // to the canvas, if they are in `v`
 // The fog behind the welcome. A little comes by itself, `open` brings all of it, and `clear` lets it go from the middle outwards.
 @interface StraysFog : NSView
 @property (weak) NSView *frost;  // blurs what is behind, as far as the fog says

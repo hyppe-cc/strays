@@ -29,6 +29,7 @@ moving a file between folders changes no code. A new domain gets its own folder.
 | `library/` | `index.blood` | Library in memory: changes, filters, order, and the folders above the files |
 | | `store.blood` | Saving it with the last event ID, which folders lie in a project, and the app of each |
 | | `live.blood` | Events to changes, first listing, recovery |
+| | `sheet.blood` | What the reader shows of a text file: its first part, and where each colour goes |
 | | `look.blood` | What the preview walks through for the files and folders someone opened |
 | | `settings.blood` | Spaces with their Media Only, pinned folders and guards, saved as `settings.json` |
 | `actions/` | `errands.blood` | Move, group in a new folder, Trash, delete, undo, and naming an app in `.strays` |
@@ -36,6 +37,7 @@ moving a file between folders changes no code. A new domain gets its own folder.
 | `ui/` | `app.blood` | State, messages and what each one does |
 | | `tree.blood`, `view_tree.blood` | A project as a tree: its rows, what is unfolded, the arrow keys; drawing it |
 | | `view_main.blood`, `view_viewer.blood`, `view_select.blood` | Main window; viewer; what shows while selecting |
+| | `reader.blood`, `view_reader.blood` | The reader beside the files: what opens and closes it, where it lies; drawing it |
 | | `peek.blood` | The preview window: its size, its files, and following them |
 | | `style.blood` | Every size of text, ground, corner and highlight. Views take them from here |
 | | `motion.blood` | How long things move, and how the viewer comes and goes |
@@ -50,6 +52,7 @@ moving a file between folders changes no code. A new domain gets its own folder.
 | | `strings.blood` | English and Spanish text |
 | `bridge/` | `bridge.blood`, `strays_bridge.{h,m}` | Native bridge |
 | | `strays_native.m` | Native views over the canvas: the bar and the PDF view |
+| | `strays_reader.m` | The text and Markdown of the reader, in AppKit |
 | | `strays_intro.m` | The welcome, in Core Animation |
 | | `strays_fog.m` | The fog behind the welcome, in Metal |
 | | `strays_shelf.m` | The live panel, in AppKit |
@@ -87,14 +90,14 @@ renames inside one folder, anything Strays moved itself, and whatever happened w
 
 ## Workers
 
-Three, so none waits for another: one lists folders, one handles live changes and saving, and one moves
-files. Quit waits for the file being moved, so another disk never keeps half a copy.
+Four, so none waits for another: one lists folders, one handles live changes and saving, one moves
+files, and one reads for the reader, where only the last file asked for counts. Quit waits for the file being moved, so another disk never keeps half a copy.
 
 ## Two windows, two states
 
 `State.peek` holds the state of the preview window while there is one. It is a `State` like the main one, with `alone` set
 and only its own files in the library, so the viewer draws both. Its messages arrive wrapped in `Peeked`, and its
-requests join the main ones. Undo lives in the main state. There is one player and one PDF view; the preview has them first.
+requests join the main ones. Undo lives in the main state. There is one player and one PDF view; the preview has them first, and meanwhile the reader shows the first page as a picture.
 
 `main_on` says whether the main window was ever wanted. Until then nothing is listed, watched or saved.
 

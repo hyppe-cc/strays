@@ -1,0 +1,70 @@
+/// How the reader looks: the name of the file and the way out on top, and under it what the file says.
+/// Text and pages are native views over the canvas, see `strays_reader.m`. Here are the pictures and icons.
+namespace strays
+
+priv const READER_PAD: f32 = 12.0
+/// The least room for a name beside a button with words.
+priv const TITLE_LEAST: f32 = 130.0
+
+fn draw_reader(s: State, mut v: ui.View<Msg>, k: Tone) {
+    let .Some(ix) = s.read_ix() else { return }
+    let at = s.reader()
+    let line = v.style(ui.Style { bg: .Some(rgb(k.mix(k.ground, 0.09))) })
+    v.row("reader", ui.Box { w: px(at.w), h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(k.ground)), clip_children: true, fade_enter: true, transition: .Curve(SOFT) }) }) { mut v =>
+        v.rect("edge", ui.Box { w: px(1.0), h: .Fill, style: line })
+        v.col("leaf", ui.Box { w: px(at.w - 1.0), h: .Fill }) { mut v =>
+            reader_top(s, mut v, k, ix, at.w - 1.0)
+            v.rect("line", ui.Box { h: px(1.0), style: line })
+            v.col("page", ui.Box { h: .Fill, gap: 12.0, align: .Center, justify: .Center }) { mut v =>
+                match s.leaf() {
+                    .Some(leaf) => {
+                        // There is one view for pages, and the preview window has it first.
+                        let lent = leaf is .Pdf && !s.peek.is_empty() && s.peek[0].is_pdf_open()
+                        if leaf is .Still || lent { reader_picture(s, mut v, k, ix) }
+                        if leaf is .Bare {
+                            draw_stand_in(s, mut v, k, ix, std.num.min<f32>(at.w - 2.0 * READER_PAD, 200.0))
+                            v.text("none", tr(s.lang, .NoPreview), v.style(ui.Style { color: .Some(rgb(k.dim)), font: NOTE }))
+                        }
+                    }
+                    .None => {}
+                }
+            }
+        }
+    }
+}
+
+priv fn reader_top(s: State, mut v: ui.View<Msg>, k: Tone, ix: u64, w: f32) {
+    let app = s.lib.app_for(s.read)
+    let open: str = if s.in_trash() { tr(s.lang, .Reveal) } else if app.is_empty() { tr(s.lang, .OpenInApp) } else { "${tr(s.lang, .OpenIn)} $app" }
+    let wide = v.measure_text(open, STRONG) + 24.0
+    let left = w - 2.0 * READER_PAD - 28.0 - 2.0 * 10.0
+    let named = left - wide >= TITLE_LEAST
+    let room = left - if named { wide } else { 30.0 }
+    v.row("top", ui.Box { h: px(READER_HEAD - 1.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(READER_PAD, 0.0) }) { mut v =>
+        round_button(mut v, "close", tr(s.lang, .Close), "xmark", 28.0, 0.42, rgb(k.card), rgb(k.lit(k.card)), k.ink, .CloseReader)
+        v.col("words", ui.Box { w: px(room), h: .Hug, gap: 1.0 }) { mut v =>
+            v.text("name", fit_name(mut v, s.lib.files[ix].name, TITLE, room), v.style(ui.Style { color: .Some(rgb(k.ink)), font: TITLE }))
+            let size = s.size_label(ix)
+            let when = when_text(s.lang, s.lib.files[ix].modified, s.now, s.zones)
+            v.text("facts", if size.is_empty() { when } else { "$size · $when" }, v.style(ui.Style { color: .Some(rgb(k.dim)), font: TINY }))
+        }
+        if named {
+            v.button_styled("open", open, push_style(mut v, k, false), .OpenRead)
+        } else {
+            icon_button(mut v, k, "open", open, if s.in_trash() { "folder" } else { "arrow.up.forward.app" }, k.ground, k.lit(k.ground), .OpenRead, true)
+        }
+    }
+}
+
+/// A picture as it is, whole. A click or Space on its file opens it large.
+priv fn reader_picture(s: State, mut v: ui.View<Msg>, k: Tone, ix: u64) {
+    let at = s.reader_page()
+    let (w, h) = (at.w - 2.0 * READER_PAD, at.h - 2.0 * READER_PAD)
+    let pic = s.large.map.lookup(s.read) ?? Pic {}
+    if pic.image.is_none() {
+        if pic.failed || s.lib.files[ix].kind == .Audio { draw_stand_in(s, mut v, k, ix, std.num.min<f32>(w, 200.0)) }
+        return
+    }
+    let own = s.shape(s.read)
+    v.image_styled("img", fit_in(own.w, own.h, w, h), pic.image, v.style(ui.Style { radius: ROUND_PART, fade_enter: true }))
+}

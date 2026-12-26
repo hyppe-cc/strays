@@ -1,7 +1,7 @@
 /// The folders above the files, and the way into them and back.
 namespace strays
 
-priv fn flow() -> ui.Id { ui.key("root").child("edge").child("body").child("files").child("main").child("grid").child("flow") }
+priv fn flow() -> ui.Id { ui.key("root").child("edge").child("body").child("files").child("middle").child("main").child("grid").child("flow") }
 
 /// Two folders in the sidebar, folders in those, and one in the home folder that only Home knows.
 priv fn nested() -> State {

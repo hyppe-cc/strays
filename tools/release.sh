@@ -14,7 +14,7 @@ case "$WAY" in check|direct|store) ;; *) sed -n '2,8p' "$0"; exit 2 ;; esac
 # shellcheck disable=SC1091
 [ -f release.env ] && source release.env
 VERSION="${VERSION:-$(sed -n 's/^ *version: "\(.*\)"/\1/p' package.blood)}"
-BUILD="${BUILD:-6}"  # 1.3 was 5, and App Store Connect wants a higher one each time
+BUILD="${BUILD:-7}"  # 1.3 was 5, and App Store Connect wants a higher one each time
 TEAM_ID="${TEAM_ID:-4L3BNUJJZJ}"
 BUNDLE_ID=sh.hyppe.strays
 [ "$WAY" = check ] && BUNDLE_ID=sh.hyppe.strays.blood.check

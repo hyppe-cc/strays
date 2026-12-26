@@ -13,7 +13,7 @@ pub fn menu_line(m: MenuItem) -> str { "${m.text[..1]}${m.icon}\u{1f}${m.keys}\u
 pub fn file_menu(s: State) -> Vec<MenuItem> {
     let l = s.lang
     let m: Vec<MenuItem> = []
-    if !s.viewing && s.cursor_at < s.shown.len() && s.can_show(s.cursor_at) { item(mut m, ".${tr(l, .View)}", .View, "eye", "␣") }
+    if !s.viewing && s.cursor_at < s.shown.len() && (s.can_show(s.cursor_at) || !is_media(s.kind_at(s.cursor_at))) { item(mut m, ".${tr(l, .View)}", .View, "eye", "␣") }
     if s.in_trash() {
         item(mut m, ".${tr(l, .Reveal)}", .Do { act: .Reveal }, "magnifyingglass", "⌘R")
         item(mut m, ">${tr(l, .MoveTo)}", .Wake, "arrow.right.square")

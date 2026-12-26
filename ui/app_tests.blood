@@ -212,10 +212,12 @@ test "the Trash shows only from inside it, and leaving it means deleting forever
     send(mut s, .Press { at: 1, extend: false, toggle: false, again: false })
     send(mut s, .Do { act: .Trash })
     assert asks(s)
-    // A folder in it has nothing to look at here.
+    // A folder in it has nothing to look at here, and its button shows it in Finder.
     send(mut s, .Press { at: 0, extend: false, toggle: false, again: false })
     send(mut s, .Release { at: 0 })
-    assert !s.viewing && s.todo[s.todo.len() - 1] is .Reveal { .. }
+    assert !s.viewing && s.reading
+    send(mut s, .OpenRead)
+    assert s.todo[s.todo.len() - 1] is .Reveal { .. }
     let _ = apply(mut s.lib, mut s.sync, .Trash { dir: "/u/.Trash", readable: true, files: [] })
     s.refresh()
     assert s.shown.is_empty() && s.lib.files.len() == 6
@@ -298,10 +300,14 @@ test "the viewer skips what it cannot show" {
     let _ = s.lib.remove("/u/Downloads/a0.jpg")
     s.refresh()
     assert !s.viewing && s.reel.is_empty() && s.shown.len() == 6
-    // Space on a note opens its own app.
+    // Space on a note opens the reader, and on a video macOS cannot play its own app.
+    s.todo.clear()
     send(mut s, .Move { dx: 1, dy: 0, extend: false })
     send(mut s, .View)
-    assert !s.viewing && s.todo[s.todo.len() - 1] is .Open { .. }
+    assert !s.viewing && s.reading && s.read.ends_with(".md") && s.todo.is_empty()
+    send(mut s, .Move { dx: 1, dy: 0, extend: false })
+    send(mut s, .View)
+    assert !s.viewing && s.read.ends_with(".mkv") && s.todo[s.todo.len() - 1] is .Open { .. }
 }
 
 test "a new folder goes where the files are, shows in the sidebar, and leaves with undo" {

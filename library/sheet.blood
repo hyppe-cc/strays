@@ -1,0 +1,127 @@
+/// What the reader shows of a file with words in it: the text, and which parts of it have a colour.
+namespace strays
+
+/// More than anyone reads beside their files.
+pub const SHEET_MOST: u64 = 1_000_000
+/// Lines longer than this are made by tools: they wrap, and nobody needs their colours.
+priv const LINE_MOST: u64 = 2_000
+
+/// The parts of code that have a colour of their own, see `Tone.code`.
+pub const CODE_PLAIN: u32 = 0
+pub const CODE_WORD: u32 = 1
+pub const CODE_QUOTE: u32 = 2
+pub const CODE_NOTE: u32 = 3
+pub const CODE_NUMBER: u32 = 4
+pub const CODE_NAME: u32 = 5
+pub const CODE_IN: u32 = 6
+pub const CODE_OUT: u32 = 7
+
+/// A file as it was at one time.
+@derive(Eq, Show) pub struct Edition { pub path: str = "", pub modified: i64 = 0 }
+
+@derive(Eq)
+pub struct Sheet {
+    pub of: Edition = Edition {}
+    /// `Bare` when it turned out to hold no text.
+    pub leaf: Leaf = .Bare
+    pub text: str = ""
+    /// How many bytes, and in which colour, one pair after the other from the start of the text.
+    pub runs: Vec<u32> = []
+    pub wraps: bool = true
+    /// There is more in the file.
+    pub cut: bool = false
+}
+
+/// Reads the start of a file that should hold text. It can wait long, for one that is still in iCloud.
+pub fn read_sheet(of: Edition) -> Sheet needs { std.sys.Fs } {
+    let path = of.path.clone()
+    let sheet = Sheet { of: of.clone() }
+    let st = try std.sys.Fs.stat(path)
+    let .Ok(info) = st else { return sheet }
+    // Anything but a file could keep us waiting forever.
+    if !(info.kind is .File) { return sheet }
+    let got = try head_bytes(path, std.num.min<u64>(info.len, SHEET_MOST))
+    let .Ok(raw) = got else { return sheet }
+    let .Some(text) = text_in(raw, info.len > SHEET_MOST) else { return sheet }
+    let name = std.path.file_name(path) ?? ""
+    sheet.cut = info.len > SHEET_MOST
+    sheet.leaf = if leaf_of(name, .Doc) is .Marked { .Marked } else { .Text }
+    if sheet.leaf is .Text {
+        sheet.wraps = !keeps_lines(name) || longest_line(text) > LINE_MOST
+        sheet.runs = if sheet.wraps { [] } else { colour(text, code_lang(name)) }
+    }
+    sheet.text = move text
+    sheet
+}
+
+priv fn head_bytes(path: str, len: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if len == 0 { return [] }
+    let fd = std.sys.Fs.open(path, .Read)?
+    let got = try std.sys.Fs.read_exact_at(fd, 0, len)
+    std.sys.Fs.close(move fd)?
+    got?
+}
+
+/// The words in these bytes, or nothing when they are not text. A cut may have split the last letter, which then is left out.
+pub fn text_in(raw: Vec<u8>, cut: bool) -> Option<str> {
+    for i in 0..std.num.min<u64>(raw.len(), 8192) { if raw[i] == 0 { return .None } }
+    let end = raw.len()
+    // Of a letter of up to four bytes, three can be missing.
+    for _ in 0..if cut { 4u64 } else { 1u64 } {
+        if (try std.text.from_utf8_slice(raw.slice(0, end))).ok() is .Some(text) { return .Some(text.replace("\r\n", "\n")) }
+        if end == 0 { break }
+        end -= 1
+    }
+    .None
+}
+
+priv fn longest_line(text: str) -> u64 {
+    let most: u64 = 0
+    let from: u64 = 0
+    for i in 0..text.len() { if text.byte(i) == '\n' { most = std.num.max<u64>(most, i - from); from = i + 1 } }
+    std.num.max<u64>(most, text.len() - from)
+}
+
+/// The colours of `text`, line by line. Neighbours of one colour are one run.
+pub fn colour(text: str, lang: str) -> Vec<u32> {
+    let runs: Vec<u32> = []
+    if lang.is_empty() { return runs }
+    let lexer = syntax.start(lang)
+    let spans: Vec<syntax.Span> = []
+    let from: u64 = 0
+    while from <= text.len() {
+        let end = text.find_from("\n", from) ?? text.len()
+        syntax.lex_line(mut lexer, text[from..end], mut spans)
+        let at = from
+        for s in spans {
+            if from + s.start > at { add_run(mut runs, from + s.start - at, CODE_PLAIN) }
+            add_run(mut runs, s.end - s.start, code_part(s.tone))
+            at = from + s.end
+        }
+        // What is left of the line, and its end.
+        add_run(mut runs, std.num.min<u64>(end + 1, text.len()) - at, CODE_PLAIN)
+        from = end + 1
+    }
+    runs
+}
+
+priv fn add_run(mut runs: Vec<u32>, len: u64, part: u32) {
+    if len == 0 { return }
+    let n = runs.len()
+    if n > 0 { if runs[n - 1] == part { runs[n - 2] += len.to_u32(); return } }
+    runs.push(len.to_u32())
+    runs.push(part)
+}
+
+priv fn code_part(t: syntax.Tone) -> u32 {
+    match t {
+        .Keyword => CODE_WORD
+        .StringLit => CODE_QUOTE
+        .Comment | .Info => CODE_NOTE
+        .Number | .Constant => CODE_NUMBER
+        .Type | .Function => CODE_NAME
+        .Addition => CODE_IN
+        .Deletion => CODE_OUT
+        _ => CODE_PLAIN
+    }
+}

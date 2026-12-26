@@ -159,9 +159,12 @@ pub fn Grid.touched(g: Grid, a: Spot, b: Spot) -> Vec<u64> {
     out
 }
 
+/// How far tile `i` lies from the top of all that scrolls.
+pub fn Grid.line(g: Grid, i: u64) -> f32 { g.lead + (i / g.cols).to_f32() * g.row_h() }
+
 /// The nearest scroll position that shows tile `i` whole.
 pub fn Grid.reveal(g: Grid, i: u64, scroll: f32) -> f32 {
-    let y = g.lead + (i / g.cols).to_f32() * g.row_h()
+    let y = g.line(i)
     if y < scroll { return g.clamp(y) }
     if y + g.row_h() > scroll + g.view_h { return g.clamp(y + g.row_h() - g.view_h) }
     g.clamp(scroll)

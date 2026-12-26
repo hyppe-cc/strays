@@ -1,0 +1,170 @@
+/// The reader beside the files: what opens and closes it, and that clicks still land on the file under them.
+namespace strays
+
+const READ_NAMES: [str; 5] = ["a.md", "b.php", "c.pdf", "d.zip", "e.jpg"]
+
+/// A folder with one file of each kind, by name.
+priv fn desk(more: u64 = 0) -> State {
+    let s = State.new([Folder { path: "/u/Work", name: "Work", icon: "folder" }], .En)
+    s.home = "/u"
+    s.trash = "/u/.Trash"
+    s.spaces[0].media = false
+    s.query.sort = .Name
+    for name in READ_NAMES { let _ = s.lib.put(Found { path: "/u/Work/$name", kind: kind_of(name) ?? .Other, size: 5, modified: 1 }) }
+    for i in 0..more { let _ = s.lib.put(Found { path: "/u/Work/z${100 + i}.txt", kind: .Doc, size: 5, modified: 1 }) }
+    s.refresh(true)
+    s
+}
+priv fn tap(mut s: State, at: u64) { send(mut s, .Press { at, extend: false, toggle: false, again: false }); send(mut s, .Release { at }) }
+priv fn middle(s: State, i: u64) -> (f32, f32) {
+    let g = s.grid()
+    (g.left + (i % g.cols).to_f32() * (g.tile + g.gap) + g.tile / 2.0, g.top + g.line(i) + g.tall / 2.0 - s.scroll)
+}
+
+test "a click opens the reader for all but media, and no other app" {
+    let s = desk()
+    for i in 0..4 {
+        tap(mut s, i)
+        assert s.reading && !s.viewing && s.read == "/u/Work/${READ_NAMES[i]}" && s.todo.is_empty()
+    }
+    tap(mut s, 4)
+    assert s.viewing && s.reel == [4]
+    // Behind the viewer it waits, with the file that was looked at last.
+    send(mut s, .Close)
+    assert !s.viewing && s.reading && s.leaf() == .Some(.Still)
+}
+
+test "Escape and Space close it in their turn, and so does another place" {
+    let s = desk()
+    tap(mut s, 0)
+    send(mut s, .Selecting { on: true })
+    send(mut s, .Close)
+    assert !s.selecting && s.reading
+    send(mut s, .Close)
+    assert !s.reading && s.cursor == "/u/Work/a.md"
+    send(mut s, .View)
+    assert s.reading
+    send(mut s, .View)
+    assert !s.reading
+    send(mut s, .OpenIt)
+    assert s.reading
+    send(mut s, .CloseReader)
+    assert !s.reading
+    // A search is no other place, and is what Escape ends last.
+    tap(mut s, 0)
+    send(mut s, .Find { text: "e" })
+    assert s.reading && s.read == "/u/Work/a.md"
+    send(mut s, .Close)
+    assert !s.reading && s.query.text == "e"
+    send(mut s, .Close)
+    tap(mut s, 0)
+    send(mut s, .Go { folder: "/u/Work" })
+    assert !s.reading
+    tap(mut s, 0)
+    let _ = s.lib.remove("/u/Work/a.md")
+    s.refresh()
+    assert !s.reading && s.grid() == desk_grid(s)
+}
+priv fn desk_grid(s: State) -> Grid { grid_for(s.win_w, s.win_h, s.shown.len(), s.want, false, s.list, false, 0) }
+
+test "the arrows walk every file through it" {
+    let s = desk()
+    tap(mut s, 0)
+    for i in 1..5 {
+        send(mut s, .Move { dx: 1, dy: 0, extend: false })
+        assert s.reading && !s.viewing && s.read == "/u/Work/${READ_NAMES[i]}"
+    }
+    send(mut s, .View)
+    assert s.viewing
+}
+
+test "its button opens the app of the folder, or the one of the file, and nothing opens from the Trash" {
+    let s = desk()
+    tap(mut s, 1)
+    send(mut s, .OpenRead)
+    assert s.todo[0] is .Open { path } && path == "/u/Work/b.php"
+    s.todo.clear()
+    s.lib.set_up("/u", [Setup { dir: "/u/Work", app: "Code" }])
+    send(mut s, .OpenRead)
+    assert s.todo[0] is .OpenIn { app, .. } && app == "Code"
+    let _ = s.lib.put(Found { path: "/u/.Trash/old.md", kind: .Doc, size: 1, modified: 1 })
+    send(mut s, .Go { folder: "/u/.Trash" })
+    tap(mut s, 0)
+    s.todo.clear()
+    send(mut s, .OpenRead)
+    assert s.reading && s.todo[0] is .Reveal { .. }
+}
+
+test "every file is under its own point beside it, in a small window and a wide one" {
+    for w in [900.0f32, 1120.0, 1800.0] {
+        for list in [false, true] {
+            let s = desk(60)
+            s.win_w = w
+            s.list = list
+            tap(mut s, 0)
+            let r = rig(s)
+            let g = s.grid()
+            assert g.left + g.cols.to_f32() * (g.tile + g.gap) - g.gap <= s.files_end()
+            for i in 0..std.num.min<u64>(g.cols * 2, 5) { let (x, y) = middle(s, i); assert s.file_at(x, y) == .Some(i) }
+            // The reader takes 40 % of the panel, and no file and no rectangle starts in it.
+            let at = s.reader()
+            assert std.f32.abs(at.w - (w - SIDE_W - EDGE) * READER) < 1.0 && at.x + at.w == w - EDGE
+            assert s.file_at(at.x + 20.0, at.y + 200.0) is .None
+            s.selecting = true
+            assert !s.may_band(Spot { x: at.x + 20.0, y: at.y + 200.0 })
+            s.selecting = false
+            let drawn = r.scene.rect_of(ui.key("root").child("edge").child("body").child("files").child("middle").child("reader")) ?? NOWHERE
+            assert drawn == at
+            // The way out and the button, wherever they are, take their clicks.
+            let top = ui.key("root").child("edge").child("body").child("files").child("middle").child("reader").child("leaf").child("top")
+            let open = r.scene.rect_of(top.child("open")) ?? NOWHERE
+            assert open.w > 0.0 && open.x + open.w <= w - EDGE
+            s.todo.clear()
+            click(mut r, mut s, open.x + open.w / 2.0, open.y + open.h / 2.0)
+            assert s.todo.len() == 1 && s.reading
+            click(mut r, mut s, at.x + 1.0 + 12.0 + 14.0, at.y + 30.0)
+            assert !s.reading
+        }
+    }
+}
+
+test "the file that was clicked keeps its height in the window" {
+    let s = desk(200)
+    s.scroll = s.grid().clamp(900.0)
+    let i = s.grid().visible(s.scroll).0 * s.grid().cols + s.grid().cols + 1
+    let before = s.grid().line(i) - s.scroll
+    tap(mut s, i)
+    assert std.f32.abs(s.grid().line(i) - s.scroll - before) < 1.0
+    send(mut s, .Close)
+    assert std.f32.abs(s.grid().line(i) - s.scroll - before) < 1.0
+}
+
+test "a file is read once, again when it changes, and a late answer is dropped" {
+    let s = desk()
+    assert s.sheet_due() is .None
+    tap(mut s, 0)
+    let first = Edition { path: "/u/Work/a.md", modified: 1 }
+    assert s.sheet_due() == .Some(first.clone()) && s.sheet_due() is .None && s.leaf() is .None
+    s.sheet_read(Sheet { of: first.clone(), leaf: .Marked, text: "one" })
+    assert s.leaf() == .Some(.Marked)
+    let _ = s.lib.put(Found { path: "/u/Work/a.md", kind: .Doc, size: 6, modified: 2 })
+    s.refresh()
+    // Until the new text is there the old one stays.
+    assert s.sheet_due() == .Some(Edition { path: "/u/Work/a.md", modified: 2 }) && s.leaf() == .Some(.Marked)
+    s.sheet_read(Sheet { of: first.clone(), leaf: .Marked, text: "late" })
+    assert s.sheet.text == "one"
+    // One with nothing to read in it shows its icon.
+    send(mut s, .Move { dx: 1, dy: 0, extend: false })
+    let _ = s.sheet_due()
+    s.sheet_read(Sheet { of: Edition { path: "/u/Work/b.php", modified: 1 } })
+    assert s.leaf() == .Some(.Bare)
+    // Pages are read by macOS, unless it cannot.
+    send(mut s, .Move { dx: 1, dy: 0, extend: false })
+    assert s.sheet_due() is .None && s.leaf() == .Some(.Pdf)
+    s.unread = s.edition()
+    assert s.leaf() == .Some(.Bare)
+    // Closed, it keeps no text.
+    send(mut s, .CloseReader)
+    let _ = s.sheet_due()
+    assert s.sheet == Sheet {} && s.asked == Edition {}
+}

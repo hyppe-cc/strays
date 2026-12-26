@@ -58,13 +58,13 @@ Phase 1 is Strays 2.0: stages 0 to 4, then the release (stage 5). Phase 2 comes 
 | R-74 | Sidebar: pinned folders and groups, the first with the system folders; under Open folder, temporary folders; at the very bottom the Trash and the spaces in one row | No Live row; live folders keep their green dot and right-click menu | 4 |
 | R-75 | A folder can be opened for a while without pinning it | It can be pinned or closed from its row; Clear closes them all; its files stay out of All Files | 4 |
 | R-76 | See what is in the Trash | Its files show; without access, a notice says how to allow it and offers Finder | 4 |
-| R-77 | One click opens a file | Media and PDF open in Strays, other files in their default app; Command-click and Shift-click select | 4 |
+| R-77 | One click opens a file | Media opens in the viewer, everything else in the reader beside the files, see R-135. Only video macOS cannot play goes to its own app. Command-click and Shift-click select | 4 |
 | R-78 | Strays can replace Preview | Opens images, PDF, video and audio from Finder; PDFs scroll and zoom; images zoom; a menu item makes it the default | 4 |
 | R-79 | Home shows the files anywhere in the home folder | `Library` and guarded folders stay out; All Files does not change | 4 |
 | R-80 | A Select button turns on selecting: clicks and a rectangle drawn with the mouse pick files | Nothing opens while selecting; the list moves along when the rectangle is held past its edge; Done or Escape ends it | 4 |
 | R-81 | While selecting, a bar at the bottom offers Select All, Move to, Group, New Folder, Copy, AirDrop and Trash | It says how many files are picked and their size; what needs a selection is dimmed without one | 4 |
 | R-82 | Create a folder, empty or for the selected files | Never replaces a folder; undo puts the files back and removes the folder only if nothing else is in it | 4 |
-| R-83 | The viewer skips files Strays cannot show | A `.md` between two photos is never on the way; it still shows in the grid, and a click opens its own app | 4 |
+| R-83 | The viewer skips files Strays cannot show | A `.md` between two photos is never on the way; nor is a PDF; they show in the grid, and a click opens the reader. The preview window still walks through PDFs | 4 |
 | R-84 | The viewer opens inside the content panel, without slideshow or full screen | The sidebar never moves and stays usable | 4 |
 | R-85 | Files opened from Finder show in a preview window, without opening the rest of the app | No main window, no listing and no folder permission asked; an open main window does not change | 4 |
 | R-86 | Nothing shifts while a file loads or plays | The small preview, the large one and the video fill the same frame | 4 |
@@ -111,11 +111,13 @@ Phase 1 is Strays 2.0: stages 0 to 4, then the release (stage 5). Phase 2 comes 
 | R-127 | A folder with `.git`, `package.json`, `composer.json` and the like is a project by itself | Its files are left out of All Files and of every folder around it, which show the project as a card. A search from the folder right around it finds them. The folders of macOS and home are never projects themselves | 5 |
 | R-128 | A project opens as a tree, as in VS Code | Folders first, then files, by name; a click or the arrows fold and unfold. `.env`, `.github`, `node_modules` and `vendor` are there, dimmed, and read only when unfolded; `.git` never. A search gives the plain list | 5 |
 | R-129 | Projects can be told apart at a glance | "Dev" on the tab of the folder, and a pattern of dots on its back, dark and light | 5 |
-| R-130 | A folder opens in the app named for it | `open with` in `.strays`, or Open With in the menu of a folder, which writes it. Then Open in that app is in the menu of folders and files, and files Strays cannot show open there with a click | 5 |
+| R-130 | A folder opens in the app named for it | `open with` in `.strays`, or Open With in the menu of a folder, which writes it. Then Open in that app is in the menu of folders and files, and the button of the reader opens there | 5 |
 | R-131 | A folder in the sidebar unfolds to the folders right inside it | An arrow on each one that holds others; folders only, one level, empty ones left out. Click, drop and right-click work on them, and it is as it was after a relaunch | 5 |
 | R-132 | Folders above the files look like folders, and their colour says what they hold | Blue, violet for code, pink for photos, video and sound, amber for documents. Name, last change, number of files and a button for the menu; words that can be read, dark and light | 5 |
 | R-133 | A group shows in the main area | A click shows its folders and all their files; another folds it. In the path, in Back and Forward, and kept with the space | 5 |
 | R-134 | Whole folders can be moved, pinned and trashed | By dragging to the sidebar, by menu or by key. Trashing asks first and says how many files are inside; Undo brings the folder back, and its place in the sidebar. Never those of macOS, never into itself | 5 |
+| R-135 | Files that are not media show beside the others | A click, Return, Space or `stray -a` opens the reader: 40 % of the main area at the right, with the name, size and date, and a button for the default app or the one of the folder. Escape, X, Space or another place closes it. The arrows walk every file through it, media as a still picture | 5 |
+| R-136 | What is in the reader can be read, not only recognized | Markdown formatted, code coloured, text and PDF to scroll, select and copy; Office documents as their first page; the rest as an icon. The first 1 MB of a text. A file that changes shows again at the same place. Nothing is fetched from the network, and only `http`, `https` and `mailto` links open | 5 |
 
 ## Cleanup (phase 2, except the agent skill)
 

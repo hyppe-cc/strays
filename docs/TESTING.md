@@ -217,9 +217,23 @@ A click in another app closes the picker, as with any popover, so a scripted run
 | The tree folded and unfolded, dark and light | `.env`, `node_modules` and `vendor` dimmed, `.git` not there |
 | A file and a folder made in it while it is open; `.git` made in a plain folder | Both show; the folder gets its ribbon and its files leave the page |
 | Open With, chosen on a project | One line in the `.strays` of the folder around it, and nothing in the project |
-| A click on `composer.json` | Opens in the app named (the script only says so) |
+| A click on `composer.json` | Opened in the app named (the script only says so). Since the reader it shows there |
 | 30,000 files in projects | A page is made again in 1.3 ms at most, a search in 2.3 ms |
 | Open in Visual Studio Code from the sandbox, with a small signed app that has the same code | A sample project opened in it; an app that is not there is refused. The menu of the real app was only tried up to the choice |
+
+### Reader (2026-12-26, scripted, sample folder)
+
+| Check | Result | Sandboxed too |
+|---|---|---|
+| `.md`, `.php`, `.pdf`, `.docx`, `.csv`, `.zip` and a photo, at 1120 points | Each as in the design; the file under the arrows is the one shown | yes, at 900 points |
+| Markdown with front matter, lists, tasks, a quote, code and a table | Formatted. The first try had quotes one letter wide and the ground of code up to the edge | yes |
+| The smallest window, in a light space, in grid, list and tree | The button is an icon, and the folder and the date leave the list | dark, in grid |
+| Click in the text, Page Down twice, Escape | Scrolls 560 points each; Escape closes it and the files have the keyboard | yes |
+| The open file changes on disk while scrolled down | The new text is there, at the same 680 points | yes |
+| Space on a photo in the reader, then Escape | The viewer, and back to the reader | yes |
+| `QLPreviewView` | Works without the sandbox; in it never finished loading, see D-128 | no |
+
+By hand it is left to try: scrolling with a trackpad, selecting and copying, the links, and a file still in iCloud.
 
 ## Scripted runs
 
@@ -235,7 +249,8 @@ films the welcome and `panelfilm` the live panel. `panel:PATH` takes a picture o
 one of the space on screen: look, opacity and noise of 1000, and its colours.
 `nextmenu:N>PATH` waits for the next menu, lights row N counting from 0 with the lines, takes a picture and chooses it; N of 99 is a press in another app, and without a PATH there is no picture.
 While a menu is open: `menushot:PATH`, `menutap:X/Y`, `menukey:CODE` and `menutype:TEXT`.
-A click on a file Strays cannot show opens it in its own app, so keep those out of the sample folders.
+A click on a video macOS cannot play opens it in its own app, so keep those out of the sample folders.
+The sandboxed app cannot read a temporary folder by itself. Hand it over, as `stray -a` does: `open -n -a /full/path/Strays.app FILE FOLDER /full/path/Strays.app/Contents/Resources/in-app`.
 Pictures show the window as macOS draws it, native controls included. The window waits at the edge of the screen,
 and the log says when it moves. A script that starts with `open:PATH` begins as Finder would, and `peeked:` before a step sends
 it to the preview window. The Trash is the real one: undo what a script throws away.

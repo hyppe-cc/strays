@@ -106,7 +106,7 @@ priv fn viewer_keys(s: State, mut v: ui.View<Msg>) {
 }
 
 /// A round button with an icon.
-priv fn round_button(mut v: ui.View<Msg>, key: str, name: str, icon: str, size: f32, part: f32, back: ui.Color, over: ui.Color, ink: u32, move msg: Msg) {
+fn round_button(mut v: ui.View<Msg>, key: str, name: str, icon: str, size: f32, part: f32, back: ui.Color, over: ui.Color, ink: u32, move msg: Msg) {
     v.stack(key, ui.Box { w: px(size), h: px(size) }) { mut v =>
         v.button_box("hit", name, .Fill, .Fill, v.style(ui.Style { font: UNSEEN, corners: .Circle, bg: .Some(back), hover_bg: .Some(over), pressed_bg: .Some(over) }), move msg)
         v.system_symbol("icon", icon, size, size * part, 2u8, tint(rgb(ink)))

@@ -16,7 +16,7 @@ namespace strays
     OpenFolder, Pin, Unpin, CloseFolder, Clear, Hide, AskFirst, TooWide
     SortBy, Grid, List, Folder, Date, SizeOnDisk, NameOnly, Today, Yesterday
     Select, Done, Selected, SelectedOne, All, None, Group, GroupInfo, NewFolder, NewFolderInfo, GroupItem, NewSideGroup, RealFolder, RenameGroup, RemoveGroup, ToGroup, NoGroup, Fold, Unfold, Rename, Create, Created, NoFolder
-    TrashPlace, TrashShut, TrashWhy, TrashEmpty, TrashInfo, OpenerItem, NotDefault, CantPlay, OpenInApp
+    TrashPlace, TrashShut, TrashWhy, TrashEmpty, TrashInfo, OpenerItem, NotDefault, CantPlay, OpenInApp, PartOnly
     Close, Previous, Next, Pause, Play, Back15, Ahead15, Of, InStrays, NothingHere, NoFiles
     WelcomeItem, Tagline, GetStarted, StaysHere, Skip, SoundOn, SoundOff
     Access, AccessWhy, AllowAccess, NotNow, WrongFolder, FoundOne, Found, FoundWhy, Continue
@@ -192,6 +192,7 @@ pub fn tr(l: Lang, t: Text) -> str {
         .NotDefault => ("macOS didn't allow it. In Finder, choose Get Info on a file, then Open with", "macOS no lo permitió. En Finder, elige Obtener información y luego Abrir con")
         .CantPlay => ("macOS can't play this file", "macOS no puede reproducir este archivo")
         .OpenInApp => ("Open in its app", "Abrir en su app")
+        .PartOnly => ("This is only the beginning. Open it in its app to see all of it.", "Esto es solo el principio. Ábrelo en su app para verlo todo.")
         .Close => ("Close", "Cerrar")
         .Previous => ("Previous", "Anterior")
         .Next => ("Next", "Siguiente")

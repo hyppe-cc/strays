@@ -25,3 +25,18 @@ test "a .ts file is video only when its packets line up" {
     assert is_transport_stream(v)
     assert !is_transport_stream([])
 }
+
+test "each file has its leaf in the reader, and only media goes in the viewer" {
+    for (name, leaf) in [("a.PDF", Leaf.Pdf), ("notes.md", Leaf.Marked), ("a.php", Leaf.Text), ("Makefile", Leaf.Text), (".env", Leaf.Text), ("letter.docx", Leaf.Still), ("t.csv", Leaf.Text), ("a.zip", Leaf.Bare), ("a.jpg", Leaf.Still), ("a.mkv", Leaf.Still)] {
+        assert leaf_of(name, kind_of(name) ?? .Other) == leaf
+    }
+    for name in ["a.jpg", "a.mov", "a.mp3"] { assert goes_big(name, kind_of(name) ?? .Other) }
+    for name in ["a.pdf", "a.md", "a.mkv", "a.zip"] { assert !goes_big(name, kind_of(name) ?? .Other) }
+    // The preview window still walks through pages.
+    assert opens_here("a.pdf", .Doc)
+}
+
+test "code is coloured by its name" {
+    for (name, lang) in [("a.blood", "blood"), ("User.php", "ts"), ("main.go", "generic"), ("Dockerfile", "generic"), (".env.local", "toml"), (".zshrc", "sh"), ("a.css", ""), ("a.txt", "")] { assert code_lang(name) == lang }
+    assert keeps_lines("a.css") && keeps_lines("a.php") && !keeps_lines("a.txt") && !keeps_lines("LICENSE")
+}

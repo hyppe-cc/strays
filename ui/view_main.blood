@@ -47,9 +47,12 @@ pub fn draw(win: Win, s: State, mut v: ui.View<Msg>) {
                         // The native bar lies here. What is left of it moves the window.
                         v.spacer("bar", .Fill, px(BAR_H))
                         if s.has_notice() { draw_notice(s, mut v, k) }
-                        v.stack("main", ui.Box { h: .Fill }) { mut v =>
-                            if s.shown.is_empty() && s.subs.is_empty() && !s.in_tree() { draw_empty(s, mut v, k) } else { draw_grid(s, mut v, k, g) }
-                            draw_toast(s, mut v, k)
+                        v.row("middle", ui.Box { h: .Fill }) { mut v =>
+                            v.stack("main", ui.Box { w: px(s.files_end() - SIDE_W), h: .Fill }) { mut v =>
+                                if s.shown.is_empty() && s.subs.is_empty() && !s.in_tree() { draw_empty(s, mut v, k) } else { draw_grid(s, mut v, k, g) }
+                                draw_toast(s, mut v, k)
+                            }
+                            if s.reading { draw_reader(s, mut v, k) }
                         }
                         if s.has_foot() { draw_foot(s, mut v, k, w, h) }
                         draw_trail(s, mut v, k, w - SIDE_W - EDGE)
@@ -531,13 +534,19 @@ priv const FOLDER_W: f32 = 150.0
 const DATE_W: f32 = 130.0
 const SIZE_W: f32 = 76.0
 
+/// Which of them there is room for in a row this wide, so names keep most of it: the folder and the date. `least` is what a name needs.
+fn columns(w: f32, least: f32) -> (bool, bool) { (w >= least + SIZE_W + DATE_W + FOLDER_W, w >= least + SIZE_W + DATE_W) }
+/// In the list that is a name of 140 points, with the picture, the button and the space between.
+priv const LINE_LEAST: f32 = 276.0
+
 /// The names of the list's columns. A click sorts by that one, a second click the other way.
-priv fn draw_list_head(s: State, mut v: ui.View<Msg>, k: Tone) {
+priv fn draw_list_head(s: State, mut v: ui.View<Msg>, k: Tone, g: Grid) {
+    let (folder, date) = columns(g.tile, LINE_LEAST)
     let sort = s.query.sort
     v.row("head", ui.Box { h: px(LIST_HEAD), gap: 12.0, align: .Center, pad: ui.Insets { left: PAD + 54.0 + if s.selecting { CHECK + 12.0 } else { 0.0 }, top: 0.0, right: PAD + 10.0 + if s.selecting { 0.0 } else { 36.0 }, bottom: 0.0 } }) { mut v =>
         head_cell(mut v, k, "name", tr(s.lang, .NameOnly), .Fill, if sort == .Name { "chevron.down" } else { "" }, .Some(.SortBy { sort: .Name }))
-        head_cell(mut v, k, "folder", tr(s.lang, .Folder), px(FOLDER_W), "", .None)
-        head_cell(mut v, k, "date", tr(s.lang, .Date), px(DATE_W), match sort { .Newest => "chevron.down", .Oldest => "chevron.up", _ => "" }, .Some(.SortBy { sort: if sort == .Newest { .Oldest } else { .Newest } }))
+        if folder { head_cell(mut v, k, "folder", tr(s.lang, .Folder), px(FOLDER_W), "", .None) }
+        if date { head_cell(mut v, k, "date", tr(s.lang, .Date), px(DATE_W), match sort { .Newest => "chevron.down", .Oldest => "chevron.up", _ => "" }, .Some(.SortBy { sort: if sort == .Newest { .Oldest } else { .Newest } })) }
         head_cell(mut v, k, "size", tr(s.lang, .SizeOnDisk), px(SIZE_W), if sort == .Largest { "chevron.down" } else { "" }, .Some(.SortBy { sort: .Largest }))
     }
 }
@@ -558,7 +567,7 @@ priv fn draw_grid(s: State, mut v: ui.View<Msg>, k: Tone, g: Grid) {
         v.col("flow", ui.Box { h: .Fill }) { mut v =>
             if g.above(scroll) > 0.0 { draw_folders(s, mut v, k, g, scroll) }
             let tree = s.in_tree()
-            if s.list && !tree && !s.shown.is_empty() { draw_list_head(s, mut v, k) }
+            if s.list && !tree && !s.shown.is_empty() { draw_list_head(s, mut v, k, g) }
             if s.shown.is_empty() && !tree {
                 // A search that found folders did find something.
                 if s.query.text.is_empty() { draw_empty(s, mut v, k) }
@@ -808,10 +817,11 @@ priv fn draw_line(s: State, mut v: ui.View<Msg>, k: Tone, i: u64, g: Grid) {
             }
         }
         let font = BODY
-        let name_w = g.tile - 20.0 - small - FOLDER_W - DATE_W - SIZE_W - 48.0 - if s.selecting { CHECK + 12.0 } else { 36.0 }
+        let (folder, date) = columns(g.tile, LINE_LEAST)
+        let name_w = g.tile - 20.0 - small - if folder { FOLDER_W + 12.0 } else { 0.0 } - if date { DATE_W + 12.0 } else { 0.0 } - SIZE_W - 24.0 - if s.selecting { CHECK + 12.0 } else { 36.0 }
         v.text_box("name", fit_name(mut v, s.lib.files[ix].name, font, name_w), .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(k.ink)), font }))
-        v.text_box("folder", s.place_name(s.lib.dir_of(ix)), px(FOLDER_W), .Hug, dim)
-        v.text_box("date", when_text(s.lang, s.lib.files[ix].modified, s.now, s.zones), px(DATE_W), .Hug, dim)
+        if folder { v.text_box("folder", s.place_name(s.lib.dir_of(ix)), px(FOLDER_W), .Hug, dim) }
+        if date { v.text_box("date", when_text(s.lang, s.lib.files[ix].modified, s.now, s.zones), px(DATE_W), .Hug, dim) }
         v.text_box("size", s.size_label(ix), px(SIZE_W), .Hug, dim)
         // Last, so a click anywhere along the row still opens the file.
         if !s.selecting { airdrop_button(s, mut v, k, path, 24.0, s.over == .Some(i), rgb(k.mix(k.ground, if k.light { 0.07 } else { 0.14 })), k.ink) }

@@ -47,6 +47,8 @@ pub enum Update {
     Setups { dir: str, setups: Vec<Setup>, spare: Vec<str> }
     /// What someone asked to see. It is for the preview, not for the library.
     Looked { sight: Sight, no: u64 }
+    /// What a file says, for the reader.
+    Read { sheet: Sheet }
 }
 
 /// Everything right inside `dir`, folders too: the Trash hides nothing.
@@ -292,7 +294,7 @@ pub fn apply(mut l: Library, mut y: Sync, move u: Update) -> Vec<str> {
                 y.gone = Set.new()
             }
         }
-        .Saved { .. } | .Looked { .. } | .Inside { .. } | .Tree { .. } => {}
+        .Saved { .. } | .Looked { .. } | .Read { .. } | .Inside { .. } | .Tree { .. } => {}
         .Setups { dir, setups, spare } => l.set_up(dir, setups, spare)
         .Trash { dir, readable, files } => {
             y.trash = if readable { .Open } else { .Shut }

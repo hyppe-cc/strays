@@ -18,7 +18,7 @@ fn draw_band(s: State, mut v: ui.View<Msg>, g: Grid) {
     let ay = s.band_from.y - s.scroll
     let by = s.band_to.y - g.top
     let x0 = std.num.max<f32>(std.num.min<f32>(s.band_from.x, s.band_to.x) - SIDE_W, 0.0)
-    let x1 = std.num.min<f32>(std.num.max<f32>(s.band_from.x, s.band_to.x), s.win_w - EDGE) - SIDE_W
+    let x1 = std.num.min<f32>(std.num.max<f32>(s.band_from.x, s.band_to.x), s.files_end()) - SIDE_W
     let y0 = std.num.clamp<f32>(std.num.min<f32>(ay, by), 0.0, g.view_h)
     let y1 = std.num.clamp<f32>(std.num.max<f32>(ay, by), 0.0, g.view_h)
     v.col("band", ui.Box { h: .Fill, pad: ui.Insets { left: x0, top: g.head + y0, right: 0.0, bottom: 0.0 } }) { mut v =>

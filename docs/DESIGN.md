@@ -80,7 +80,7 @@ Keeps the translucent shell and the viewer of 1.3, with far less text.
 - A search finds folders by name too, at any depth, and ends when one is opened.
 - One click opens. Command-click and Shift-click select. Command-1 and Command-2 switch between grid and list.
 - Large thumbnails, each with its name and size under it, always. Each file has its own AirDrop button: on the thumbnail, or at the end of its row.
-- Space opens the viewer; arrows move; right-click opens a menu.
+- Space opens the viewer, or the reader for what is not media; arrows move; right-click opens a menu.
 - Menus are our own: near-black with a rim, radius 12, an icon and a name in each row, keys in grey at the right. The row under the pointer is lit in the tone of the space.
   Rows are 28 points high, and 38 in the menu of the `+`. A menu of a button points at it with a small tail; what a row has beside it opens next to it.
   With that open the menu still follows the pointer at once, and only waits a moment while the pointer is on its way there.
@@ -124,9 +124,19 @@ Keeps the translucent shell and the viewer of 1.3, with far less text.
   Move to, and Trash and Delete in red. In a narrow window only the icons stay, with their names on hover, and the details leave one by one.
 - Video and sound have a bar under the picture: back 15 seconds, play, ahead 15 seconds, the time, and mute.
 - Pictures zoom by pinch, double-click, or Command with plus, minus and zero, and move by dragging.
-- PDFs scroll, zoom and select text in macOS's own view.
+- PDFs are only here in the preview window. They scroll, zoom and select text in macOS's own view.
 - What macOS cannot play says so and offers its own app.
 - Nothing moves while a file loads: its final frame, and the space for its controls are there from the start.
+
+## Reader
+
+- For everything that is not media: 40 % of the main area at the right, under the bar and above the selection bar and the path. The files keep the rest, in fewer columns, and the one clicked keeps its height in the window.
+- On top a round X, the name, size and date, and a button: Open in the app of the folder, Open in its app, or Show in Finder in the Trash. Where it does not fit it is an icon, with its name on hover.
+- Text is that of the app, 13 medium, and code 12 medium in the mono of macOS. Only headings in Markdown go to 20, 17 and 15 semibold. Code scrolls sideways, prose wraps.
+- Colours for code are in `Tone.code`: violet words, green quotes, orange numbers, blue names, dimmed comments. Each has 4.5 to 1 on the ground, dark and light.
+- Media under the arrows is a still picture. Space or a click opens it in the viewer, and closing that comes back here.
+- The keyboard stays with the files. After a click in the text, up, down, Page Up, Page Down, Home, End and Command-C are its own.
+- In a list, the folder leaves first and then the date when names have no room.
 
 ## Preview window
 
@@ -173,6 +183,7 @@ Keeps the translucent shell and the viewer of 1.3, with far less text.
 | Name under the pointer, pressed buttons | Fade, or at once | 0.1 s |
 | Tooltips | Wait, then fade in | 0.3 s |
 | Native bar and PDF | Fade with the viewer; a PDF is gone at once when another file takes its place | 0.15 s |
+| The reader | The files make room at once, and what it shows fades in; it fades out when it closes | 0.15 s |
 | A group in the sidebar | Folds and unfolds, and what is under it moves along | 0.25 s |
 | Another space, the Trash, or a space just made | The sidebar slides the way they lie in the row; the row stays, the name in it opens and the others make room, and the colours fade | 0.28 s, 0.23 s back |
 | Live panel | Fades in as it rises 14 points; leaves twice as fast | 0.28 s, 0.15 s |

@@ -1,0 +1,85 @@
+/// The reader: what a file says, at the right of the files. It is for everything but media, which has the viewer,
+/// though the arrow keys show media in it too. Where it lies is worked out here, and `view_reader.blood` draws it.
+namespace strays
+
+/// How much of the panel it takes.
+pub const READER: f32 = 0.4
+/// The name of the file and what can be done with it, with the line under them.
+pub const READER_HEAD: f32 = 60.0
+
+/// How wide it is in a window of this width. Nothing while it is closed.
+pub fn State.reader_in(s: State, w: f32) -> f32 {
+    if !s.reading || s.alone { return 0.0 }
+    (std.num.max<f32>(w - SIDE_W - EDGE, 0.0) * READER).to_u64().to_f32()
+}
+/// Where the files end, in points of the window.
+pub fn State.files_end(s: State) -> f32 { s.win_w - EDGE - s.reader_in(s.win_w) }
+
+/// Under the bar and over the path, beside the files.
+pub fn State.reader(s: State) -> ui.Rect {
+    let g = s.grid()
+    ui.Rect { x: s.files_end(), y: g.top - g.head, w: s.reader_in(s.win_w), h: g.view_h + g.head }
+}
+/// The part under its name. The line at its left stays free.
+pub fn State.reader_page(s: State) -> ui.Rect {
+    let at = s.reader()
+    ui.Rect { x: at.x + 1.0, y: at.y + READER_HEAD, w: std.num.max<f32>(at.w - 1.0, 0.0), h: std.num.max<f32>(at.h - READER_HEAD, 0.0) }
+}
+
+/// The file in it, by its place in the library.
+pub fn State.read_ix(s: State) -> Option<u64> { if s.reading { s.lib.find(s.read) } else { .None } }
+
+/// The same as it is on disk now.
+pub fn State.edition(s: State) -> Edition { if s.read_ix() is .Some(ix) { Edition { path: s.read.clone(), modified: s.lib.files[ix].modified } } else { Edition {} } }
+
+/// How it shows. Nothing yet while the file is being read.
+pub fn State.leaf(s: State) -> Option<Leaf> {
+    let .Some(ix) = s.read_ix() else { return .None }
+    if s.unread == s.edition() { return .Some(.Bare) }
+    let leaf = leaf_of(s.lib.files[ix].name, s.lib.files[ix].kind)
+    if !(leaf is .Marked | .Text) { return .Some(leaf) }
+    // After a change what was read before stays until the new text is there.
+    if s.sheet.of.path == s.read { .Some(s.sheet.leaf) } else { .None }
+}
+
+/// The file to read now, once for each time it changes.
+pub fn State.sheet_due(mut s: State) -> Option<Edition> {
+    let .Some(ix) = s.read_ix() else { s.asked = Edition {}; s.sheet = Sheet {}; return .None }
+    if !(leaf_of(s.lib.files[ix].name, s.lib.files[ix].kind) is .Marked | .Text) { return .None }
+    let now = s.edition()
+    if s.asked == now { return .None }
+    s.asked = now.clone()
+    .Some(now)
+}
+/// What was read. An answer about another file, or an older one, comes too late.
+pub fn State.sheet_read(mut s: State, move sheet: Sheet) {
+    if s.asked == sheet.of { s.sheet = move sheet }
+}
+
+/// Shows the file under the cursor in it.
+fn open_reader(mut s: State) {
+    s.read = s.cursor.clone()
+    set_reading(mut s, true)
+}
+fn close_reader(mut s: State) { set_reading(mut s, false) }
+
+/// The files get other columns, but the one people look at keeps its height in the window.
+priv fn set_reading(mut s: State, on: bool) {
+    if s.reading == on { return }
+    let g = s.grid()
+    let picked = !s.cursor.is_empty() && s.cursor_at < s.shown.len()
+    let row = if picked { s.row_of(s.cursor_at) } else { g.visible(s.scroll).0 * g.cols }
+    let y = g.line(row) - s.scroll
+    let still = !picked && s.scroll == 0.0
+    s.reading = on
+    let now = s.grid()
+    s.scroll = if still { 0.0 } else { now.clamp(now.line(row) - y) }
+    if picked { s.scroll = now.reveal(row, s.scroll) }
+}
+
+/// Opens a file in the app of its folder, or in its own.
+fn open_away(mut s: State, path: str) {
+    // Other apps refuse to open what is in the Trash.
+    let app: str = if s.alone { "" } else { s.lib.app_for(path) }
+    s.todo.push(if s.in_trash() { .Reveal { path: path.clone() } } else if app.is_empty() { .Open { path: path.clone() } } else { .OpenIn { paths: [path.clone()], app } })
+}

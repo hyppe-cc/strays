@@ -59,6 +59,54 @@ pub fn opens_here(name: str, kind: Kind) -> bool {
 
 pub fn is_pdf(name: str) -> bool { extension(name) == "pdf" }
 
+/// Media the viewer of the main window walks through. Everything else shows in the reader beside the files.
+pub fn goes_big(name: str, kind: Kind) -> bool { is_media(kind) && opens_here(name, kind) }
+
+/// How the reader shows a file: pages, formatted Markdown, plain text, a still picture, or only its icon.
+@derive(Copy, Eq, Show) pub enum Leaf { Pdf, Marked, Text, Still, Bare }
+
+/// Documents other apps make. Their first page is shown as macOS draws it: its view for the rest does not work in the sandbox.
+priv const PAPER_EXTS: str = " doc docx xls xlsx ppt pptx pages numbers key rtf rtfd odt ods odp epub "
+/// There is nothing in these to read.
+priv const SHUT_EXTS: str = " zip rar 7z tar gz tgz dmg pkg iso app "
+
+/// The leaf a file asks for by its name. What it says about text is a guess until `read_sheet` has looked inside.
+pub fn leaf_of(name: str, kind: Kind) -> Leaf {
+    let ext = extension(name)
+    if is_media(kind) { return .Still }
+    if ext == "pdf" { return .Pdf }
+    if ext == "md" || ext == "markdown" { return .Marked }
+    if listed(PAPER_EXTS, ext) { return .Still }
+    if listed(SHUT_EXTS, ext) { return .Bare }
+    .Text
+}
+
+/// Those the `syntax` package knows by the same name.
+priv const CODE_EXTS: str = " blood rs swift kt kts js jsx ts tsx mts cts mjs cjs py sh bash zsh fish json jsonc c h m mm cc cpp hpp cxx hxx sql yml yaml toml diff patch "
+/// Close enough to TypeScript: the same comments, quotes and most of the words.
+priv const LIKE_TS_EXTS: str = " php java cs dart scala groovy gradle "
+priv const LIKE_TOML_EXTS: str = " ini conf cfg env properties editorconfig lock "
+/// With `#` for comments, or with `//`.
+priv const ANY_CODE_EXTS: str = " go rb rake ex exs pl r jl nix tf mk cmake zig dockerfile "
+
+/// The language to colour a file in, as `syntax` calls it. Empty for text without one.
+pub fn code_lang(name: str) -> str {
+    let low = std.text.ascii_lower_str(name)
+    if low == "makefile" || low == "dockerfile" || low == "gemfile" || low == "rakefile" || low == ".gitignore" { return "generic" }
+    if low.starts_with(".env") { return "toml" }
+    if low.starts_with(".zsh") || low.starts_with(".bash") || low == ".profile" { return "sh" }
+    let ext = extension(low)
+    if listed(CODE_EXTS, ext) { return ext }
+    if listed(LIKE_TS_EXTS, ext) { return "ts" }
+    if listed(LIKE_TOML_EXTS, ext) { return "toml" }
+    if listed(ANY_CODE_EXTS, ext) { return "generic" }
+    ""
+}
+
+/// Files whose lines are meant to stay whole, coloured or not.
+priv const LINED_EXTS: str = " html htm css scss less vue svelte xml plist lua log tsv "
+pub fn keeps_lines(name: str) -> bool { !code_lang(name).is_empty() || listed(LINED_EXTS, extension(name)) }
+
 /// Real transport streams repeat the sync byte 0x47 every packet: 188 bytes, or 192 with a timestamp first.
 pub fn is_transport_stream(head: [u8]) -> bool { synced(head, 0, 188) || synced(head, 4, 192) }
 

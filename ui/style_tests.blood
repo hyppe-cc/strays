@@ -16,6 +16,7 @@ test "words can be read dark and light" {
             s.spaces[0].theme = .Some(Theme { colors: [c], look, strength: 1.0 })
             let k = s.tone()
             for under in [k.ground, k.card, k.lit(k.ground), k.lit(k.card)] { assert contrast(k.ink, under) >= 4.5 }
+            for part in 0u32..8 { assert contrast(k.code(part), k.ground) >= 4.5 }
             for under in [k.ground, k.card] { assert contrast(k.dim, under) >= 4.5 && contrast(k.red, under) >= 4.0 }
         }
     }

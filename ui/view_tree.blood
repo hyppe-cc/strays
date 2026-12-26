@@ -5,6 +5,8 @@ namespace strays
 priv const TREE_IN: f32 = 16.0
 priv const TREE_ARROW: f32 = 14.0
 priv const TREE_ICON: f32 = 18.0
+/// A name a few levels in, with what is before it.
+priv const TREE_LEAST: f32 = 250.0
 
 fn draw_twig(s: State, mut v: ui.View<Msg>, k: Tone, i: u64, g: Grid) {
     let row = s.tree.rows[i]
@@ -37,7 +39,7 @@ priv fn draw_twig_file(s: State, mut v: ui.View<Msg>, k: Tone, i: u64, f: u64, g
     v.row_ix(i, ui.Box { w: px(g.tile), h: px(g.tall), gap: 6.0, align: .Center, pad: tree_pad(s, row), style: v.style(ui.Style { bg: .Some(back), radius: ROUND_PART }) }) { mut v =>
         if s.selecting { draw_check(mut v, picked) } else { v.spacer("no arrow", px(TREE_ARROW), px(1.0)) }
         draw_twig_name(mut v, k, path, s.lib.files[ix].name, row, picked, g)
-        v.text_box("date", when_text(s.lang, s.lib.files[ix].modified, s.now, s.zones), px(DATE_W), .Hug, dim)
+        if columns(g.tile, TREE_LEAST).1 { v.text_box("date", when_text(s.lang, s.lib.files[ix].modified, s.now, s.zones), px(DATE_W), .Hug, dim) }
         v.text_box("size", s.size_label(ix), px(SIZE_W), .Hug, dim)
     }
     // Of the row, so it comes after it.
@@ -47,7 +49,7 @@ priv fn draw_twig_file(s: State, mut v: ui.View<Msg>, k: Tone, i: u64, f: u64, g
 priv fn draw_twig_name(mut v: ui.View<Msg>, k: Tone, path: str, name: str, row: TreeRow, on: bool, g: Grid) {
     let font = BODY
     v.icon("icon", path, ui.Size { w: TREE_ICON, h: TREE_ICON }, ui.IconSpec { kind: .File, tint: .Native { alpha: if row.faint { 0.5 } else { 1.0 } } })
-    let room = g.tile - 40.0 - TREE_ARROW - TREE_ICON - DATE_W - SIZE_W - row.depth.to_f32() * TREE_IN
+    let room = g.tile - 40.0 - TREE_ARROW - TREE_ICON - if columns(g.tile, TREE_LEAST).1 { DATE_W } else { 0.0 } - SIZE_W - row.depth.to_f32() * TREE_IN
     v.text_box("name", fit_name(mut v, name, font, std.num.max<f32>(room, 40.0)), .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(if row.faint && !on { k.dim } else { k.ink })), font }))
 }
 

@@ -2,7 +2,7 @@
 
 Status: `todo`, `doing`, `done`, `blocked`. A task is `done` only after its check has passed.
 
-**Now: stage 5, the release.** The owner approved stage 4 on 2026-12-25. 2.0.0 is out on GitHub and Homebrew since 2026-12-26; the App Store and the website are left, listed there. Stages 1 to 3 wait only
+**Now: stage 5, the release.** The owner approved stage 4 on 2026-12-25. 2.0.0 is out on GitHub and Homebrew since 2026-12-26, and 2.0.1 with the reader since the same day; the App Store and the website are left, listed there. Stages 1 to 3 wait only
 for the checks by hand listed below. Cleanup is in phase 2.
 
 ## Stage 0: prove the risky parts
@@ -122,6 +122,7 @@ The owner's changes after using the app. In the order they are built:
 | 57 | A group opens in the main area | R-133 | `ui/app.blood`, `ui/spaces.blood` | done, asked for by the owner |
 | 58 | Delete folders after a question, and drag them to the sidebar | R-134 | `ui/haul.blood`, `actions/errands.blood`, `strays_bridge.m` | done, asked for by the owner. Dragging with a real mouse is still to be tried |
 | 59 | Fog in the welcome instead of the nebula | R-95 | `bridge/strays_fog.m`, `bridge/strays_intro.m` | done, asked for by the owner |
+| 60 | A reader beside the files for everything that is not media, and the viewer only for media | R-135, R-136, R-77, R-83 | `ui/reader.blood`, `ui/view_reader.blood`, `library/sheet.blood`, `bridge/strays_reader.m` | done, asked for by the owner. Not yet seen by them; a trackpad, selecting and copying, links and iCloud are still to be tried by hand |
 
 ## Stage 5: release
 
@@ -137,6 +138,7 @@ The owner's changes after using the app. In the order they are built:
 | Try the Intel half on an Intel Mac or with Rosetta | R-51 | todo, only if the App Store demands it |
 | New screenshots for the store and the website | R-50 | todo |
 | Publish: GitHub release and cask | R-50 | done 2026-12-26: 2.0.0, build 6, from `cf3a6d3`, Apple silicon only |
+| Publish: 2.0.1 with the reader | R-135, R-136 | done 2026-12-26: build 7, from `42fc1fd`, on GitHub and Homebrew, Apple silicon only |
 | Publish: website, App Store | R-50 | todo, with the owner's word. The website still describes 1.3 |
 
 ## Phase 2: cleanup

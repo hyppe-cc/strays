@@ -84,25 +84,31 @@ pub fn main() -> u8 {
         let news: std.sync.Channel<Update> = std.sync.Channel.unbounded()
         let errands: std.sync.Channel<Errand> = std.sync.Channel.unbounded()
         let done: std.sync.Channel<Outcome> = std.sync.Channel.unbounded()
+        let wanted_pages: std.sync.Channel<Edition> = std.sync.Channel.unbounded()
         scope {
             // Two workers, so a change shows at once even while the first listing runs.
             let a = fork { work(lister, news) }
             let b = fork { work(live, news) }
             // And one that moves files, which can take long between disks.
             let c = fork { carry(errands, done) }
-            run(lister, live, news, errands, done)
+            // And one that reads for the reader: a file still in iCloud keeps it waiting until it is here.
+            let d = fork { leaf_through(wanted_pages, news) }
+            run(lister, live, news, errands, done, wanted_pages)
             std.sync.Channel.close(lister)
             std.sync.Channel.close(live)
             std.sync.Channel.close(errands)
+            std.sync.Channel.close(wanted_pages)
             std.tasks.Task.join_ok(move a)
             std.tasks.Task.join_ok(move b)
             std.tasks.Task.join_ok(move c)
+            std.tasks.Task.join_ok(move d)
         }
         std.sync.Channel.release(move lister)
         std.sync.Channel.release(move live)
         std.sync.Channel.release(move news)
         std.sync.Channel.release(move errands)
         std.sync.Channel.release(move done)
+        std.sync.Channel.release(move wanted_pages)
     }
     0
 }
@@ -111,6 +117,15 @@ priv fn work(jobs: std.sync.Channel<Job>, news: std.sync.Channel<Update>) needs 
     while (try jobs.recv()).ok() is .Some(job) {
         let last = run_job(job) { move u => tell(news, move u) }
         tell(news, move last)
+    }
+}
+
+/// Reads one file after another. Whoever holds an arrow key down wants only the last of them.
+priv fn leaf_through(wanted_pages: std.sync.Channel<Edition>, news: std.sync.Channel<Update>) needs { std.sys.Fs, Waker } {
+    while (try wanted_pages.recv()).ok() is .Some(first) {
+        let of = first.clone()
+        while wanted_pages.try_recv() is .Ok(later) { of = later.clone() }
+        tell(news, .Read { sheet: read_sheet(of) })
     }
 }
 
@@ -151,7 +166,7 @@ priv fn watch(st: State, since: u64) needs { Native } {
 }
 
 priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: std.sync.Channel<Update>
-    errands: std.sync.Channel<Errand>, done: std.sync.Channel<Outcome>)
+    errands: std.sync.Channel<Errand>, done: std.sync.Channel<Outcome>, wanted_pages: std.sync.Channel<Edition>)
     needs { ui.WindowHost, ui.MacUnsafeHost, ui.desktop.Host, Native, Dev, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let home = test_switch("STRAYS_HOME") ?? home_dir()
     let lang = lang_of(language())
@@ -198,7 +213,10 @@ priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: st
     let dropping: Vec<f32> = []
     // The native bar and the PDF as the bridge last heard of them.
     let bar = Bar { shown: false, list: 0, selecting: false, media: 0, size: -1.0, sort: .Newest, text: "" }
-    let paper = Paper { win: .Main, path: "", at: ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+    let paper = Paper { win: .Main, of: Edition {}, at: ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+    // The same for the reader, and what its view was filled with last.
+    let slip = Slip {}
+    let inked = Slip {}
     // What the emoji picker was opened for.
     let icon_for: Option<IconOf> = .None
     // The space whose theme is being edited, and the shell as the bridge last heard of it.
@@ -368,6 +386,7 @@ priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: st
                 }
                 continue
             }
+            if u is .Read { sheet } { st.sheet_read(sheet.clone()); r.invalidate(.Main); continue }
             if u is .Tree { root, branches } { st.grow(root, branches); r.invalidate(.Main); continue }
             let door = st.sync.trash
             let fresh = apply(mut st.lib, mut st.sync, move u)
@@ -725,16 +744,38 @@ priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: st
         // There is one PDF view and one player. The preview window has them while it needs them.
         let peeking = !st.peek.is_empty() && r.is_open(.Peek)
         let page = if peeking && st.peek[0].is_pdf_open() {
-            Paper { win: .Peek, path: st.peek[0].cursor.clone(), at: st.peek[0].paper() }
-        } else if st.viewing && st.is_pdf_open() {
-            Paper { win: .Main, path: st.cursor.clone(), at: st.paper() }
+            Paper { win: .Peek, of: Edition { path: st.peek[0].cursor.clone() }, at: st.peek[0].paper() }
+        } else if !st.viewing && st.leaf() == .Some(.Pdf) {
+            Paper { win: .Main, of: st.edition(), at: st.reader_page() }
         } else {
-            Paper { win: .Main, path: "", at: ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+            Paper { win: .Main, of: Edition {}, at: ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
         }
+        // What closes fades away, and what makes room for another file is gone at once.
+        let softly: u32 = if st.reading && !st.viewing { 0 } else { 1 }
         if page != paper {
             // When it is not really a PDF its preview stays in sight.
-            if page.path.is_empty() || Native.pdf_show(r.window_handle(page.win), page.path, page.at.x, page.at.y, page.at.w, page.at.h) != 0 { Native.pdf_hide(if st.viewing { 0 } else { 1 }) }
+            if page.of.path.is_empty() {
+                Native.pdf_hide(softly)
+            } else if Native.pdf_show(r.window_handle(page.win), page.of.path, page.of.modified, if page.win == .Peek { 1 } else { 0 }, page.at.x, page.at.y, page.at.w, page.at.h) != 0 {
+                Native.pdf_hide(0)
+                if page.win == .Main { st.unread = page.of.clone(); r.invalidate(.Main) }
+            }
             paper = move page
+        }
+        if st.sheet_due() is .Some(of) { let _ = wanted_pages.try_send(of.clone()) }
+        if ready {
+            let now = slip_of(st)
+            if now != slip {
+                if now.of.path.is_empty() {
+                    Native.reader_hide(softly)
+                } else {
+                    // First its place: pictures in a text need to know how wide it is.
+                    Native.reader_place(r.window_handle(.Main), now.at.x, now.at.y, now.at.w, now.at.h)
+                    if now.of != inked.of || now.light != inked.light { fill_reader(st, if now.of.path == inked.of.path { 1 } else { 0 }) }
+                    inked = now.clone()
+                }
+                slip = move now
+            }
         }
 
         // Open or close the player as the viewer moves.
@@ -819,6 +860,9 @@ priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: st
                     std.sys.Stdio.eprintln("space ${st.space} of ${st.spaces.len()} holds ${st.folders.len()} name ${st.space_name(st.space)} theme ${theme_text(st.theme_of(st.space))} light ${st.shell().light}")
                     std.sys.Stdio.eprintln("panel of ${st.shelf.paths.len()} held ${st.shelf.held} no ${st.shelf.no}")
                     std.sys.Stdio.eprintln("window ${x.to_f64()} ${y.to_f64()} folder ${st.query.folder} above ${std.text.join(["${std.path.file_name(f.path) ?? ""}=${f.count}" for f in st.subs], "+")} trail ${st.trail.len()} shown ${st.shown.len()} picked ${st.picked.len()} viewing ${st.viewing} selecting ${st.selecting} at ${st.cursor} scroll ${st.scroll.to_f64()} size ${st.want.to_f64()} list ${st.list} trash ${match st.sync.trash { .Unknown => "?", .Open => "open", .Shut => "shut" }} zoom ${st.zoom.to_f64()} text ${st.query.text}")
+                    let down: f32 = 0.0
+                    let words = Native.reader_state(mut down)
+                    std.sys.Stdio.eprintln("reading ${st.reading} ${st.read} words $words scrolled ${down.to_f64()}")
                 }
                 .Wait => {}
                 .Quit => r.request_quit()
@@ -874,8 +918,27 @@ priv fn follow_clip(mut s: State, mut r: ui.app.Runner<Win, Msg>, win: Win) need
 
 /// What the native bar shows.
 @derive(Eq) priv struct Bar { shown: bool, list: u32, selecting: bool, media: u32, size: f32, sort: Sort, text: str }
-/// The PDF over the viewer, and where it lies.
-@derive(Eq) priv struct Paper { win: Win, path: str, at: ui.Rect }
+/// The PDF over the preview window or in the reader, and where it lies.
+@derive(Eq) priv struct Paper { win: Win, of: Edition, at: ui.Rect }
+/// The text over the canvas in the reader, and where it lies.
+@derive(Eq) priv struct Slip { of: Edition = Edition {}, light: bool = false, at: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+
+priv fn slip_of(st: State) -> Slip {
+    if st.viewing { return Slip {} }
+    match st.leaf() {
+        // The text is that of the last reading, also while a newer one is on its way.
+        .Some(.Marked | .Text) => Slip { of: st.sheet.of.clone(), light: st.tone().light, at: st.reader_page() }
+        _ => Slip {}
+    }
+}
+
+priv fn fill_reader(st: State, keep: u32) needs { Native } {
+    let k = st.tone()
+    let runs: Vec<u32> = []
+    for i in 0..st.sheet.runs.len() { runs.push(if i % 2 == 0 { st.sheet.runs[i] } else { k.code(st.sheet.runs[i]) }) }
+    let inks: Vec<u32> = [k.ink, k.dim, k.card, k.code(CODE_NAME), k.rim]
+    Native.reader_text(st.sheet.of.path, st.sheet.text, runs, inks, if st.sheet.cut { tr(st.lang, .PartOnly) } else { "" }, (if st.sheet.leaf is .Marked { 1u32 } else { 0u32 }) | (if st.sheet.wraps { 2u32 } else { 0u32 }), keep)
+}
 @derive(Eq) priv struct Playing { win: Win, path: str }
 
 priv fn save_settings(st: State, live: std.sync.Channel<Job>, path: str) {
@@ -921,6 +984,8 @@ priv fn load_previews(mut st: State, mut request: u64) needs { Native } {
         let (first, end) = g.visible(st.scroll)
         let from = if first > 0 { first - 1 } else { 0 }
         for i in from * g.cols..std.num.min<u64>((end + 1) * g.cols, g.count) { near.push(wanted(st, i)) }
+        // The reader shows media as a still picture, and the first page of a PDF while the preview window has the view for them.
+        if st.read_ix() is .Some(ix) { if st.leaf() is .Some(.Still | .Pdf) && st.lib.files[ix].kind != .Audio { large.push(wanted_file(st, ix)) } }
     }
     let tile_px: u32 = if st.want > 180.0 { 512 } else { 320 }
     st.tiles.cap = if st.want > 180.0 { 120 } else { 200 }
@@ -932,8 +997,8 @@ priv fn load_previews(mut st: State, mut request: u64) needs { Native } {
     for (id, i) in send_large { Native.thumb(id, large[i].path, std.num.max<u32>(LARGE_PX, large[i].px), 0) }
 }
 
-priv fn wanted(st: State, i: u64) -> Wanted {
-    let ix = st.shown[i].to_u64()
+priv fn wanted(st: State, i: u64) -> Wanted { wanted_file(st, st.shown[i].to_u64()) }
+priv fn wanted_file(st: State, ix: u64) -> Wanted {
     // Pages and text read from the top; everything else is best around its centre.
     Wanted { path: st.lib.path_of(ix), modified: st.lib.files[ix].modified, crop: if st.lib.files[ix].kind is .Doc | .Other { 2 } else { 1 } }
 }

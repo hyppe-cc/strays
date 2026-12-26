@@ -103,10 +103,19 @@ void     strays_bar_make(uint64_t host, const uint8_t *labels, uint64_t len, flo
 void     strays_bar_set(uint32_t shown, uint32_t list, uint32_t selecting, uint32_t media, float size, uint32_t sort, const uint8_t *text, uint64_t len);
 void     strays_bar_focus(void);  // type in the search
 
-int32_t  strays_pdf_show(uint64_t host, const uint8_t *path, uint64_t len, float x, float y, float w, float h);  // -1 = not a PDF
+// A new `stamp` means that the file changed. `keys` gives it the keyboard. -1 = not a PDF
+int32_t  strays_pdf_show(uint64_t host, const uint8_t *path, uint64_t len, int64_t stamp, uint32_t keys, float x, float y, float w, float h);
 void     strays_pdf_hide(uint32_t softly);
 void     strays_pdf_zoom(int32_t way);  // 1 = closer, -1 = further, 0 = the whole width
 uint32_t strays_pdf_pages(uint32_t *at);  // how many pages, and the one on screen from 1
+
+// The reader. `runs`: how many bytes and their colour as 0xRRGGBB, one after the other. `inks`: words, dimmed words, boxes, links, lines.
+// `look`: 1 = Markdown, to be formatted, 2 = lines wrap. `note` goes under the text. `keep` stays where it was scrolled.
+void     strays_reader_text(const uint8_t *path, uint64_t path_len, const uint8_t *text, uint64_t len, const uint32_t *runs, uint64_t n, const uint32_t *inks, uint64_t ink_count,
+                            const uint8_t *note, uint64_t note_len, uint32_t look, uint32_t keep);
+void     strays_reader_place(uint64_t host, float x, float y, float w, float h);  // shows it
+void     strays_reader_hide(uint32_t softly);
+uint64_t strays_reader_state(float *scroll);  // for test runs: how much text shows, and how far it was scrolled
 
 // 1 = the person chose `ok`.
 int32_t  strays_confirm(const uint8_t *title, uint64_t title_len, const uint8_t *info, uint64_t info_len,

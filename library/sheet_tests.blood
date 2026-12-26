@@ -1,0 +1,50 @@
+namespace strays
+
+priv fn total(runs: Vec<u32>) -> u64 {
+    let n: u64 = 0
+    for i in 0..runs.len() / 2 { n += runs[2 * i].to_u64() }
+    n
+}
+
+test "a file is read as text by what is in it, not by its name" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("strays")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        std.sys.write_text(std.path.join(root, "notes.md"), "# Hi\r\nyou")?
+        std.sys.write_text(std.path.join(root, "a.php"), "<?php\n// no\n$$x = 'ñ';\n")?
+        std.sys.write_text(std.path.join(root, "LICENSE"), "Do what you like")?
+        std.sys.write_text(std.path.join(root, "empty"), "")?
+        std.sys.Fs.write(std.path.join(root, "thing.bin"), [1, 2, 0, 3])?
+        std.sys.Fs.write(std.path.join(root, "latin.txt"), [0x61, 0xf1, 0x61])?
+        let notes = read_sheet(Edition { path: std.path.join(root, "notes.md"), modified: 7 })
+        assert notes.leaf == .Marked && notes.text == "# Hi\nyou" && notes.of.modified == 7 && notes.runs.is_empty()
+        let code = read_sheet(Edition { path: std.path.join(root, "a.php"), modified: 1 })
+        assert code.leaf == .Text && !code.wraps && total(code.runs) == code.text.len() && code.runs.contains(CODE_NOTE) && code.runs.contains(CODE_QUOTE)
+        let plain = read_sheet(Edition { path: std.path.join(root, "LICENSE"), modified: 1 })
+        assert plain.leaf == .Text && plain.wraps && plain.runs.is_empty() && !plain.cut
+        assert read_sheet(Edition { path: std.path.join(root, "empty"), modified: 1 }).leaf == .Text
+        for name in ["thing.bin", "latin.txt", "gone.txt", ""] { assert read_sheet(Edition { path: std.path.join(root, name), modified: 1 }).leaf == .Bare }
+    }
+}
+
+test "only the start of a long file is read, and never half a letter" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("strays")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        // One byte, then letters of two: the cut falls in the middle of one.
+        let raw: Vec<u8> = ['x']
+        while raw.len() < SHEET_MOST + 10 { raw.push(0xc3); raw.push(0xb1) }
+        let path = std.path.join(t.path(), "long.txt")
+        std.sys.Fs.write(path, raw)?
+        let sheet = read_sheet(Edition { path, modified: 1 })
+        assert sheet.cut && sheet.leaf == .Text && sheet.text.len() == SHEET_MOST - 1
+    }
+}
+
+test "every byte of the code has one colour, and a line made by tools has none" {
+    for (text, lang) in [("fn a() {}\n\nlet s = \"é\" // ok", "blood"), ("a: 1\n", "yaml"), ("", "ts"), ("\n\n", "ts")] {
+        assert total(colour(text, lang)) == text.len()
+    }
+    assert colour("words", "").is_empty()
+}

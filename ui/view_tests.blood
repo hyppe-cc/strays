@@ -95,7 +95,7 @@ test "the list shows a row for each file, and its headers sort" {
     assert s.viewing && s.cursor_at == 3
     send(mut s, .Calm)
     input(mut r, mut s, .Key { key: .Escape })
-    let head = ui.key("root").child("edge").child("body").child("files").child("main").child("grid").child("flow").child("head")
+    let head = ui.key("root").child("edge").child("body").child("files").child("middle").child("main").child("grid").child("flow").child("head")
     for (name, sort) in [("size", Sort.Largest), ("name", Sort.Name), ("date", Sort.Newest), ("date", Sort.Oldest)] {
         let at = r.scene.rect_of(head.child(name)) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
         click(mut r, mut s, at.x + 5.0, at.y + 10.0)
@@ -243,7 +243,7 @@ test "the message about a move offers a way back" {
     s.finished(Outcome { deed: .Moved, trips: [Trip { from: "/u/Desktop/f5", to: "/u/Downloads/f5" }] })
     assert s.toast.text == "f5 → Downloads"
     let r = rig(s)
-    let undo = r.scene.rect_of(ui.key("root").child("edge").child("body").child("files").child("main").child("toast").child("card").child("undo")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    let undo = r.scene.rect_of(ui.key("root").child("edge").child("body").child("files").child("middle").child("main").child("toast").child("card").child("undo")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     assert undo.w > 0.0
     click(mut r, mut s, undo.x + 5.0, undo.y + 5.0)
     assert s.todo.len() == 1 && s.undo.is_empty()
@@ -431,7 +431,7 @@ test "every tile shows its name and an AirDrop button, with no pointer near" {
     let s = state(40)
     let r = rig(s)
     let g = s.grid()
-    let list = ui.key("root").child("edge").child("body").child("files").child("main").child("grid").child("flow").child("rows")
+    let list = ui.key("root").child("edge").child("body").child("files").child("middle").child("main").child("grid").child("flow").child("rows")
     for i in 0..g.cols {
         let tile = list.index(0).index(i)
         let name = r.scene.rect_of(tile.child("words").child("name")) ?? NOWHERE
@@ -447,7 +447,7 @@ test "the AirDrop button sends its own file and opens nothing" {
         s.list = list
         let r = rig(s)
         let g = s.grid()
-        let row = ui.key("root").child("edge").child("body").child("files").child("main").child("grid").child("flow").child("rows").index(if list { 2 } else { 0 })
+        let row = ui.key("root").child("edge").child("body").child("files").child("middle").child("main").child("grid").child("flow").child("rows").index(if list { 2 } else { 0 })
         let at = if list { row.index(2).child("airdrop") } else { row.index(2).child("card").child("send").child("airdrop") }
         let b = r.scene.rect_of(at) ?? NOWHERE
         assert b.w > 0.0 && g.cols > 0

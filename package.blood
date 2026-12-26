@@ -1,6 +1,6 @@
 Package {
     name: "strays"
-    version: "2.0.0"
+    version: "2.0.1"
     entry: "strays.main"
     toolchain: "0.0.23"
     deps: [
@@ -8,11 +8,12 @@ Package {
         Dep { name: "ui.app", source: .Blood, allow_ffi: true },
         Dep { name: "ui.desktop", source: .Blood, allow_ffi: true },
         Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true },
+        Dep { name: "syntax", source: .Blood },
     ]
     ffi: Ffi {
         symbols: ["strays_*"]
         macos: Link {
-            c_sources: ["bridge/strays_bridge.m", "bridge/strays_native.m", "bridge/strays_intro.m", "bridge/strays_fog.m", "bridge/strays_shelf.m", "bridge/strays_emoji.m", "bridge/strays_theme.m", "bridge/strays_folder.m", "bridge/strays_menu.m", "dev/strays_dev.m"]
+            c_sources: ["bridge/strays_bridge.m", "bridge/strays_native.m", "bridge/strays_reader.m", "bridge/strays_intro.m", "bridge/strays_fog.m", "bridge/strays_shelf.m", "bridge/strays_emoji.m", "bridge/strays_theme.m", "bridge/strays_folder.m", "bridge/strays_menu.m", "dev/strays_dev.m"]
             include_dirs: ["bridge", "dev"]
             c_flags: ["-std=c23", "-fobjc-arc", "-Wall"]
             frameworks: ["AppKit", "AVFoundation", "CoreGraphics", "CoreMedia", "CoreServices", "CoreText", "CoreVideo", "Foundation", "ImageIO", "Metal", "PDFKit", "QuartzCore", "QuickLookThumbnailing", "ServiceManagement", "UniformTypeIdentifiers"]
