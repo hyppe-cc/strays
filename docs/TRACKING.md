@@ -2,7 +2,7 @@
 
 Status: `todo`, `doing`, `done`, `blocked`. A task is `done` only after its check has passed.
 
-**Now: stage 5, the release.** The owner approved stage 4 on 2026-12-25. 2.0.0 is out on GitHub and Homebrew since 2026-12-26, 2.0.1 with the reader since the same day, and 2.1.0 with the plugins and 2.1.1 with more terminals since 2026-12-28; the App Store and the website are left, listed there. Stages 1 to 3 wait only
+**Now: stage 5, the release.** The owner approved stage 4 on 2026-12-25. 2.0.0 is out on GitHub and Homebrew since 2026-12-26, 2.0.1 with the reader since the same day, and 2.1.0 with the plugins, 2.1.1 with more terminals and 2.1.2 with better borders since 2026-12-28; the App Store and the website are left, listed there. Stages 1 to 3 wait only
 for the checks by hand listed below. Cleanup is in phase 2.
 
 ## Stage 0: prove the risky parts
@@ -170,6 +170,7 @@ The owner's changes after using the app. In the order they are built:
 | Publish: source code with the plugins | R-50 | done 2026-12-28: panels, terminals, the API and `plugins/` are on `main` in `hyppe-cc/strays`, without `ref/`, see D-124 |
 | Publish: 2.1.0 with panels, terminals and plugins | R-50, R-163 | done 2026-12-28: build 8, from `d3139f7`, on GitHub and Homebrew, Apple silicon only. The README there has the plugins |
 | Publish: 2.1.1 with more terminals and the scratch folder of Claude | R-50, R-164, R-165 | done 2026-12-28: build 9, from `46a5b75`, on GitHub and Homebrew, Apple silicon only |
+| Publish: 2.1.2 with the borders, the bar and the emoji | R-50, R-167 to R-169 | done 2026-12-28: build 10, from `76b2e65`, on GitHub and Homebrew, Apple silicon only |
 | Rules on GitHub for branches, pull requests, release tags and secrets | R-50 | done 2026-12-28: read back from GitHub as active, see D-192. No pull request has gone through them yet |
 | Publish: website, App Store | R-50 | todo, with the owner's word. The website still describes 1.3 |
 
