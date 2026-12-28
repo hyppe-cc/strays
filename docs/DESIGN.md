@@ -36,9 +36,10 @@ Keeps the translucent shell and the viewer of 1.3 (screenshots in [`ref/`](../re
 - A folder open for now shows a pin and a cross under the pointer. Clear, on the divider, closes them all.
 - A folder that holds others has an arrow, which shows the folders right inside it, never files, and only that one level. One of them shows its files with a click, takes what is dropped on it,
   and has the menu of a folder. The one on screen is lit instead of the folder around it. What is unfolded is saved with the space.
-- Each terminal, and what else plugins keep open, has a row under Open folder in every space, in the order they were opened, or as people drag them. It has the icon and name of its plugin and the
+- Each terminal, and what else plugins keep open, has a row under Open folder, in the order they were opened, or as people drag them. It has the icon and name of its plugin and the
   name of its folder: "Claude · shop". Several in one folder have a number from the second on, the same as on their tabs: "Terminal 2", "Terminal · shop 2". The one with the keyboard stays when its group folds.
-- A press goes to its space and its folder and brings it to the front with the keyboard. It is lit while it has that, and its folder is not then. A green dot says that something runs in the shell.
+  A terminal is only in the space it was opened in, there and in the panels: the same folder in another space has its own. When a space is removed, its terminals go to the one before it. Rows of plugins are in every space until they are pinned.
+- A press goes to its space and its folder and brings it to the front with the keyboard. It is lit while it has that, and its folder is not then. A green dot says that something is at work: a command in a shell, or Claude and the like while they go on writing by themselves. Waiting for people shows none.
 - Under the pointer it shows the pin and the cross of a folder open for now. The cross ends it, and asks when something runs. Clear closes only folders.
 - Pinned, by the button, the menu or by dragging it over the divider, it lies among the pinned folders. When nothing runs it is dimmed, and a press starts it again.
 - Counts show on hover. A lock marks guarded folders and a green dot marks live ones.
@@ -47,6 +48,7 @@ Keeps the translucent shell and the viewer of 1.3 (screenshots in [`ref/`](../re
 ### Spaces
 
 - The Trash at the left end, one emoji for each space in the middle, and a `+` at the right end.
+- A small green dot at the lower right corner of an emoji says that something is at work in that space, see the rows of terminals. It is never dimmed, and VoiceOver says it.
 - The one on screen has a light ground and its name beside it, the Trash too. The others are dimmed and show their name under the pointer.
   On a switch the name opens, the last one closes, and the rest glide to make room.
 - The Trash is like a space before the first one: a click or the back button goes there and forward returns. Its page only says what it is and how much it holds.

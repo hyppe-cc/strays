@@ -284,9 +284,10 @@ What runs in a terminal of Strays, such as Claude or a script, can use the comma
 
 ## Rows in the sidebar
 
-Each terminal has a row under the line, in every space, with the name of its folder. A press goes to that folder and brings the terminal to the front.
+Each terminal has a row under the line, in the space it was opened in, with the name of its folder. A press goes to that folder and brings the terminal to the front.
 Dropped on another row it makes a group with it, which you can name and give an icon; a plugin cannot. Pinned, by the button or by dragging it over the line, a row stays with the pinned folders of that space,
-also when its program ended or Strays was closed; then it is dimmed, and a press starts it again. A dot says that something runs in a shell.
+also when its program ended or Strays was closed; then it is dimmed, and a press starts it again. A dot says that something is at work: a command in a shell, or a `run` program that goes on writing for over a second without being typed to.
+The emoji of a space has the same dot while something is at work there, also for a row of a plugin with `mark` that is pinned in it.
 
 ## What can add a plugin
 

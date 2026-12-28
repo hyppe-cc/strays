@@ -6,6 +6,9 @@ namespace strays
 pub const SPACE_H: f32 = 32.0
 /// The emoji of a space, smaller than its name so the row stays quiet.
 priv const SPACE_EMOJI: f32 = 11.0
+/// The dot on the emoji of a space where something is at work, and how far its middle is from that of the emoji.
+priv const WORK_DOT: f32 = 6.0
+priv const WORK_OFF: f32 = 7.0
 /// The Trash without its name, and the button for a new space.
 pub const SPACE_END: f32 = 26.0
 /// How many spaces fit.
@@ -108,7 +111,7 @@ fn draw_spaces(s: State, mut v: ui.View<Msg>) -> Option<(f32, str)> {
             // One that is not made yet is only a dot.
             let dot = s.spaces[at].draft && s.spaces[at].emoji.is_empty()
             let (emoji, icon): (str, str) = if dot { ("", "circle.fill") } else { (s.space_emoji(at), "") }
-            if row_piece(s, mut v, "space ${s.spaces[at].id}", name, emoji, icon, row.spaces[i], row.spaces[i].w - row.spaces[i].name, mut x, .ToSpace { at }) { over = .Some((row.spaces[i].x + row.spaces[i].w / 2.0, name)) }
+            if row_piece(s, mut v, "space ${s.spaces[at].id}", name, emoji, icon, row.spaces[i], row.spaces[i].w - row.spaces[i].name, mut x, .ToSpace { at }, s.works_in(at)) { over = .Some((row.spaces[i].x + row.spaces[i].w / 2.0, name)) }
         }
         if s.names_space() { return }
         v.spacer("free", .Fill, px(1.0))
@@ -122,7 +125,7 @@ fn draw_spaces(s: State, mut v: ui.View<Msg>) -> Option<(f32, str)> {
 
 /// One of them. It glides to its place and width, and `x`, where the last one ended, goes on to its end.
 /// Answers whether the pointer is on it and its whole name is not to be seen.
-priv fn row_piece(s: State, mut v: ui.View<Msg>, key: str, name: str, emoji: str, icon: str, to: RowSpot, face: f32, mut x: f32, move msg: Msg) -> bool {
+priv fn row_piece(s: State, mut v: ui.View<Msg>, key: str, name: str, emoji: str, icon: str, to: RowSpot, face: f32, mut x: f32, move msg: Msg, works: bool = false) -> bool {
     let ink = s.ink()
     let on = key == "bin" && s.in_trash() || !s.in_trash() && key == "space ${s.spaces[s.space].id}"
     let left = v.spring("x $key", to.x, ui.motion.GLIDE)
@@ -138,7 +141,7 @@ priv fn row_piece(s: State, mut v: ui.View<Msg>, key: str, name: str, emoji: str
     let font = NOTE
     let short = if to.name > 0.0 { fit_end(mut v, name, font, to.name - 5.0) } else { "" }
     v.stack(key, ui.Box { w: px(wide), h: px(SPACE_H), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-        v.button_box("hit", name, .Fill, .Fill, row_style(mut v, ink, on), move msg)
+        v.button_box("hit", if works { "$name, ${tr(s.lang, .AtWork)}" } else { name.clone() }, .Fill, .Fill, row_style(mut v, ink, on), move msg)
         if on && key != "bin" {
             let id = s.spaces[s.space].id
             v.on_input { move e => if e.kind is .Down { button, clicks } { if button == .Left && clicks == 2 { .Send(.NameSpace { id, pressed: true }) } else { .Pass } } else { .Pass } }
@@ -148,6 +151,12 @@ priv fn row_piece(s: State, mut v: ui.View<Msg>, key: str, name: str, emoji: str
             v.col("face", ui.Box { w: px(face), h: .Fill, align: .Center, justify: .Center }) { mut v => v.system_symbol("icon", icon, face, if icon == "trash" { 14.0 } else { 7.0 }, 1u8, tint(rgb(ink, bright))) }
         } else {
             draw_emoji(mut v, emoji, face, SPACE_H, SPACE_EMOJI, bright)
+        }
+        // At its lower right corner, and never dimmed: it is there to be seen from another space.
+        if works {
+            v.col("works", ui.Box { h: .Fill, pad: ui.Insets { left: face / 2.0 + WORK_OFF - WORK_DOT / 2.0, top: SPACE_H / 2.0 + WORK_OFF - WORK_DOT / 2.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.rect("dot", ui.Box { w: px(WORK_DOT), h: px(WORK_DOT), style: v.style(ui.Style { bg: .Some(rgb(GREEN)), corners: .Circle, blocks_input: false }) })
+            }
         }
         if to.name > 0.0 {
             // It comes to light as its room opens.

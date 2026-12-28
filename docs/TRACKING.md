@@ -146,6 +146,7 @@ The owner's changes after using the app. In the order they are built:
 | 81 | Environment: a plugin that edits `.env` files with inputs, and pages with fields for any plugin | R-163 | `plugins/env/`, `ui/fields.blood`, `ui/view_fields.blood`, `host/page.blood` | done, asked for by the owner. Not yet seen by them |
 | 82 | More terminals with the `+`, each with a number and a side of its own | R-164, R-139 | `ui/pane.blood`, `ui/panels.blood`, `ui/runs.blood`, `ui/menus.blood` | done, asked for by the owner. Not yet seen by them |
 | 83 | Open Scratch Folder for Claude, and actions of plugins | R-165 | `plugins/claude/`, `host/plugin.blood`, `host/api.blood`, `helper/strays_terminal.m` | done, asked for by the owner. Not yet seen by them; the folder was found for a real session, and opening it from the menu in the sandboxed app is left to try |
+| 84 | Terminals only in their space, and a dot on the spaces where something is at work | R-166, R-145 | `ui/runs.blood`, `ui/row.blood`, `ui/spaces.blood`, `ui/pane.blood`, `host/tty.blood`, `host/session.blood` | done, asked for by the owner. Not yet seen by them |
 
 ## Stage 5: release
 

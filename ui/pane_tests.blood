@@ -322,7 +322,7 @@ test "one that starts again keeps its number, and one that goes to another folde
     send(mut s, .Go { folder: "/u/Work/demo" })
     begun(mut s, "terminal", 5)
     let first = s.session(s.pane.no) ?? 0
-    s.settle_run(first, "/u/Work/plain")
+    s.settle_run(first, "/u/Work/plain", s.spaces[0].id)
     // Its number was taken there. The one that kept it stays at the right.
     assert s.sessions[first].nth == 3 && s.run_side(first) is .Bottom && s.run_side(again) is .Right
 }

@@ -106,7 +106,7 @@ test "a press finds it again, from another folder, another space and with its pa
     assert s.run_in(.Bottom).is_none()
     send(mut s, .ToSpace { at: 1 })
     let _ = opens(mut s, "terminal", "/u/Work/strays")
-    assert rows_said(s) == "|, Terminal · shop, Terminal · strays" && s.space == 1
+    assert rows_said(s) == "|, Terminal · strays" && s.space == 1
     // The keyboard stays at that side when it was there, and comes when it was not.
     send(mut s, .ToRun { key: "run:$a" })
     assert s.space == 0 && s.query.folder == "/u/Work/shop" && s.run_in(.Bottom) == .Some(0) && s.lit_run() == a
@@ -122,13 +122,13 @@ test "where it goes its row goes, and only one row is lit" {
     let s = run_yard()
     let no = opens(mut s, "terminal", "/u/Work/shop")
     assert s.lit_run() == no && s.runs()[0].lit
-    s.settle_run(0, "/u/Work/notes")
+    s.settle_run(0, "/u/Work/notes", 1)
     assert s.runs()[0].name == "notes"
     s.pane.keys = .None
     assert s.lit_run() == 0 && !s.runs()[0].lit
     // Two in one folder have a number.
     let _ = opens(mut s, "terminal", "/u/Work/shop")
-    s.settle_run(1, "/u/Work/notes")
+    s.settle_run(1, "/u/Work/notes", 1)
     assert rows_said(s) == "|, Terminal · notes, Terminal · notes 2"
 }
 
@@ -195,8 +195,8 @@ test "Clear closes folders and no terminal, and a space that goes leaves them ru
     send(mut s, .ClearFolders)
     assert s.sessions.len() == 2
     s.drop_space(7)
-    assert s.sessions.len() == 2 && s.run_pins.is_empty() && rows_said(s) == "|, Claude · shop, Terminal · shop"
-    // Its own space is gone, so it shows in this one.
+    assert s.sessions.len() == 2 && s.run_pins.is_empty() && rows_said(s) == "|, Terminal · shop, Claude · shop"
+    // Its own space is gone, so it is in the one before it.
     send(mut s, .ToRun { key: "run:1" })
     assert s.space == 0 && s.query.folder == "/u/Work/shop"
 }
@@ -258,4 +258,49 @@ test "two pinned terminals of one folder start each for itself" {
     // Now they only show.
     send(mut later, .ToRun { key: "pin:2" })
     assert later.sessions.len() == 2 && later.front(.Bottom) == .Some(.Run { no: later.sessions[0].no })
+}
+
+test "a terminal is only in the space it was opened in, also in the panels" {
+    let s = run_yard()
+    let a = opens(mut s, "terminal", "/u/Work/shop")
+    send(mut s, .ToSpace { at: 1 })
+    send(mut s, .Go { folder: "/u/Work/shop" })
+    // The same folder, but none of this space runs there.
+    assert rows_said(s) == "|" && s.tabs().is_empty() && s.run_in(.Bottom).is_none()
+    let b = opens(mut s, "terminal", "/u/Work/shop")
+    assert a != b && rows_said(s) == "|, Terminal · shop" && s.front(.Bottom) == .Some(.Run { no: b })
+    send(mut s, .ToSpace { at: 0 })
+    assert rows_said(s) == "|, Terminal · shop" && s.front(.Bottom) == .Some(.Run { no: a })
+    // When a space goes, what ran there comes along with a number of its own.
+    s.drop_space(7)
+    assert rows_said(s) == "|, Terminal · shop, Terminal · shop 2" && s.tabs().len() == 2
+}
+
+test "a space says that something is at work in it, whichever is on screen" {
+    let s = run_yard()
+    let a = opens(mut s, "terminal", "/u/Work/shop")
+    assert !s.works_in(0) && !s.works_in(1)
+    s.sessions[0].busy = true
+    assert s.works_in(0) && !s.works_in(1)
+    send(mut s, .ToSpace { at: 1 })
+    assert s.works_in(0) && !s.works_in(1)
+    s.tty_ended(a, 0)
+    assert !s.works_in(0)
+}
+
+test "a command is at work while it goes on saying things by itself" {
+    let sec: u64 = 1_000_000_000
+    let s = run_yard()
+    let _ = opens(mut s, "claude", "/u/Work/shop")
+    // What it says while people type is only an echo.
+    for i in 0..30 { s.sessions[0].told_at = 10 * sec + i * sec / 10; s.sessions[0].stir(10 * sec + i * sec / 10 + 5_000_000) }
+    assert !s.sessions[0].stirring(13 * sec)
+    // One line is an answer, and one that goes on is work.
+    s.sessions[0].stir(20 * sec)
+    assert !s.sessions[0].stirring(20 * sec)
+    for i in 0..5 { s.sessions[0].stir(21 * sec + i * sec) }
+    assert s.sessions[0].stirring(25 * sec) && s.sessions[0].stirring(27 * sec) && !s.sessions[0].stirring(s.sessions[0].rests_at())
+    // After a pause it starts anew.
+    s.sessions[0].stir(40 * sec)
+    assert !s.sessions[0].stirring(40 * sec)
 }

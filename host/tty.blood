@@ -33,9 +33,20 @@ pub fn carry_ttys(mut st: State, mut room: std.bytes.Bytes) needs { Native } {
         }
         // It asks for the next command, so the last one is over, which may have been a `cd`.
         if said && st.sessions[i].is_led() && Native.tty_busy(fd) == 0 { Native.tty_look(st.sessions[i].pid) }
-        // Whether something runs shows in its row. A command starts a moment after its line was taken.
-        if said { st.sessions[i].check = .Some(st.pane.now + SETTLE) }
-        if st.sessions[i].check is .Some(at) { if st.pane.now >= at { st.sessions[i].check = .None; st.sessions[i].busy = st.sessions[i].plugin.run.is_empty() && Native.tty_busy(fd) != 0 } }
+        // Whether something is at work shows in its row and on its space. In a shell that is a command, which starts a moment
+        // after its line was taken. Whoever says things without end is looked at all the same.
+        let shell = st.sessions[i].plugin.run.is_empty()
+        if said {
+            st.sessions[i].heard_at = st.pane.now
+            if !shell { st.sessions[i].stir(st.pane.now) }
+            if st.sessions[i].check.is_none() { st.sessions[i].check = .Some(st.pane.now + SETTLE) }
+        }
+        if st.sessions[i].check is .Some(at) { if st.pane.now >= at {
+            st.sessions[i].busy = if shell { Native.tty_busy(fd) != 0 } else { st.sessions[i].stirring(st.pane.now) }
+            // It said more meanwhile, so what that started is still to be seen. And a command that stops says nothing about it.
+            let last = st.sessions[i].heard_at + SETTLE
+            st.sessions[i].check = if last > st.pane.now { .Some(last) } else if !shell && st.sessions[i].busy { .Some(st.sessions[i].rests_at()) } else { .None }
+        } }
         if quiet && st.sessions[i].left.is_some() { over.push(st.sessions[i].no) }
     }
     for no in over {

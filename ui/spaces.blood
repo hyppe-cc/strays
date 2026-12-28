@@ -227,9 +227,11 @@ fn State.drop_space(mut s: State, id: u64) {
     let .Some(at) = s.space_at(id) else { return }
     if at == 0 { return }
     if at == s.space { s.to_space(at - 1) }
+    // What runs goes on, in the space before it.
+    let next = s.spaces[at - 1].id
+    for i in 0..s.sessions.len() { if s.sessions[i].space == id { let dir = s.sessions[i].dir.clone(); s.settle_run(i, dir, next) } }
     let _ = try s.spaces.remove(at)
     if s.space > at { s.space -= 1 }
-    // What runs goes on, under the line of the others.
     s.run_pins.retain { p => p.space != id }
     s.todo.push(.Folders)
     s.refresh(true)

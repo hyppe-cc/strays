@@ -23,11 +23,17 @@ pub struct Session {
     pub left: Option<i32> = .None
     pub hung: bool = false
     pub since: u64 = 0
-    /// The number of the space it was opened in.
+    /// The number of the space it belongs to, the only one that shows it.
     pub space: u64 = 0
-    /// Something runs in its shell, and when to look at that again.
+    /// Something is at work in it, and when to look at that again.
     pub busy: bool = false
     pub check: Option<u64> = .None
+    /// When it last said anything and was last told something, when it last said something by itself, and since when it does
+    /// that without a pause.
+    pub heard_at: u64 = 0
+    pub told_at: u64 = 0
+    pub said_at: u64 = 0
+    pub stirs: u64 = 0
     /// Goes up each time it comes to the front, so the last one is the one that shows.
     pub used: u64 = 0
     /// How large its pane was, whether that has the keyboard, and which colours it has.
@@ -47,6 +53,24 @@ priv const OUT_MOST: u64 = 4 * 1024 * 1024
 pub fn Session.new(no: u64, plugin: Plugin, dir: str, rows: u64, cols: u64) -> Session {
     Session { no, plugin: plugin.clone(), dir: dir.clone(), at: dir.clone(), pane: ui.terminal.PaneState.new(rows, cols, .Dark), out: std.bytes.Bytes.new() }
 }
+
+/// A command that waits for people, as Claude does, says nothing but what they type. One at work never stops for long.
+/// What it says this soon after it was told something is an answer to that.
+priv const ECHO: u64 = 300_000_000
+/// It has to go on for this long to count, and is over after a pause like this. Some only count the seconds.
+priv const STIR: u64 = 1_000_000_000
+priv const LULL: u64 = 2_000_000_000
+
+/// A command said something.
+pub fn Session.stir(mut s: Session, now: u64) {
+    if s.told_at > 0 && now < s.told_at + ECHO { return }
+    if s.said_at == 0 || now > s.said_at + LULL { s.stirs = now }
+    s.said_at = now
+}
+/// Whether a command is at work, by what it says.
+pub fn Session.stirring(s: Session, now: u64) -> bool { s.alive() && s.said_at > 0 && now <= s.said_at + LULL && s.said_at >= s.stirs + STIR }
+/// When that can be over, if nothing more comes.
+pub fn Session.rests_at(s: Session) -> u64 { s.said_at + LULL + 1 }
 
 /// It runs, or is about to.
 pub fn Session.alive(s: Session) -> bool { s.ended is .None }

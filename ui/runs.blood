@@ -1,6 +1,6 @@
-/// What plugins keep open, as rows of the sidebar: each terminal, and the rows a plugin adds with `side.set`. Those not
-/// pinned lie under the line in every space, so none gets lost. A pinned one stays in its space like a folder, also when
-/// nothing runs behind it.
+/// What plugins keep open, as rows of the sidebar: each terminal, in the space it was opened in, and the rows a plugin adds
+/// with `side.set`, which are in every space until people pin them. A pinned one stays like a folder, also when nothing
+/// runs behind it. What is at work in a space shows on its emoji.
 namespace strays
 
 /// A row that stays. `no` is its session while there is one.
@@ -30,6 +30,7 @@ pub struct Aside { pub plugin: str, pub id: str, pub title: str, pub icon: str =
     pub icon: str
     pub dir: str = ""
     pub pin: u64 = 0
+    /// The number of its space, or 0 for a row that is in all of them.
     pub space: u64 = 0
     pub no: u64 = 0
     pub own: str = ""
@@ -39,6 +40,8 @@ pub struct Aside { pub plugin: str, pub id: str, pub title: str, pub icon: str =
     /// It has the keyboard.
     pub lit: bool = false
 }
+/// Whether the space with this number has it.
+pub fn RunRow.lies_in(r: RunRow, space: u64) -> bool { r.space == 0 || r.space == space }
 pub fn RunRow.full(r: RunRow) -> str { if r.name == r.kind || !r.own.is_empty() { r.name.clone() } else { "${r.kind} · ${r.name}" } }
 
 /// How many rows one plugin can add.
@@ -79,6 +82,8 @@ pub fn State.runs(s: State) -> Vec<RunRow> {
     }
     out
 }
+/// Whether something is at work in a space.
+pub fn State.works_in(s: State, at: u64) -> bool { for r in s.runs() { if r.busy && r.space == s.spaces[at].id { return true } }; false }
 priv fn State.fill_run(s: State, mut r: RunRow, i: u64) {
     r.dir = s.sessions[i].dir.clone()
     // Two in one folder are told apart by the number that their tabs have too.

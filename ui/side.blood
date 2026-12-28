@@ -79,8 +79,7 @@ priv fn State.facts(s: State) -> Vec<Laid> {
         out.push(Laid { key: s.folders[i].path.clone(), group: of, what: .Folder { at: i }, low: s.folders[i].temp })
     }
     let runs = s.runs()
-    // A pinned one stays in its space. The others show in all of them, so none gets lost.
-    for i in 0..runs.len() { if runs[i].pin == 0 || runs[i].space == s.spaces[s.space].id { out.push(Laid { key: runs[i].key.clone(), what: .Run { at: i }, low: runs[i].pin == 0 }) } }
+    for i in 0..runs.len() { if runs[i].lies_in(s.spaces[s.space].id) { out.push(Laid { key: runs[i].key.clone(), what: .Run { at: i }, low: runs[i].pin == 0 }) } }
     out
 }
 priv fn index_of(rows: Vec<Laid>, key: str) -> Option<u64> { for i in 0..rows.len() { if rows[i].key == key { return .Some(i) } }; .None }
