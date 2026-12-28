@@ -3,7 +3,9 @@
   "icon": "sparkles",
   "api": 1,
   "run": "claude",
+  "program": "claude",
   "may": ["navigate", "open"],
+  "actions": [{ "id": "scratch", "title": "Open Scratch Folder", "es": "Abrir la carpeta temporal", "icon": "tray.full" }],
   "panel": "bottom",
   "order": 2
 }

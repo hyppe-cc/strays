@@ -1,0 +1,43 @@
+namespace strays_claude
+
+test "the folder goes by the session, as Claude Code names it" {
+    // Made up, with the numbers that Claude Code 2.1.358 would give them.
+    assert short_id("00000000-0000-4000-8000-000000000001") == "646178507792"
+    assert short_id("00000000-0000-4000-8000-000000000002") == "420493146214"
+    let all = places("/tmp/claude-501", "00000000-0000-4000-8000-000000000002", "/u/My Work/añ.b")
+    assert all == ["/tmp/claude-501/s/420493146214/scratchpad", "/tmp/claude-501/-u-My-Work-a--b/00000000-0000-4000-8000-000000000002/scratchpad"]
+}
+
+test "only what runs in that terminal counts" {
+    let all = procs("    1     0   0\n   10     1 501\n   12    11 501\n   11    10 501\n   20     1 501\nodd line\n")
+    assert all.len() == 5
+    assert [p.pid for p in under(all, 10)] == [10, 11, 12]
+    assert under(all, 99).is_empty()
+}
+
+test "a session never leads out of its folder" {
+    assert is_plain("0000-4000a") && !is_plain("") && !is_plain("../x") && !is_plain("a/b")
+}
+
+test "the folder is found from the process, and only when it is there" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("strays-claude")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path()
+        // The one that started this test has a number that `ps` knows.
+        let c = std.sys.command("/bin/sh")
+        for a in ["-c", "echo $$PPID; id -u"] { c.args.push(a.clone()) }
+        let said = std.sys.Process.run(c)?.stdout.lines()
+        let (pid, user) = (std.num.parse_i64(said[0])?, said[1].clone())
+        assert scratch_of(pid, dir, "$dir/claude-").is_none()
+        std.sys.Fs.make_dir_all("$dir/.claude/sessions")?
+        std.sys.write_text("$dir/.claude/sessions/$pid.json", "{\"pid\":$pid,\"sessionId\":\"00000000-0000-4000-8000-000000000002\",\"cwd\":\"/u/Work\",\"peerProtocol\":1}")?
+        assert scratch_of(pid, dir, "$dir/claude-").is_none()
+        let old = "$dir/claude-$user/-u-Work/00000000-0000-4000-8000-000000000002/scratchpad"
+        std.sys.Fs.make_dir_all(old)?
+        assert scratch_of(pid, dir, "$dir/claude-") == .Some(old)
+        let new = "$dir/claude-$user/s/420493146214/scratchpad"
+        std.sys.Fs.make_dir_all(new)?
+        assert scratch_of(pid, dir, "$dir/claude-") == .Some(new)
+    }
+}

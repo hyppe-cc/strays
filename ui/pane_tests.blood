@@ -259,3 +259,70 @@ test "a shell that is not on screen takes nobody along, and neither does a plugi
     send(mut s, .Go { folder: "/u/Work/demo" })
     assert s.in_pane() == .Some(0)
 }
+
+/// What the `+` at a side offers, and opens it.
+priv fn plus(mut s: State, side: Side, name: str) -> u64 {
+    let was = s.pane.no
+    for m in pane_menu(s, side) { if m.text == ".$name" { send(mut s, m.msg.clone()); break } }
+    assert s.pane.no == was + 1 && s.tty_opened(s.pane.no, s.pane.no.to_i32(), 90 + s.pane.no.to_i32())
+    let _ = s.tend_pane(5)
+    s.pane.no
+}
+priv fn tab_names(s: State, side: Side) -> str { std.text.join([s.tab_name(t) for t in s.tabs_in(side)], ", ") }
+
+test "the + opens another terminal beside those that are there" {
+    let s = bench()
+    send(mut s, .Go { folder: "/u/Work/plain" })
+    begun(mut s, "terminal", 1)
+    let two = plus(mut s, .Bottom, "Terminal")
+    let _ = plus(mut s, .Bottom, "Claude")
+    let three = plus(mut s, .Bottom, "Terminal")
+    assert tab_names(s, .Bottom) == "Terminal, Terminal 2, Claude, Terminal 3" && s.front(.Bottom) == .Some(.Run { no: three })
+    assert [r.full() for r in s.runs()] == ["Terminal · plain", "Terminal · plain 2", "Claude · plain", "Terminal · plain 3"]
+    // From a menu the one that was used last shows, and nothing new opens.
+    send(mut s, .ShowTab { tab: .Run { no: two } })
+    send(mut s, .ShowTab { tab: s.tabs_in(.Bottom)[2] })
+    send(mut s, .RunPlugin { id: "terminal", dir: "" })
+    assert s.sessions.len() == 4 && s.front(.Bottom) == .Some(.Run { no: two })
+    // The number that is free is given again, and the others keep theirs.
+    s.drop_session(two)
+    assert tab_names(s, .Bottom) == "Terminal, Claude, Terminal 3"
+    let _ = plus(mut s, .Bottom, "Terminal")
+    assert tab_names(s, .Bottom) == "Terminal, Claude, Terminal 3, Terminal 2"
+}
+
+test "each terminal has a side and a place of its own" {
+    let s = bench()
+    send(mut s, .Go { folder: "/u/Work/plain" })
+    begun(mut s, "terminal", 1)
+    let one = s.pane.no
+    // From the `+` at the right it opens there, and the one below stays.
+    let two = plus(mut s, .Right, "Terminal")
+    assert tab_names(s, .Bottom) == "Terminal" && tab_names(s, .Right) == "Terminal 2"
+    let three = plus(mut s, .Bottom, "Terminal")
+    // The first one goes to the other side alone.
+    send(mut s, .MoveTab { tab: .Run { no: one }, side: .Right })
+    assert tab_names(s, .Bottom) == "Terminal 3" && tab_names(s, .Right) == "Terminal 2, Terminal"
+    send(mut s, .MoveTab { tab: .Run { no: three }, side: .Right })
+    s.move_tab(.Run { no: three }, .Right, 0)
+    assert s.tabs_in(.Right) == [.Run { no: three }, .Run { no: two }, .Run { no: one }] && s.tabs_in(.Bottom).is_empty()
+}
+
+test "one that starts again keeps its number, and one that goes to another folder its side" {
+    let s = bench()
+    send(mut s, .Go { folder: "/u/Work/plain" })
+    begun(mut s, "terminal", 1)
+    let two = plus(mut s, .Right, "Terminal")
+    s.pane.keys = .Some(.Right)
+    s.tty_ended(two, 1)
+    assert s.session(two).is_some()
+    send(mut s, .InPane { side: .Right, e: pressed(.Enter) })
+    assert s.sessions.len() == 2 && tab_names(s, .Right) == "Terminal 2" && tab_names(s, .Bottom) == "Terminal"
+    let again = s.session(s.pane.no) ?? 0
+    send(mut s, .Go { folder: "/u/Work/demo" })
+    begun(mut s, "terminal", 5)
+    let first = s.session(s.pane.no) ?? 0
+    s.settle_run(first, "/u/Work/plain")
+    // Its number was taken there. The one that kept it stays at the right.
+    assert s.sessions[first].nth == 3 && s.run_side(first) is .Bottom && s.run_side(again) is .Right
+}

@@ -60,7 +60,6 @@ pub fn State.runs(s: State) -> Vec<RunRow> {
         } else if s.aside(p.plugin, p.own) is .Some(n) { r.alive = true; r.busy = s.asides[n].mark; r.name = s.asides[n].title.clone() }
         out.push(move r)
     }
-    let kept = out.len()
     for i in 0..s.sessions.len() {
         let no = s.sessions[i].no
         let pinned = false
@@ -68,10 +67,6 @@ pub fn State.runs(s: State) -> Vec<RunRow> {
         if pinned { continue }
         let r = RunRow { key: "run:$no", plugin: s.sessions[i].plugin.id.clone(), kind: s.sessions[i].plugin.name.clone(), name: "", icon: s.sessions[i].plugin.icon.clone(), no }
         s.fill_run(mut r, i)
-        // Two in one folder are told apart by a number.
-        let same: u64 = 1
-        for o in out[kept..] { if o.kind == r.kind && o.dir == r.dir { same += 1 } }
-        if same > 1 { r.name = "${r.name} $same" }
         out.push(move r)
     }
     for a in s.asides {
@@ -86,7 +81,8 @@ pub fn State.runs(s: State) -> Vec<RunRow> {
 }
 priv fn State.fill_run(s: State, mut r: RunRow, i: u64) {
     r.dir = s.sessions[i].dir.clone()
-    r.name = s.place_name(r.dir)
+    // Two in one folder are told apart by the number that their tabs have too.
+    r.name = with_nth(s.place_name(r.dir), s.sessions[i].nth)
     r.space = if r.pin == 0 { s.sessions[i].space } else { r.space }
     r.alive = s.sessions[i].alive()
     r.busy = r.alive && s.sessions[i].busy
@@ -120,7 +116,9 @@ fn State.to_run(mut s: State, key: str) {
     }
     // Its folder may have left, and then there is no place to start in.
     if s.plugin(r.plugin).is_none() || !s.has_place(r.dir) { say(mut s, "${r.kind} ${tr(s.lang, .NotStarted)}", false); return }
-    s.run_plugin(r.plugin, r.dir)
+    // Another one of its plugin may run there, and that is another row.
+    if s.pane_dir() != r.dir { enter_folder(mut s, r.dir) }
+    s.open_run(r.plugin, 0, .None, r.pin)
 }
 /// What a plugin hears of a row it made.
 @derive(std.Json) priv struct SideSaid { id: str, folder: str = "" }
@@ -165,11 +163,11 @@ fn State.end_run(mut s: State, key: str) {
     s.arrange()
     side_to(mut s, s.side_scroll)
 }
-/// A new session takes the place of a pinned one that waits for it.
-fn State.join_pin(mut s: State, i: u64) {
+/// A new session takes the place of a pinned one that waits for it: `pin`, or else the first.
+fn State.join_pin(mut s: State, i: u64, pin: u64) {
     let id = s.spaces[s.space].id
     s.sessions[i].space = id
-    for p in mut s.run_pins { if p.no == 0 && p.own.is_empty() && p.space == id && p.plugin == s.sessions[i].plugin.id && p.dir == s.sessions[i].dir { p.no = s.sessions[i].no; return } }
+    for p in mut s.run_pins { if p.no == 0 && (pin == 0 || p.id == pin) && p.own.is_empty() && p.space == id && p.plugin == s.sessions[i].plugin.id && p.dir == s.sessions[i].dir { p.no = s.sessions[i].no; return } }
 }
 /// The pinned row goes along with its terminal, and waits once that is gone.
 fn State.tend_pins(mut s: State) {

@@ -1,0 +1,6 @@
+/// Claude Code in a terminal. This is what Strays offers for it beyond that: the scratch folder of its session.
+Package {
+    name: "strays_claude"
+    entry: "strays_claude.main"
+    deps: [Dep { name: "strays_kit", source: .Path { path: "../kit" }, caps: [.Stdio] }, Dep { name: "jsonrpc", source: .Blood }]
+}

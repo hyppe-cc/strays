@@ -122,13 +122,13 @@ test "where it goes its row goes, and only one row is lit" {
     let s = run_yard()
     let no = opens(mut s, "terminal", "/u/Work/shop")
     assert s.lit_run() == no && s.runs()[0].lit
-    s.sessions[0].dir = "/u/Work/notes"
+    s.settle_run(0, "/u/Work/notes")
     assert s.runs()[0].name == "notes"
     s.pane.keys = .None
     assert s.lit_run() == 0 && !s.runs()[0].lit
     // Two in one folder have a number.
     let _ = opens(mut s, "terminal", "/u/Work/shop")
-    s.sessions[1].dir = "/u/Work/notes"
+    s.settle_run(1, "/u/Work/notes")
     assert rows_said(s) == "|, Terminal · notes, Terminal · notes 2"
 }
 
@@ -239,4 +239,23 @@ test "a plugin adds rows, and hears what people do with them" {
     // Gone, its rows go too, and the pinned one waits.
     s.link_fell(no)
     assert rows_said(s) == "Server, |" && !s.runs()[0].alive
+}
+
+test "two pinned terminals of one folder start each for itself" {
+    let s = run_yard()
+    let a = opens(mut s, "terminal", "/u/Work/shop")
+    send(mut s, .RunMore { id: "terminal", side: .Bottom })
+    let b = s.pane.no
+    send(mut s, .PinRow { key: "run:$a", on: true })
+    send(mut s, .PinRow { key: "run:$b", on: true })
+    let later = run_yard()
+    assert restore_settings(encode_settings(s), mut later)
+    assert later.run_pins.len() == 2
+    send(mut later, .ToRun { key: "pin:2" })
+    assert later.sessions.len() == 1 && later.run_pins[1].no == later.sessions[0].no && later.run_pins[0].no == 0
+    send(mut later, .ToRun { key: "pin:1" })
+    assert later.sessions.len() == 2 && later.run_pins[0].no == later.sessions[1].no
+    // Now they only show.
+    send(mut later, .ToRun { key: "pin:2" })
+    assert later.sessions.len() == 2 && later.front(.Bottom) == .Some(.Run { no: later.sessions[0].no })
 }

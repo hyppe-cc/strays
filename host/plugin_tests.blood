@@ -46,3 +46,12 @@ test "another program says itself what it may do, and stays in its folder" {
     assert p.broken == ["up", "root", "new"]
     assert read_plugins(with_ours(["terminal", "{\"name\":\"Shell\"}"])).all[0].own
 }
+
+test "actions are for the program that knows them" {
+    let act = "\"actions\":[{\"id\":\"a\",\"title\":\"Do It\"}]"
+    let ours: Vec<str> = ["/x", "{\"run\":\"x\",\"program\":\"x\",$act}"]
+    assert read_plugins(ours).all[0].actions == [PlugAction { id: "a", title: "Do It" }]
+    assert read_plugins([ours[0].clone(), ours[1].clone(), "x", "{\"name\":\"Y\"}"]).all[0].actions.len() == 1
+    assert read_plugins([ours[0].clone(), ours[1].clone(), "x", "{\"program\":\"mine\"}"]).all[0].actions.is_empty()
+    assert read_plugins(["x", "{\"run\":\"x\",\"actions\":[{\"id\":\"\",\"title\":\"Do It\"}]}", "y", "{\"run\":\"x\",\"actions\":[{\"id\":\"a\",\"title\":\" \"}]}"]).broken == ["x", "y"]
+}

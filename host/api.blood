@@ -31,6 +31,9 @@ pub struct BarNow { pub view: str = "grid", pub sort: str = "newest", pub media:
 @derive(std.Json) priv struct BarChoose { view: str = "", sort: str = "", media: Option<bool> = .None }
 /// The shell in one of its terminals went to another folder, by what someone typed there.
 @derive(std.Json) pub struct Moved { pub page: str, pub folder: str, pub from: str }
+/// People chose one of its `actions` for a terminal. `pid` is the first process in that.
+@derive(std.Json) pub struct Pressed { pub id: str, pub page: str, pub folder: str, pub pid: i64 }
+@derive(std.Json) priv struct ShowText { text: str }
 /// `bring` is a page that comes along: it belongs to that folder from then on, and stays in front.
 @derive(std.Json) priv struct OpenFolder { path: str, bring: str = "" }
 @derive(std.Json) priv struct OnePath { path: str }
@@ -85,6 +88,23 @@ priv fn need_of(what: str) -> str {
     ""
 }
 
+/// How long a message of a plugin can be.
+priv const SAID_MOST: u64 = 160
+
+/// What the plugin of a terminal offers for it, as it is now: it may have changed since that was opened.
+pub fn State.actions_of(s: State, no: u64) -> Vec<PlugAction> {
+    let .Some(i) = s.session(no) else { return [] }
+    if s.plugin(s.sessions[i].plugin.id) is .Some(p) { s.plugins[p].actions.clone() } else { [] }
+}
+/// Tells the plugin that people chose one of them.
+fn State.act_on(mut s: State, no: u64, action: str) {
+    let .Some(i) = s.session(no) else { return }
+    if !s.sessions[i].alive() || s.sessions[i].pid <= 0 { return }
+    let said = Pressed { id: action.clone(), page: s.sessions[i].page(), folder: s.sessions[i].dir.clone(), pid: s.sessions[i].pid.to_i64() }
+    let id = s.sessions[i].plugin.id.clone()
+    s.tell_plugin(id, "action.pressed", std.json.encode(said), true)
+}
+
 /// One message from a plugin.
 pub fn State.called(mut s: State, no: u64, line: [u8]) {
     let .Some(i) = s.link(no) else { return }
@@ -128,6 +148,16 @@ priv fn State.call(mut s: State, i: u64, what: str, raw: str) -> str fails { jso
         if !may { fail refuse("$what needs \"$need\" in the \"may\" of plugin.json") }
     }
     if what == "context.get" { return std.json.encode(s.context()) }
+    if what == "message.show" {
+        let to = params_of<ShowText>(raw)?
+        // Only as an answer to people, and with its name, so nobody takes it for the words of Strays.
+        if !s.was_asked(i) { fail refuse("nobody did anything that asks for it") }
+        let text = plain(to.text, SAID_MOST)
+        if text.is_empty() { fail refuse("a message needs a text") }
+        let name: str = if s.plugin(id) is .Some(p) { s.plugins[p].name.clone() } else { id.clone() }
+        say(mut s, "$name: $text", false)
+        return "null"
+    }
     if what == "navigate.open" {
         let to = params_of<OpenFolder>(raw)?
         if !s.was_asked(i) { fail refuse("nobody did anything that asks for it") }
@@ -285,7 +315,7 @@ pub fn State.terminal_asked(mut s: State, pid: i32, word: str, to: str, line: u6
     let need = if word == "go" { "navigate" } else if word == "open" { "open" } else { "" }
     if need.is_empty() { fail NotAllowed { why: "there is no \"$word\"" } }
     if !s.plugins[p].may.contains(need) { fail NotAllowed { why: "${s.plugins[p].name} needs \"$need\" in the \"may\" of its plugin.json" } }
-    if s.viewing || s.run_in(s.home_side(s.sessions[i].plugin)) != .Some(i) { fail NotAllowed { why: "this terminal is not on screen" } }
+    if s.viewing || s.run_in(s.run_side(i)) != .Some(i) { fail NotAllowed { why: "this terminal is not on screen" } }
     let path = std.path.normalize(to)
     let folder = if word == "go" { path.clone() } else { std.path.parent(path) ?? "" }
     if !s.shows_folder(folder) { fail NotAllowed { why: "Strays does not show this folder. Open it there first" } }

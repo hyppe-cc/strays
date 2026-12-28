@@ -1,0 +1,85 @@
+/// Finds the scratch folder of the Claude that runs in a terminal. Claude Code does not document where that is. It says in
+/// `~/.claude/sessions/PID.json` which session a process has, and the folder goes by that. If a later version moves it,
+/// nothing is found, and people are told.
+namespace strays_claude
+
+/// Where Claude Code puts them, before the number of the person.
+const TMP: str = "/private/tmp/claude-"
+/// How many digits that number has at most.
+priv const SHORT_LONG: u64 = 12
+const WAIT_NS: u64 = 10_000_000_000
+
+/// What Claude Code says of one that runs. It says more.
+@derive(std.Json) priv struct Live { sessionId: str = "", cwd: str = "" }
+/// A process, the one that started it, and whose it is.
+@derive(Copy, Eq, Show) struct Proc { pid: i64, from: i64, user: i64 }
+
+/// The folder of the session that runs in the process `pid` or in one it started, if it is there.
+fn scratch_of(pid: i64, home: str, tmp: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let c = std.sys.command("/bin/ps")
+    for a in ["-axo", "pid=,ppid=,uid="] { c.args.push(a.clone()) }
+    c.timeout_ns = WAIT_NS
+    let done: Option<std.sys.Output> = try std.sys.Process.run(c)
+    let .Some(out) = done else { return .None }
+    for p in under(procs(out.stdout), pid) {
+        let read: Option<str> = try std.sys.Fs.read_text("$home/.claude/sessions/${p.pid}.json")
+        let .Some(text) = read else { continue }
+        let said = try std.json.decode<Live>(text)
+        let .Ok(live) = said else { continue }
+        if !is_plain(live.sessionId) { continue }
+        for at in places("$tmp${p.user}", live.sessionId, live.cwd) { if std.sys.Fs.exists(at) ?? false { return .Some(at.clone()) } }
+    }
+    .None
+}
+
+/// What `ps` says, one process in a line.
+fn procs(text: str) -> Vec<Proc> {
+    let out: Vec<Proc> = []
+    for line in text.lines() {
+        let n: Vec<i64> = []
+        for word in line.split(" ") { if !word.is_empty() { n.push(std.num.parse_i64(word) ?? -1) } }
+        if n.len() == 3 { out.push(Proc { pid: n[0], from: n[1], user: n[2] }) }
+    }
+    out
+}
+/// That process, and after it all that came from it, the nearest first.
+fn under(all: [Proc], pid: i64) -> Vec<Proc> {
+    let out: Vec<Proc> = [p for p in all if p.pid == pid]
+    let i: u64 = 0
+    while i < out.len() {
+        for p in all { if p.from == out[i].pid && !out.contains(p) { out.push(p) } }
+        i += 1
+    }
+    out
+}
+
+/// Nothing in it leads elsewhere when it becomes a part of a path.
+fn is_plain(id: str) -> bool {
+    if id.is_empty() { return false }
+    for i in 0..id.len() { if !is_word(id.byte(i)) && id.byte(i) != '-' { return false } }
+    true
+}
+priv fn is_word(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' }
+
+/// Where it can be: under a number made from the session, as now, or under the project and the session, as before that.
+fn places(root: str, session: str, cwd: str) -> Vec<str> {
+    let project = ""
+    for c in cwd.chars() { if c < 128 && is_word(c.to_u8()) { project.push(std.text.from_scalar(c)) } else { project.push("-") } }
+    let short = short_id(session)
+    let long = short.clone()
+    while long.len() < SHORT_LONG { long = "0$long" }
+    let out: Vec<str> = ["$root/s/$short/scratchpad"]
+    // Nobody saw yet whether a small number gets zeros before it.
+    if long != short { out.push("$root/s/$long/scratchpad") }
+    out.push("$root/$project/$session/scratchpad")
+    out
+}
+/// The first eight bytes of its SHA-256 as a number, and of that the last twelve digits.
+fn short_id(session: str) -> str {
+    let h = std.crypto.Sha256.new()
+    h.update(std.bytes.of_str(session))
+    let all = h.finish()
+    let n: u64 = 0
+    for i in 0..8 { n = n << 8 | all[i].to_u64() }
+    "${n % 1_000_000_000_000}"
+}

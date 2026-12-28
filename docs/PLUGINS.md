@@ -45,6 +45,7 @@ This one needs [lazygit](https://github.com/jesseduffield/lazygit), which you in
 | `panel` | `right` or `bottom`: where it opens. Once you drag its tab to the other one, that counts. `files`: in the place of the files, by the switch over them | `bottom` |
 | `open` | `always`: in each folder it is for, its panel at the right is there before anything is open in it. `asked`: only with a page | `asked` |
 | `options` | What people can choose about it, see [Options](#options) | None |
+| `actions` | What the menu of each of its terminals offers, see [Actions](#actions) | None |
 | `size` | How large its pages start: up to 1 a part of the window, else points. Once you drag the gap, that counts | As any panel |
 | `files` | `thin`: beside its pages the files are a thin tree | They stay |
 | `opens` | Which files it opens, see below | None |
@@ -66,7 +67,7 @@ A command gets this:
 - `TERM` is `xterm-256color`, with all colours, and `TERM_PROGRAM` is `Strays`.
 - The command `stray` works in it, see [From a terminal](#from-a-terminal).
 
-Each has a row in the sidebar, see below. It goes on while you are elsewhere, until it ends, you close it or you quit Strays.
+The `+` of a panel opens another one beside those that are there, each with a number. Each has a row in the sidebar, see below. It goes on while you are elsewhere, until it ends, you close it or you quit Strays.
 
 ## A program
 
@@ -137,6 +138,7 @@ In Blood, [`plugins/kit`](../plugins/kit/kit.blood) has the loop and the message
 | `terminal.moved` | The shell in one of its terminals went to another folder, by what you typed | `page`, `folder`, `from` |
 | `side.pressed`, `side.closed` | You pressed or closed one of its rows | `id`, `folder` |
 | `side.pinned` | You pinned one, or took the pin away | `id`, `on` |
+| `action.pressed` | You chose one of its `actions` for a terminal | `id`, `page`, `folder`, and `pid`, the first process in that terminal |
 
 The context has `folder` (`""` for all files), `project` (the root around it, or `""`), `space`, `file` under the cursor, `picked` files (200 at most), `marks` (which of the names in the `needs` of plugins lie here), `light`, `language` and `bar`: `view` (`grid`, `list`, `files` for the tree of a project, or the `id` of the plugin in its place), `sort` and `media`.
 
@@ -145,6 +147,7 @@ The context has `folder` (`""` for all files), `project` (the root around it, or
 | Call | What it does | `may` |
 |---|---|---|
 | `context.get` | Answers the context | |
+| `message.show` `{text}` | Says something in a message, with the name of the plugin before it. 160 letters at most, and only after something you did, as below | |
 | `navigate.open` `{path, bring}` | Shows a folder. `bring` is a page that comes along and stays in front | `navigate` |
 | `navigate.reveal` `{path}` | Shows a file among the others | `navigate` |
 | `files.open` `{path, line}` | Opens a file, as a click does, with whatever opens such files | `open` |
@@ -160,7 +163,7 @@ The context has `folder` (`""` for all files), `project` (the root around it, or
 | `changes.of` `{path}` | Asks how a file was. Needs an `id` that is a number | `changes.read` |
 | `side.set` `{rows}` | Its rows in the sidebar, all of them each time, 20 at most. Each has `id` and `title`, and can have `icon`, `folder` and `mark`, a dot | `side` |
 
-- **You come first.** `navigate`, `files.open`, `page.open`, `page.show` and `bar.choose` work within 3 seconds of something you did that the plugin was told of. By itself a plugin
+- **You come first.** `navigate`, `files.open`, `page.open`, `page.show`, `bar.choose` and `message.show` work within 3 seconds of something you did that the plugin was told of. By itself a plugin
   cannot take you anywhere, come to the front or take the keyboard.
 - Only folders that the space on screen has can be shown.
 - With an `id` a call is answered, with `null` or what was asked for. Without one only a mistake is, so whoever writes a plugin sees why nothing happened.
@@ -232,6 +235,18 @@ A page opened with a `side` of its own goes to a panel as any other. Source Cont
 Settings shows them behind a button on the row of the plugin. Eight at most, each with two or three choices, and `es` for Spanish. Until you choose, the first choice counts,
 whatever the key of the same name in `plugin.json` says, so put that one first. Strays itself follows an option called `panel` (`right`, `bottom`, `files`) or `open` (`always`, `asked`). The rest is for the plugin, which gets
 `{"plugin", "id", "to"}` for each in `hello` and `options.changed`.
+
+### Actions
+
+```json
+"actions": [{ "id": "scratch", "title": "Open Scratch Folder", "es": "Abrir la carpeta temporal", "icon": "tray.full" }]
+```
+
+They are in the menu of each terminal of the plugin, on its tab and on its row in the sidebar. Five at most, with `es` for Spanish. A press sends `action.pressed` to its program,
+so a plugin needs one. Whoever brings another `program` for a plugin that comes with Strays says its actions anew.
+
+A folder outside those of the space, which `navigate.open` refuses, a program can open as you would: with `stray -a FOLDER`. `stray` is in the `PATH` of each program, and is the one of the Strays it runs in.
+Claude does this with the scratch folder of its session.
 
 ### Who opens a file
 

@@ -144,6 +144,8 @@ The owner's changes after using the app. In the order they are built:
 | 79 | The media viewer zooms in and out of the tile | R-90 | `ui/motion.blood`, `ui/view_viewer.blood` | done, asked for by the owner. Not yet seen by them; a video that plays and the list are left to look at |
 | 80 | Groups stay when an older copy of Strays opens the settings | R-162 | `library/settings.blood` | done, reported by the owner. Not yet seen by them. What was lost before has to be put back by hand |
 | 81 | Environment: a plugin that edits `.env` files with inputs, and pages with fields for any plugin | R-163 | `plugins/env/`, `ui/fields.blood`, `ui/view_fields.blood`, `host/page.blood` | done, asked for by the owner. Not yet seen by them |
+| 82 | More terminals with the `+`, each with a number and a side of its own | R-164, R-139 | `ui/pane.blood`, `ui/panels.blood`, `ui/runs.blood`, `ui/menus.blood` | done, asked for by the owner. Not yet seen by them |
+| 83 | Open Scratch Folder for Claude, and actions of plugins | R-165 | `plugins/claude/`, `host/plugin.blood`, `host/api.blood`, `helper/strays_terminal.m` | done, asked for by the owner. Not yet seen by them; the folder was found for a real session, and opening it from the menu in the sandboxed app is left to try |
 
 ## Stage 5: release
 

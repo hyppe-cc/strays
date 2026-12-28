@@ -685,10 +685,10 @@ priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: st
                 }
                 .TtyClose { no } => {
                     let .Some(i) = st.session(no) else { continue }
-                    let side = st.home_side(st.sessions[i].plugin)
+                    let side = st.run_side(i)
                     // From the sidebar it can be one that is nowhere on screen.
                     let typed = st.lit_run() == no
-                    let title: str = "${tr(st.lang, .AskEnd)} ${st.sessions[i].plugin.name} · ${st.place_name(st.sessions[i].dir)}?"
+                    let title: str = "${tr(st.lang, .AskEnd)} ${st.tab_name(.Run { no })} · ${st.place_name(st.sessions[i].dir)}?"
                     let busy = st.sessions[i].fd >= 0 && Native.tty_busy(st.sessions[i].fd) != 0
                     if busy && scripted { std.sys.Stdio.eprintln("ask $title") }
                     if !busy || (if scripted { st.answer } else { Native.confirm(title, tr(st.lang, .EndWhy), tr(st.lang, .Close), tr(st.lang, .Cancel)) == 1 }) { end_tty(mut st, no) }

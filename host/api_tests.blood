@@ -138,3 +138,32 @@ test "stray in a terminal goes and opens while people look at it, and only what 
     assert (try s.terminal_asked(72, "go", "/u/Work/demo", 0)).is_err()
     assert (try s.terminal_asked(72, "context", "", 0)).is_ok()
 }
+
+test "a plugin hears what people chose in the menu of its terminal, and can say why not" {
+    let s = bench()
+    s.set_plugins(["/ai", "{\"name\":\"Ai\",\"run\":\"ai\",\"program\":\"ai\",\"actions\":[{\"id\":\"scratch\",\"title\":\"Open Scratch Folder\",\"es\":\"Abrir\"}]}"])
+    send(mut s, .Go { folder: "/u/Work/plain" })
+    s.run_plugin("ai", "")
+    let no = s.pane.no
+    let _ = s.tty_opened(no, 70, 9)
+    let _ = mail(mut s, 0)
+    let menu = tab_menu(s, .Run { no })
+    assert menu[0].text == ".Open Scratch Folder" && menu[1].text == "-"
+    let row = false
+    for m in run_menu(s, 0) { if m.text == ".Open Scratch Folder" { row = true } }
+    assert row
+    send(mut s, menu[0].msg.clone())
+    let said = mail(mut s, 0)
+    assert said.contains("action.pressed") && said.contains("\"id\":\"scratch\"") && said.contains("\"pid\":70") && said.contains("\"page\":\"#$no\"") && said.contains("/u/Work/plain")
+    let line = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"message.show\",\"params\":{\"text\":\"not yet\"}}"
+    assert api_says(mut s, 0, line).contains("\"result\":null") && s.toast.text == "Ai: not yet"
+    s.pane.now += 60_000_000_000
+    assert api_says(mut s, 0, line).contains("nobody did anything")
+    // Once it ended there is nothing to do it with.
+    s.tty_ended(no, 1)
+    s.lang = .Es
+    assert tab_menu(s, .Run { no })[0].text == "!Abrir"
+    let _ = mail(mut s, 0)
+    send(mut s, .Act { no, id: "scratch" })
+    assert mail(mut s, 0).is_empty()
+}

@@ -48,7 +48,7 @@ fn State.choose_option(mut s: State, plugin: str, id: str, to: str) {
     s.roster.chosen.push(Chosen { plugin: plugin.clone(), id: id.clone(), to: to.clone() })
     // Where they dragged it before counts no more.
     if id == "panel" {
-        let _ = s.panels.homes.remove(plugin)
+        for h in [h.clone() for h in s.panels.homes.keys_view()] { if h == plugin || h.starts_with("$plugin#") { let _ = s.panels.homes.remove(h) } }
         if s.among == plugin { s.see_files() }
     }
     s.glide_from(from)

@@ -160,6 +160,10 @@ pub fn script_step(s: State, text: str) -> ScriptStep {
         .Close
     } else if word == "plugin" {
         if rest.ends_with("@right") { .RunAt { id: rest[..rest.len() - 6].clone(), side: .Right } } else { .RunPlugin { id: rest, dir: "" } }
+    } else if word == "another" {
+        .RunMore { id: rest, side: .Bottom }
+    } else if word == "act" {
+        if s.in_pane() is .Some(i) { .Act { no: s.sessions[i].no, id: rest } } else { .Wake }
     } else if word == "turnpane" {
         .TurnPanel { side: .Some(if rest == "right" { Side.Right } else { .Bottom }), by_key: false }
     } else if word == "torun" {

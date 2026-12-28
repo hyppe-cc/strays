@@ -500,7 +500,9 @@ static void keep(Shell *s) {
         setsockopt(ends[0], SOL_SOCKET, SO_NOSIGPIPE, &(int){1}, sizeof(int));
         struct passwd *me = getpwuid(getuid());
         NSString *home = @(me ? me->pw_dir : "/");
-        NSString *path = [NSString stringWithFormat:@"%@/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", home];
+        // The `stray` of this Strays comes first: a plugin talks with the one it runs in, whatever else is installed.
+        NSString *app = NSBundle.mainBundle.bundlePath.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent;
+        NSString *path = [NSString stringWithFormat:@"%@:%@/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", [app stringByAppendingPathComponent:@"Resources/bin"], home];
         char **argv = c_list(@[@(real)]);
         char **envp = c_list(@[[@"HOME=" stringByAppendingString:home], [@"USER=" stringByAppendingString:@(me ? me->pw_name : "")], [@"PATH=" stringByAppendingString:path],
             [@"TMPDIR=" stringByAppendingString:NSTemporaryDirectory()], [@"LANG=" stringByAppendingString:language()], @"PYTHONUNBUFFERED=1", @"PYTHONDONTWRITEBYTECODE=1", @"STRAYS_API=1"]);

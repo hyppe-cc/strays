@@ -196,12 +196,13 @@ test "with little room only the tab in front keeps its X, and the names get that
     let at = ui.Rect { x: 624.0, y: 8.0, w: 400.0, h: 504.0 }
     for t in s.tab_row(.Right, at) { assert t.shuts }
     let wide = s.tab_row(.Right, at)
-    at.w = 255.0
+    // The `+` is always there, as another terminal can be opened.
+    at.w = 255.0 + HEAD_ICON + TAB_GAP
     let row = s.tab_row(.Right, at)
     assert row.len() == 2 && !row[0].shuts && row[1].shuts
     assert row[0].w == wide[0].w - TAB_SHUT && row[1].w == wide[1].w
     // With less still, the one behind is cut first.
-    at.w = 235.0
+    at.w = 235.0 + HEAD_ICON + TAB_GAP
     let less = s.tab_row(.Right, at)
     assert less[0].w < row[0].w && less[1].w == wide[1].w && less[1].x + less[1].w <= at.x + at.w - HEAD_PAD - HEAD_ICON
 }

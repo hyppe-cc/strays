@@ -110,6 +110,7 @@ pub fn run_menu(s: State, at: u64) -> Vec<MenuItem> {
     let r = s.runs()[at].clone()
     let pinned = r.pin != 0
     item(mut m, ".${tr(s.lang, .Open)}", .ToRun { key: r.key.clone() }, r.icon)
+    if r.own.is_empty() { action_items(s, mut m, r.no) }
     pin_item(s, mut m, r.key)
     group_items(s, mut m, r.key)
     if !r.dir.is_empty() { item(mut m, ".${tr(s.lang, .Reveal)}", .Show { path: r.dir.clone() }, "magnifyingglass") }
@@ -165,9 +166,15 @@ priv fn plugin_items(s: State, mut m: Vec<MenuItem>, path: str) {
     if many { item(mut m, "<", .Wake) }
 }
 priv const PLUGINS_MOST: u64 = 3
+/// What its plugin offers for a terminal. Once that ended there is nothing to do it with.
+priv fn action_items(s: State, mut m: Vec<MenuItem>, no: u64) {
+    let .Some(i) = s.session(no) else { return }
+    for a in s.actions_of(no) { item(mut m, "${if s.sessions[i].alive() { "." } else { "!" }}${if s.lang is .Es && !a.es.is_empty() { plain(a.es) } else { plain(a.title) }}", .Act { no, id: a.id.clone() }, plain(a.icon)) }
+}
 /// For a tab: what dragging it does, for those who do not drag.
 pub fn tab_menu(s: State, tab: Tab) -> Vec<MenuItem> {
     let m: Vec<MenuItem> = []
+    if tab is .Run { no } { action_items(s, mut m, no); if !m.is_empty() { item(mut m, "-", .Wake) } }
     let to = s.side_of(tab).other()
     item(mut m, ".${tr(s.lang, if to is .Right { .MoveRight } else { .MoveBottom })}", .MoveTab { tab, side: to }, if to is .Right { "sidebar.right" } else { "rectangle.bottomthird.inset.filled" })
     item(mut m, "-", .Wake)
@@ -184,7 +191,7 @@ pub fn tabs_menu(s: State, side: Side) -> Vec<MenuItem> {
 /// For the `+` in a panel. What is chosen there opens there.
 pub fn pane_menu(s: State, side: Side) -> Vec<MenuItem> {
     let m: Vec<MenuItem> = []
-    for i in s.more_plugins() { item(mut m, ".${s.plugins[i].name}", if s.home_side(s.plugins[i]) == side { .RunPlugin { id: s.plugins[i].id.clone(), dir: "" } } else { .RunAt { id: s.plugins[i].id.clone(), side } }, s.plugins[i].icon) }
+    for i in s.plus_plugins() { item(mut m, ".${s.plugins[i].name}", if s.plugins[i].terms { .RunMore { id: s.plugins[i].id.clone(), side } } else if s.home_side(s.plugins[i]) == side { .RunPlugin { id: s.plugins[i].id.clone(), dir: "" } } else { .RunAt { id: s.plugins[i].id.clone(), side } }, s.plugins[i].icon) }
     m
 }
 /// For a plugin in Settings.

@@ -125,7 +125,7 @@ priv fn draw_tabs(s: State, mut v: ui.View<Msg>, k: Tone, side: Side, at: ui.Rec
             }
             end += HEAD_ICON + TAB_GAP
         }
-        if !s.more_plugins().is_empty() {
+        if !s.plus_plugins().is_empty() {
             // It makes room for a new tab at once: on its way it would lie over the name.
             let x = at.x + std.num.max<f32>(v.spring("x more", end - at.x, ui.motion.GLIDE), end - at.x)
             v.col("more at", ui.Box { h: .Fill, pad: ui.Insets { left: x - at.x, top: TAB_TOP + 1.0, right: 0.0, bottom: 0.0 } }) { mut v =>

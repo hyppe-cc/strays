@@ -6,6 +6,8 @@ pub struct Session {
     pub no: u64
     pub plugin: Plugin
     pub dir: str
+    /// Which one of its plugin it is in that folder, from 1. Its name, its side and its place among the tabs go by it.
+    pub nth: u64 = 1
     /// Where its shell is, which can be a folder that Strays does not show.
     pub at: str
     /// Someone gave it a command, so where it goes is where they go.

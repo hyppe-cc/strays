@@ -1,6 +1,6 @@
 /// The terminals in the panels, where plugins run: which there are, and what goes in and out of them. `panels.blood` says
 /// where they lie and `view_panel.blood` draws them, and the loop carries what is typed and what is answered.
-/// Each plugin has one session in each folder, and it goes on while people are elsewhere.
+/// A plugin can have several sessions in a folder, told apart by a number, and they go on while people are elsewhere.
 namespace strays
 
 /// The room around the text.
@@ -70,6 +70,12 @@ pub fn State.more_plugins(s: State) -> Vec<u64> {
     [i for i in s.plugins_for(s.pane_dir()) if !there.contains(s.plugins[i].id) && !s.is_among(s.plugins[i])]
 }
 
+/// What the `+` of a panel offers: of terminals there can always be one more.
+pub fn State.plus_plugins(s: State) -> Vec<u64> {
+    let more = s.more_plugins()
+    [i for i in s.plugins_for(s.pane_dir()) if more.contains(i) || (s.plugins[i].terms && !s.is_among(s.plugins[i]))]
+}
+
 /// Where the next letter comes, for the window in which macOS offers accents.
 pub fn State.pane_caret(s: State) -> ui.Rect {
     let side = s.types_in() ?? .Bottom
@@ -82,14 +88,35 @@ pub fn State.pane_caret(s: State) -> ui.Rect {
 
 // ---- Opening and closing ------------------------------------------------------------------
 
-/// Runs a plugin in a folder, or shows it where it runs already. "" is the folder on screen.
+/// Runs a plugin in a folder, or shows it where it runs already: the one of several that people used last. "" is the folder on screen.
 fn State.run_plugin(mut s: State, id: str, dir: str) {
     if !dir.is_empty() {
         let project = s.lib.project_of(dir)
         if (if project.is_empty() { dir } else { project }) != s.pane_dir() { enter_folder(mut s, dir) }
     }
+    let last: Option<u64> = .None
+    for i in s.tabs() {
+        if s.sessions[i].plugin.id != id { continue }
+        if last is .Some(l) { if s.sessions[l].used >= s.sessions[i].used { continue } }
+        last = .Some(i)
+    }
+    if last is .Some(i) { s.show_tab(.Run { no: s.sessions[i].no }); if !s.sessions[i].alive() { s.start_again(i) }; return }
+    s.open_run(id)
+}
+/// The first number that no other one of this plugin has in a folder.
+priv fn State.free_nth(s: State, id: str, dir: str) -> u64 {
+    let nth: u64 = 1
+    loop {
+        let taken = false
+        for x in s.sessions { if x.plugin.id == id && x.dir == dir && x.nth == nth { taken = true } }
+        if !taken { return nth }
+        nth += 1
+    }
+}
+/// One more, in the folder on screen, whatever runs there already. `nth` and `side` when it has to be a certain one or
+/// somewhere, and `pin` is the row it belongs to.
+fn State.open_run(mut s: State, id: str, nth: u64 = 0, side: Option<Side> = .None, pin: u64 = 0) {
     let here = s.pane_dir()
-    for i in s.tabs() { if s.sessions[i].plugin.id == id { s.show_tab(.Run { no: s.sessions[i].no }); if !s.sessions[i].alive() { s.start_again(i) }; return } }
     for n in s.plugins_for(here) {
         if s.plugins[n].id != id { continue }
         // One without a terminal opens its page itself.
@@ -99,12 +126,15 @@ fn State.run_plugin(mut s: State, id: str, dir: str) {
             return
         }
         s.pane.no += 1
+        let own = if nth > 0 { nth } else { s.free_nth(id, here) }
         s.sessions.push(Session.new(s.pane.no, s.plugins[n], here, 24, 80))
         let i = s.sessions.len() - 1
-        s.join_pin(i)
+        s.sessions[i].nth = own
+        if side is .Some(to) { if s.run_side(i) != to { s.keep_sides(id); s.panels.homes.insert(run_id(id, own), to); s.todo.push(.Keep) } }
+        s.join_pin(i, pin)
         s.show_tab(.Run { no: s.pane.no })
         // It starts at the size it has, so nothing it says first is laid out twice.
-        let page = s.page_in(s.home_side(s.plugins[n]))
+        let page = s.page_in(s.run_side(i))
         let size = s.pane.cell.grid_for(page.w, page.h)
         s.sessions[i].pane = ui.terminal.PaneState.new(size.rows, size.cols, .Dark)
         s.sessions[i].pane.set_metrics(s.pane.cell, NOTE.size_pt)
@@ -120,10 +150,12 @@ fn State.run_plugin(mut s: State, id: str, dir: str) {
 }
 /// The same command in the same place, on a clean page.
 fn State.start_again(mut s: State, i: u64) {
-    let was = s.sessions[i].plugin.clone()
+    let (id, nth) = (s.sessions[i].plugin.id.clone(), s.sessions[i].nth)
+    let pin: u64 = 0
+    for p in s.run_pins { if p.no == s.sessions[i].no { pin = p.id } }
     let _ = try s.sessions.remove(i)
     s.tend_pins()
-    s.run_plugin(was.id, "")
+    s.open_run(id, nth, .None, pin)
 }
 
 fn State.session(s: State, no: u64) -> Option<u64> {
@@ -181,14 +213,25 @@ pub fn State.shows_folder(s: State, dir: str) -> bool { dir.starts_with("/") && 
 /// front. Inside a project it belongs to the project.
 fn State.go_along(mut s: State, i: u64, dir: str) {
     let no = s.sessions[i].no
-    let side = s.home_side(s.sessions[i].plugin)
+    let side = s.run_side(i)
     let seen = !s.viewing && s.run_in(side) == .Some(i)
     let project = s.lib.project_of(dir)
-    s.sessions[i].dir = if project.is_empty() { dir.clone() } else { project }
+    s.settle_run(i, if project.is_empty() { dir } else { project })
     if !seen || s.query.folder == dir { return }
     let typing = s.pane.keys == .Some(side)
     enter_folder(mut s, dir)
     s.show_tab(.Run { no }, typing)
+}
+/// It belongs to another folder now. Where one there has its number it gets another, and stays at its side.
+fn State.settle_run(mut s: State, i: u64, dir: str) {
+    if s.sessions[i].dir == dir { return }
+    let id = s.sessions[i].plugin.id.clone()
+    let taken = false
+    for x in s.sessions { if x.plugin.id == id && x.dir == dir && x.nth == s.sessions[i].nth { taken = true } }
+    let side = s.run_side(i)
+    if taken { s.sessions[i].nth = s.free_nth(id, dir) }
+    s.sessions[i].dir = dir.clone()
+    if s.run_side(i) != side { s.keep_sides(id); s.panels.homes.insert(run_id(id, s.sessions[i].nth), side) }
 }
 /// Folders that Strays never shows, such as those of git.
 priv fn in_noise(dir: str) -> bool {

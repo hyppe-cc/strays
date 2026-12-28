@@ -46,8 +46,8 @@ These come with Strays. Each can be turned off in Settings (Command-,).
 - **Code:** opens code and Markdown large beside the files, with line numbers, search and what changed since the last commit.
 - **Source Control:** the branch and what changed, in place of the files.
 - **Environment:** opens `.env` files as a list of keys and values, to search, add, edit and remove. The rest of the file stays as you wrote it.
-- **Terminal:** shells in tabs beside or under the files, with your own tools.
-- **Claude:** Claude Code in a terminal, if you have it installed.
+- **Terminal:** shells in tabs beside or under the files, as many as you like, with your own tools.
+- **Claude:** Claude Code in a terminal, if you have it installed. Its menu opens the scratch folder of the session.
 
 You can add more from a folder or a Git address. Strays shows what a plugin runs and what it may do, and nothing of it starts before you agree. It asks again when its files change.
 

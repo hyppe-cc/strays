@@ -37,7 +37,7 @@ Keeps the translucent shell and the viewer of 1.3 (screenshots in [`ref/`](../re
 - A folder that holds others has an arrow, which shows the folders right inside it, never files, and only that one level. One of them shows its files with a click, takes what is dropped on it,
   and has the menu of a folder. The one on screen is lit instead of the folder around it. What is unfolded is saved with the space.
 - Each terminal, and what else plugins keep open, has a row under Open folder in every space, in the order they were opened, or as people drag them. It has the icon and name of its plugin and the
-  name of its folder: "Claude · shop". Two in one folder get a number. The one with the keyboard stays when its group folds.
+  name of its folder: "Claude · shop". Several in one folder have a number from the second on, the same as on their tabs: "Terminal 2", "Terminal · shop 2". The one with the keyboard stays when its group folds.
 - A press goes to its space and its folder and brings it to the front with the keyboard. It is lit while it has that, and its folder is not then. A green dot says that something runs in the shell.
 - Under the pointer it shows the pin and the cross of a folder open for now. The cross ends it, and asks when something runs. Clear closes only folders.
 - Pinned, by the button, the menu or by dragging it over the divider, it lies among the pinned folders. When nothing runs it is dimmed, and a press starts it again.
@@ -143,7 +143,7 @@ Keeps the translucent shell and the viewer of 1.3 (screenshots in [`ref/`](../re
 
 - The files are one panel, with the bar over them and the path under them. A right and a bottom one can lie around it. Each is `ROUND` with a rim, and between them 4 points of the shell show, with nothing in them.
 - A panel starts at 40 % of the room. Files keep 400 by 160 points, the right one 240, the bottom one 120. When the window shrinks the panels give way, and get their size back with the room.
-- On top of a panel: tabs with icon, name and an X, a `+` with what can still be opened, and an arrow that puts it away. Putting it away ends nothing. With little room only the tab in front has its X, and it is the last whose name is cut; the others show theirs under the pointer, over the end of the name.
+- On top of a panel: tabs with icon, name and an X, a `+` with every terminal plugin, for one more, and whatever else is not open yet, and an arrow that puts it away. Putting it away ends nothing. With little room only the tab in front has its X, and it is the last whose name is cut; the others show theirs under the pointer, over the end of the name.
 - At the end of the path a button for each panel shows it and puts it away.
 - In a narrow panel of files the bar keeps its icons and loses its words, and so does the selection bar. The names show on hover.
 
@@ -212,6 +212,8 @@ Keeps the translucent shell and the viewer of 1.3 (screenshots in [`ref/`](../re
 - Control-` and Command-J show the panel and put it away, but first take the keyboard there. After its menu, a drag or closing a tab the keyboard goes back to it.
 - Letters are JetBrains Mono, 12 points, with real bold and italic and the icons of Nerd Fonts, which many prompts use. Those of macOS have no such icons. The ground, the ink and the picked text are ours, dark and light; the sixteen colours are those of the package.
 - `stray go`, `stray open` and `stray context` work in it.
+- The menu of its tab and of its row starts with what its plugin offers, such as Open Scratch Folder for Claude. Greyed once it ended.
+- The `+` opens one more, at the side it was pressed. Open Terminal in the menu of a folder shows the one used last there.
 - A shell that ends closes its tab. A command that ends says so under its last line: Return starts it again, Escape closes it.
 - In the menu of a folder there is "Open Terminal", "Open Claude" and the rest. More than three have a menu of their own.
 

@@ -35,6 +35,8 @@ pub struct Plugin {
     pub marks: Vec<str> = []
     /// What people can choose about it in Settings.
     pub options: Vec<PlugOption> = []
+    /// What it offers for each of its terminals, in their menus.
+    pub actions: Vec<PlugAction> = []
     /// Its place in menus, small ones first.
     pub order: u64 = 100
     /// It has a folder in the home folder, alone or over one that comes with Strays, and what that says makes something run.
@@ -53,6 +55,8 @@ pub struct Plugin {
 /// One thing people can choose. `panel` and `open` say how Strays shows the plugin, any other is only for its program.
 @derive(Eq, Show, std.Json) pub struct PlugOption { pub id: str, pub title: str, pub es: str = "", pub choices: Vec<PlugChoice> }
 @derive(Eq, Show, std.Json) pub struct PlugChoice { pub id: str, pub title: str, pub es: str = "" }
+/// Something in the menu of a terminal. Its program hears when it is pressed, and does it.
+@derive(Eq, Show, std.Json) pub struct PlugAction { pub id: str, pub title: str, pub es: str = "", pub icon: str = "" }
 /// What people chose. Without that it is the first choice.
 @derive(Eq, Show, std.Json) pub struct Chosen { pub plugin: str, pub id: str, pub to: str }
 
@@ -81,6 +85,7 @@ priv struct PluginFile {
     files: str = ""
     open: str = ""
     options: Option<Vec<PlugOption>> = .None
+    actions: Option<Vec<PlugAction>> = .None
     opens: Option<Vec<Opens>> = .None
     needs: Option<Vec<str>> = .None
     order: Option<u64> = .None
@@ -128,6 +133,8 @@ pub fn read_plugins(texts: Vec<str>) -> Plugins {
             among: if f.panel.is_empty() { was.among } else { f.panel == "files" }
             always: if f.open.is_empty() { was.always } else { f.open == "always" }
             options: if f.options is .Some(options) { options.clone() } else { was.options.clone() }
+            // They are for the program that knows them.
+            actions: if f.actions is .Some(actions) { actions.clone() } else if f.program.is_empty() { was.actions.clone() } else { [] }
             size: if f.size is .Some(size) { size.to_f32() } else { was.size }
             thin: if f.files.is_empty() { was.thin } else { f.files == "thin" }
             opens: if f.opens is .Some(opens) { opens.clone() } else { was.opens.clone() }
@@ -139,7 +146,7 @@ pub fn read_plugins(texts: Vec<str>) -> Plugins {
         }
         let known = f.place.is_empty() || f.place == "projects" || f.place == "folders"
         let placed = (f.panel.is_empty() || one_of(PLACES, f.panel)) && (f.open.is_empty() || one_of(OPENINGS, f.open))
-        if !known || !placed || !can_choose(p.options) || !(p.size >= 0.0 && p.size <= 4000.0) || f.api > API || !(p.terms || !p.program.is_empty()) || !stays_inside(p.program) || !is_open(p.run) { out.broken.push(id); continue }
+        if !known || !placed || !can_choose(p.options) || !can_act(p.actions) || !(p.size >= 0.0 && p.size <= 4000.0) || f.api > API || !(p.terms || !p.program.is_empty()) || !stays_inside(p.program) || !is_open(p.run) { out.broken.push(id); continue }
         if own { out.ours.push(p.clone()) }
         if at is .Some(n) { out.all[n] = move p } else { out.all.push(move p) }
     }
@@ -172,6 +179,7 @@ const OPENINGS: [str; 2] = ["always", "asked"]
 /// More than fit in Settings.
 priv const OPTIONS_MOST: u64 = 8
 priv const CHOICES_MOST: u64 = 3
+priv const ACTIONS_MOST: u64 = 5
 
 fn one_of(all: [str], x: str) -> bool { for a in all { if a == x { return true } }; false }
 
@@ -185,6 +193,13 @@ priv fn can_choose(options: [PlugOption]) -> bool {
             if o.id == "panel" && !one_of(PLACES, c.id) || o.id == "open" && !one_of(OPENINGS, c.id) { return false }
         }
     }
+    true
+}
+
+/// Each has a name to show and one for its program.
+priv fn can_act(actions: [PlugAction]) -> bool {
+    if actions.len() > ACTIONS_MOST { return false }
+    for a in actions { if a.id.is_empty() || plain(a.title).is_empty() { return false } }
     true
 }
 
@@ -205,12 +220,12 @@ priv fn is_open(run: str) -> bool {
 priv fn hides(c: u32) -> bool { c >= 0x80 && c < 0xa0 || c >= 0x200b && c <= 0x200f || c >= 0x2028 && c <= 0x202e || c >= 0x2060 && c <= 0x206f || c == 0xfeff }
 
 /// A name as it can stand in a menu: one line, and not too long.
-fn plain(text: str) -> str {
+fn plain(text: str, most: u64 = NAME_MOST) -> str {
     let out = ""
     let n: u64 = 0
     for c in text.trim().chars() {
         if c < 32 || c == 127 || hides(c) { continue }
-        if n == NAME_MOST { break }
+        if n == most { break }
         out.push(std.text.from_scalar(c))
         n += 1
     }

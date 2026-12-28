@@ -97,17 +97,20 @@ pub fn Lay.at(l: Lay, side: Side) -> ui.Rect { if side is .Right { l.right } els
 pub fn State.tab_id(s: State, tab: Tab) -> str {
     match tab {
         .Preview => PREVIEW
-        .Run { no } => if s.session(no) is .Some(i) { s.sessions[i].plugin.id.clone() } else { "" }
+        .Run { no } => if s.session(no) is .Some(i) { run_id(s.sessions[i].plugin.id, s.sessions[i].nth) } else { "" }
         .Page { no } => if s.page_no(no) is .Some(i) { "${s.pages[i].plugin}/${s.pages[i].id}" } else { "" }
     }
 }
+/// The first terminal of a plugin in a folder goes by the name of the plugin, and the others have a number. No folder can have a `#`.
+fn run_id(plugin: str, nth: u64) -> str { if nth > 1 { "$plugin#$nth" } else { plugin.clone() } }
 pub fn State.tab_name(s: State, tab: Tab) -> str {
     match tab {
         .Preview => tr(s.lang, .Preview)
-        .Run { no } => if s.session(no) is .Some(i) { s.sessions[i].plugin.name.clone() } else { "" }
+        .Run { no } => if s.session(no) is .Some(i) { with_nth(s.sessions[i].plugin.name, s.sessions[i].nth) } else { "" }
         .Page { no } => if s.page_no(no) is .Some(i) { s.page_name(i) } else { "" }
     }
 }
+fn with_nth(name: str, nth: u64) -> str { if nth > 1 { "$name $nth" } else { name.clone() } }
 pub fn State.tab_icon(s: State, tab: Tab) -> str {
     match tab {
         .Preview => "eye"
@@ -121,10 +124,15 @@ pub fn State.home_side(s: State, p: Plugin) -> Side {
     let to = s.option_of(p, "panel")
     s.panels.homes.lookup(p.id) ?? if to == "right" { .Right } else if to == "bottom" { .Bottom } else { p.panel }
 }
+/// Where one that runs is: each after the first has a side of its own.
+pub fn State.run_side(s: State, i: u64) -> Side {
+    let own: Option<Side> = if s.sessions[i].nth > 1 { s.panels.homes.lookup(run_id(s.sessions[i].plugin.id, s.sessions[i].nth)) } else { .None }
+    own ?? s.home_side(s.sessions[i].plugin)
+}
 pub fn State.side_of(s: State, tab: Tab) -> Side {
     match tab {
         .Preview => s.panels.homes.lookup(PREVIEW) ?? .Right
-        .Run { no } => if s.session(no) is .Some(i) { s.home_side(s.sessions[i].plugin) } else { .Bottom }
+        .Run { no } => if s.session(no) is .Some(i) { s.run_side(i) } else { .Bottom }
         .Page { no } => if s.page_no(no) is .Some(i) { s.page_side(i) } else { .Right }
     }
 }
@@ -137,7 +145,7 @@ pub fn State.is_shut(s: State, side: Side) -> bool { s.panels.shut.contains(shut
 pub fn State.tabs_in(s: State, side: Side) -> Vec<Tab> {
     let all: Vec<Tab> = []
     if s.reading && !s.alone && s.side_of(.Preview) == side { all.push(.Preview) }
-    for i in s.tabs() { if s.home_side(s.sessions[i].plugin) == side { all.push(.Run { no: s.sessions[i].no }) } }
+    for i in s.tabs() { if s.run_side(i) == side { all.push(.Run { no: s.sessions[i].no }) } }
     for i in s.pages_here() { if s.page_side(i) == side && !s.is_inside(i) { all.push(.Page { no: s.pages[i].no }) } }
     if s.panels.order.is_empty() || all.len() < 2 { return all }
     // First those with a place, and the rest after them, but Preview before all when it has none.
@@ -413,7 +421,7 @@ pub fn State.tab_row(s: State, side: Side, rect: ui.Rect) -> Vec<TabSpot> {
 }
 fn side_no(side: Side) -> u64 { if side is .Right { 0 } else { 1 } }
 /// What the tabs have of the head: the rest is for the `+` and the way to put the panel away.
-priv fn State.tabs_room(s: State, rect: ui.Rect) -> f32 { rect.w - 2.0 * HEAD_PAD - (if s.more_plugins().is_empty() { 1.0 } else { 2.0 }) * (HEAD_ICON + TAB_GAP) }
+priv fn State.tabs_room(s: State, rect: ui.Rect) -> f32 { rect.w - 2.0 * HEAD_PAD - (if s.plus_plugins().is_empty() { 1.0 } else { 2.0 }) * (HEAD_ICON + TAB_GAP) }
 /// How many tabs of a panel its row has no room for.
 pub fn State.tabs_hidden(s: State, side: Side, rect: ui.Rect) -> u64 { let all = s.shown_tabs(side).len(); let row = s.tab_row(side, rect).len(); all - std.num.min<u64>(row, all) }
 /// Moves a row with too many tabs by so many, or as far as it needs for the one in front.
@@ -581,6 +589,15 @@ fn State.turn_panel(mut s: State, side: Side, by_key: bool) {
 /// The keys are for the bottom, or for the right when all that can run was put there.
 pub fn State.key_side(s: State) -> Side { if s.can_turn(.Bottom) { .Bottom } else { .Right } }
 
+/// Those after the first of a plugin keep the side they have, whatever the first one does.
+fn State.keep_sides(mut s: State, id: str) {
+    for i in 0..s.sessions.len() {
+        if s.sessions[i].plugin.id != id || s.sessions[i].nth < 2 { continue }
+        let side = s.run_side(i)
+        s.panels.homes.insert(run_id(id, s.sessions[i].nth), side)
+    }
+}
+
 /// Puts a tab at a side, as the one with this number there. What runs in it goes on.
 fn State.move_tab(mut s: State, tab: Tab, side: Side, at: u64, typing: bool = false) {
     let from = s.lay()
@@ -596,6 +613,8 @@ fn State.move_tab(mut s: State, tab: Tab, side: Side, at: u64, typing: bool = fa
     for o in s.panels.order { if !row.contains(o) { row.push(o.clone()) } }
     s.panels.order = move row
     if away {
+        // The others of its plugin stay where they are.
+        if tab is .Run { no } { if s.session(no) is .Some(i) { s.keep_sides(s.sessions[i].plugin.id.clone()) } }
         s.panels.homes.insert(id, side)
         s.show_tab(tab, typing)
         s.glide_from(from)

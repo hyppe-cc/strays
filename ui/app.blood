@@ -316,6 +316,10 @@ pub enum Msg {
     RunPlugin { id: str, dir: str }
     /// The same at that side from now on.
     RunAt { id: str, side: Side }
+    /// One more terminal of a plugin at that side, beside those that are open.
+    RunMore { id: str, side: Side }
+    /// Something a plugin offers for one of its terminals, see `PlugAction`.
+    Act { no: u64, id: str }
     /// Shows a panel or puts it away. Without a side, the one the keys are for.
     TurnPanel { side: Option<Side>, by_key: bool }
     ShowTab { tab: Tab }
@@ -1720,6 +1724,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .TabsMenu { side, x, y, w, h } => s.todo.push(.TabsMenu { side, x, y, w, h })
         .MoveTab { tab, side } => s.move_tab(tab, side, s.tabs_in(side).len())
         .RunAt { id, side } => { s.panels.homes.insert(id.clone(), side); s.run_plugin(id, ""); s.todo.push(.Keep) }
+        .RunMore { id, side } => s.open_run(id, 0, .Some(side))
+        .Act { no, id } => s.act_on(no, id)
         .CloseTab { no } => s.todo.push(.TtyClose { no })
         // What is pressed takes the keyboard. It goes back, or the next letters would act on the files.
         .PaneMenu { side, x, y, w, h } => { if s.run_in(side).is_some() { s.todo.push(.FocusPane { side }) }; s.todo.push(.PaneMenu { side, x, y, w, h }) }

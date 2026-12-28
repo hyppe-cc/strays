@@ -1,0 +1,37 @@
+/// Strays opens the terminal with Claude by itself, as plugin.json asks. This is what the menu of that terminal does.
+namespace strays_claude
+
+@derive(std.Json) priv struct Context { language: str = "en" }
+@derive(std.Json) priv struct Hello { context: Context }
+/// `pid` is the first process in the terminal.
+@derive(std.Json) priv struct Pressed { id: str, pid: i64 }
+@derive(std.Json) priv struct Message { text: str }
+
+pub fn main() fails { std.sys.IoError, jsonrpc.Error } {
+    provide { std.sys.Host } {
+        let strays = strays_kit.Strays.new()
+        let spanish = false
+        while strays.next()? is .Some(said) {
+            if said.what == "hello" { let read = try said.read<Hello>(); if read is .Ok(h) { spanish = h.context.language == "es" } }
+            if said.what == "context.changed" { let read = try said.read<Context>(); if read is .Ok(c) { spanish = c.language == "es" } }
+            if said.what != "action.pressed" { continue }
+            let read = try said.read<Pressed>()
+            let .Ok(p) = read else { continue }
+            if p.id != "scratch" { continue }
+            let why: str = match scratch_of(p.pid, std.sys.Env.var("HOME") ?? "", TMP) {
+                .Some(at) => if opened(at) { "" } else if spanish { "no se pudo abrir la carpeta temporal" } else { "its scratch folder could not be opened" }
+                .None => if spanish { "todavía no tiene carpeta temporal" } else { "it has no scratch folder yet" }
+            }
+            if !why.is_empty() { strays.tell("message.show", Message { text: why })? }
+        }
+    }
+}
+
+/// `stray` is the one of the Strays this runs in. Through it macOS lets Strays into the folder, which is outside the home folder.
+priv fn opened(at: str) -> bool needs { std.sys.Process } {
+    let c = std.sys.command("stray")
+    for a in ["-a", "--", at.clone()] { c.args.push(a.clone()) }
+    c.timeout_ns = WAIT_NS
+    let done: Option<std.sys.Output> = try std.sys.Process.run(c)
+    if done is .Some(out) { out.status == (std.sys.Exit.Code { code: 0 }) } else { false }
+}
