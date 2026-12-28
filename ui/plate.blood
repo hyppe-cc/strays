@@ -1,0 +1,52 @@
+/// The grounds that lie on the shell: the panels, the viewer and the sidebar that floats. The bridge paints them, with their
+/// shadow, their rim and the corners of a Mac window, see `bridge/strays_plate.m`.
+namespace strays
+
+/// Around a plate, for its shadow.
+priv const PLATE_ROOM: f32 = 40.0
+/// What the bridge paints there.
+@derive(Copy, Eq, Show) pub enum Plate {
+    /// Only the shadow, so that of one panel never lies on another.
+    Shade
+    Panel
+    /// The shadow of what floats over the panels.
+    Lift
+    /// The shade along the inside of a panel, over what lies on it.
+    Inset
+    /// It has a colour above and one below.
+    Card
+    /// A pale one that floats: no rim, only a hairline that is see-through, and its shadow.
+    Label
+}
+
+/// Paints one on the open group, `at` from its corner.
+fn plate(mut v: ui.View<Msg>, what: Plate, at: ui.Rect, top: u32, low: u32, round: f32 = ROUND_SHELL) {
+    if at.w <= 0.0 || at.h <= 0.0 { return }
+    let kind: f32 = match what { .Shade => 1.0, .Panel => 2.0, .Card => 3.0, .Lift => 4.0, .Inset => 5.0, .Label => 6.0 }
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: at.x - PLATE_ROOM, y: at.y - PLATE_ROOM, w: at.w + 2.0 * PLATE_ROOM, h: at.h + 2.0 * PLATE_ROOM }, fill: rgb(top), radius: round, border_w: kind, border_color: rgb(low), material: 1u32 })
+}
+
+/// The shadows of the panels, under all of them, or the shade inside each, over all. `from` is where they start, see `State.side_w`.
+fn State.shade_panels(s: State, mut v: ui.View<Msg>, k: Tone, what: Plate, from: f32, lay: Lay) {
+    if !s.plated { return }
+    for at in [lay.main, lay.right, lay.bottom] { plate(mut v, what, ui.Rect { x: std.num.max<f32>(at.x - from, 0.0), y: at.y - EDGE, w: at.w, h: at.h }, k.ground, k.rim) }
+}
+/// The ground of one, right under it.
+fn State.lay_plate(s: State, mut v: ui.View<Msg>, k: Tone, from: f32, at: ui.Rect) { if s.plated { plate(mut v, .Panel, ui.Rect { x: std.num.max<f32>(at.x - from, 0.0), y: at.y - EDGE, w: at.w, h: at.h }, k.ground, k.rim) } }
+
+/// The ground of every panel, with a thin rim: between them the shell shows. On a plate it only ends what lies on it.
+fn State.panel_style(s: State, mut v: ui.View<Msg>, k: Tone) -> ui.StyleId {
+    if s.plated { return v.style(ui.Style { border_w: 1.0, border: .Some(rgb(k.rim, 0.0)), radius: ROUND_SHELL, clip_children: true }) }
+    v.style(ui.Style { bg: .Some(rgb(k.ground)), border_w: 1.0, border: .Some(rgb(k.rim)), radius: ROUND_SHELL, squircle: true, clip_children: true })
+}
+
+/// The ground of a label, a message or a row in the hand, which can lie on the shell too: a pale edge of the canvas comes out
+/// white there. It goes on the open group, which is `w` by `h` and has the style of `bare_style`.
+fn float_plate(mut v: ui.View<Msg>, k: Tone, w: f32, h: f32, round: f32, lifted: bool = false) {
+    if !k.plated { return }
+    let at = ui.Rect { x: 0.0, y: 0.0, w, h }
+    if lifted { plate(mut v, .Lift, at, k.ground, k.rim, round) }
+    plate(mut v, if k.light { .Label } else { .Panel }, at, k.ground, k.rim, round)
+}
+/// What lies on such a plate has no ground of its own.
+fn bare_style(mut v: ui.View<Msg>, k: Tone, round: f32) -> ui.StyleId { if k.plated { v.style(ui.Style { overlay: true, blocks_input: false, radius: round }) } else { float_style(mut v, k, round) } }

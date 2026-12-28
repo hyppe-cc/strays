@@ -5,6 +5,7 @@
 #import <Cocoa/Cocoa.h>
 #import <PDFKit/PDFKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <objc/runtime.h>
 #include <math.h>
 #include "strays_bridge.h"
 #include "strays_inside.h"
@@ -83,7 +84,41 @@ BOOL strays_over_native(NSWindow *win, NSPoint p) {
 - (BOOL)accessibilityPerformShowMenu { [self drop]; return YES; }
 @end
 
+// Under a button of the bar: a hairline, and as little shadow as the panels have. Without it the bar is flat greys on a flat ground.
+@interface StraysBarPlate : NSView
+@end
+@implementation StraysBarPlate
+- (NSView *)hitTest:(NSPoint)p { return nil; }
+- (BOOL)isAccessibilityElement { return NO; }
+- (instancetype)initWithFrame:(NSRect)r {
+    if (!(self = [super initWithFrame:r])) return nil;
+    self.wantsLayer = YES;
+    self.layer.masksToBounds = NO;
+    self.layer.borderWidth = 1;
+    self.layer.shadowColor = NSColor.blackColor.CGColor;
+    self.layer.shadowRadius = 1.5;
+    self.hidden = YES;
+    return self;
+}
+- (void)tone {
+    BOOL pale = strays_shell_light();
+    self.layer.backgroundColor = [NSColor colorWithWhite:1 alpha:pale ? 1 : 0.03].CGColor;
+    self.layer.borderColor = [NSColor colorWithWhite:pale ? 0 : 1 alpha:pale ? 0.10 : 0.09].CGColor;
+    self.layer.shadowOpacity = pale ? 0.10 : 0.30;
+    self.layer.shadowOffset = CGSizeMake(0, self.superview.isFlipped ? 1 : -1);
+}
+// Half a point more than the button on each side, so that the line lies around it.
+- (void)lie:(NSRect)at {
+    self.frame = NSInsetRect(at, -0.5, -0.5);
+    self.layer.cornerRadius = self.frame.size.height / 2;
+    CGPathRef p = CGPathCreateWithRoundedRect(self.bounds, self.layer.cornerRadius, self.layer.cornerRadius, NULL);
+    self.layer.shadowPath = p;
+    CGPathRelease(p);
+}
+@end
+
 @interface StraysBar : NSObject <NSSearchFieldDelegate>
+@property NSMapTable<NSView *, StraysBarPlate *> *plates;
 @property NSSearchField *search;
 @property NSSegmentedControl *layout, *media, *items;
 @property NSString *media_name;
@@ -156,15 +191,22 @@ static void strays_bar_select(StraysBar *b) {
 enum { BAR_SEARCH = 1, BAR_VIEWS = 2, BAR_MEDIA = 4, BAR_SORT = 8, BAR_SELECT = 16, BAR_SIZE = 32 };
 // What is there, has room, and is not under a floating sidebar.
 static void strays_bar_show(StraysBar *b) {
+    void (^at_once)(NSView *) = ^(NSView *v) { strays_at_once(v, NO); StraysBarPlate *p = [b.plates objectForKey:v]; if (p) strays_at_once(p, NO); };
+    void (^fade)(NSView *, BOOL) = ^(NSView *v, BOOL on) {
+        StraysBarPlate *p = [b.plates objectForKey:v];
+        if (on) [p lie:v.frame];
+        strays_fade(v, on);
+        if (p) strays_fade(p, on);
+    };
     NSView *views[6] = {b.search, b.layout, b.media, b.sort, b.select, b.size};
     for (int i = 0; i < 6; i++) {
         // The panel beside thin files lies where they were, so they do not fade there.
-        if (i && g_thin) { strays_at_once(views[i], NO); continue; }
+        if (i && g_thin) { at_once(views[i]); continue; }
         BOOL on = (b.has >> i & 1) && views[i].frame.origin.x >= g_cover && (i == 0 || !g_thin);
-        strays_fade(views[i], on && !(i == 5 && b.tight));
+        fade(views[i], on && !(i == 5 && b.tight));
     }
-    if (g_thin) strays_at_once(b.items, NO);
-    else strays_fade(b.items, b.has && b.items.segmentCount && !g_thin && b.items.frame.origin.x >= g_cover);
+    if (g_thin) at_once(b.items);
+    else fade(b.items, b.has && b.items.segmentCount && !g_thin && b.items.frame.origin.x >= g_cover);
 }
 
 static void place_in_bar(NSView *root, NSView *v, double x, double w, double mid, BOOL right) {
@@ -236,8 +278,8 @@ void strays_bar_make(uint64_t host, const uint8_t *labels, uint64_t len, float l
         b.items = [NSSegmentedControl segmentedControlWithImages:@[] trackingMode:NSSegmentSwitchTrackingSelectAny target:b action:@selector(pickItem:)];
         for (NSSegmentedControl *c in @[b.layout, b.items]) {
             c.controlSize = NSControlSizeLarge;
-            // Blue is for what is picked and for the one thing to do.
-            c.selectedSegmentBezelColor = by_look(1, 0.24, 1, 0.95);
+            // Blue is for what is picked and for the one thing to do. White on a light bar did not say which is on.
+            c.selectedSegmentBezelColor = by_look(1, 0.24, 0, 0.2);
             place_in_bar(root, c, right + media_w + 10, 40, mid, YES);
             c.hidden = YES;
         }
@@ -248,6 +290,14 @@ void strays_bar_make(uint64_t host, const uint8_t *labels, uint64_t len, float l
         b.size.toolTip = say[3];
         b.size.accessibilityLabel = say[3];
         place_in_bar(root, b.size, right + media_w + 74, 110, mid, YES);
+        b.plates = [NSMapTable strongToStrongObjectsMapTable];
+        for (NSView *v in @[b.select, b.sort, b.media, b.layout, b.items]) {
+            StraysBarPlate *p = [[StraysBarPlate alloc] initWithFrame:v.frame];
+            [root addSubview:p positioned:NSWindowBelow relativeTo:v];
+            [b.plates setObject:p forKey:v];
+        }
+        strays_bar_tone();
+
         // As tall as the others, so a press just above or below the track still takes it.
         NSRect f = b.size.frame;
         b.size.frame = NSInsetRect(f, 0, (f.size.height - b.media.frame.size.height) / 2);
@@ -404,6 +454,8 @@ void strays_bar_thin(uint32_t on, float x, float top, float w) {
     g_wait = 0.05;
 }
 
+void strays_bar_tone(void) { for (StraysBarPlate *p in g_bar.plates.objectEnumerator) [p tone]; }
+
 void strays_bar_parts(const uint8_t *views, uint64_t views_len, const uint8_t *items, uint64_t items_len) {
     @autoreleasepool {
         if (!g_bar) return;
@@ -421,6 +473,12 @@ void strays_bar_parts(const uint8_t *views, uint64_t views_len, const uint8_t *i
                 [c setToolTip:name forSegment:(NSInteger)i];
                 if (n) [c setSelected:lit forSegment:(NSInteger)i];
             }
+        }
+        // They were made empty, which macOS 27 gives no height: drawn whole, but no press found them.
+        for (int n = 0; n < 2; n++) {
+            NSRect f = both[n].frame;
+            double h = both[n].segmentCount ? both[n].fittingSize.height : f.size.height;
+            both[n].frame = NSMakeRect(f.origin.x, round(NSMidY(g_bar.media.frame) - h / 2), f.size.width, h);
         }
         if (g_fit) g_fit();
     }
@@ -510,6 +568,45 @@ static BOOL holds_keys(NSView *v, NSWindow *win) { return [win.firstResponder is
 
 void strays_let_keys_go(NSView *v) { if (v.window && holds_keys(v, v.window)) focus_canvas(v.window); }
 
+// Under a popover macOS 27 still has the window below it as the one for the keys. The toolkit takes those for the canvas before
+// any monitor hears of them, and nothing could be typed in the popover. So they are given to it as they leave the queue,
+// and as they are: accents of two keys only work with the events of macOS itself.
+static __weak NSPopover *g_typing;
+
+static BOOL popover_takes(NSEvent *e) {
+    NSWindow *win = g_typing.shown ? g_typing.contentViewController.viewIfLoaded.window : nil;
+    if (!win || e.window == win || (e.window && e.window != win.parentWindow)) return NO;
+    NSResponder *to = win.firstResponder;
+    if (e.type == NSEventTypeKeyUp) { [to keyUp:e]; return YES; }
+    if (e.modifierFlags & NSEventModifierFlagCommand) {
+        // The menus have the rest, as Quit.
+        static const char *const DOES[] = {"cut:", "copy:", "paste:", "selectAll:"};
+        NSString *one = e.charactersIgnoringModifiers;
+        NSRange at = one.length == 1 ? [@"xcva" rangeOfString:one] : NSMakeRange(NSNotFound, 0);
+        return at.location != NSNotFound && [to tryToPerform:sel_registerName(DOES[at.location]) with:nil];
+    }
+    [to keyDown:e];
+    return YES;
+}
+
+void strays_popover_keys(NSPopover *pop) {
+    g_typing = pop;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        SEL next = @selector(nextEventMatchingMask:untilDate:inMode:dequeue:);
+        Method m = class_getInstanceMethod(NSApplication.class, next);
+        typedef NSEvent *(*Next)(id, SEL, NSEventMask, NSDate *, NSRunLoopMode, BOOL);
+        static Next was;
+        was = (Next)method_getImplementation(m);
+        method_setImplementation(m, imp_implementationWithBlock(^NSEvent *(id app, NSEventMask mask, NSDate *until, NSRunLoopMode mode, BOOL take) {
+            NSEvent *e = was(app, next, mask, until, mode, take);
+            // No event is what the loop also hears when the time is up.
+            BOOL key = e && (e.type == NSEventTypeKeyDown || e.type == NSEventTypeKeyUp);
+            return key && take && [mode isEqualToString:NSDefaultRunLoopMode] && popover_takes(e) ? nil : e;
+        }));
+    });
+}
+
 void strays_share_keys(NSView *v, BOOL (^wants)(NSEvent *e), void (^focus)(void)) {
     [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *e) {
         NSWindow *win = e.window;
@@ -562,7 +659,7 @@ int32_t strays_pdf_show(uint64_t host, const uint8_t *path, uint64_t len, int64_
         strays_pdf_cover();
         if (g_pdf.superview != root) [root addSubview:g_pdf];
         // In the reader it ends at the round corners of its panel.
-        g_pdf.layer.cornerRadius = keys ? 0 : 11;
+        g_pdf.layer.cornerRadius = keys ? 0 : SHELL_ROUND;
         g_pdf.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
         g_pdf.layer.masksToBounds = YES;
         strays_fade(g_pdf, YES);

@@ -24,7 +24,7 @@ Package {
     ffi: Ffi {
         symbols: ["strays_*"]
         macos: Link {
-            c_sources: ["bridge/strays_bridge.m", "bridge/strays_native.m", "bridge/strays_reader.m", "bridge/strays_code.m", "bridge/strays_intro.m", "bridge/strays_fog.m", "bridge/strays_shelf.m", "bridge/strays_emoji.m", "bridge/strays_theme.m", "bridge/strays_folder.m", "bridge/strays_menu.m", "bridge/strays_tty.m", "dev/strays_dev.m"]
+            c_sources: ["bridge/strays_bridge.m", "bridge/strays_native.m", "bridge/strays_reader.m", "bridge/strays_code.m", "bridge/strays_intro.m", "bridge/strays_fog.m", "bridge/strays_shelf.m", "bridge/strays_emoji.m", "bridge/strays_theme.m", "bridge/strays_plate.m", "bridge/strays_folder.m", "bridge/strays_menu.m", "bridge/strays_tty.m", "dev/strays_dev.m"]
             include_dirs: ["bridge", "dev", "helper"]
             c_flags: ["-std=c23", "-fobjc-arc", "-Wall"]
             frameworks: ["AppKit", "AVFoundation", "CoreGraphics", "CoreMedia", "CoreServices", "CoreText", "CoreVideo", "Foundation", "ImageIO", "Metal", "PDFKit", "QuartzCore", "QuickLookThumbnailing", "Security", "ServiceManagement", "UniformTypeIdentifiers"]

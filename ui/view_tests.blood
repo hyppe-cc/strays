@@ -518,3 +518,21 @@ test "in a narrow window the actions are only icons, and all of them fit" {
         assert r.scene.rect_of(pill.child(key).child("face").child("text")).is_none()
     }
 }
+
+test "on painted grounds everything lies where it did, and takes the same clicks" {
+    let s = state(40)
+    let files = ui.key("root").child("edge").child("body").child("main").child("files")
+    let was = rig(s).scene.rect_of(files)
+    s.plated = true
+    let r = rig(s)
+    assert was.is_some() && r.scene.rect_of(files) == was
+    // What is painted over the panels, and under the viewer, hears nothing.
+    let (x, y) = center(s, 7)
+    click(mut r, mut s, x, y)
+    assert s.viewing && s.cursor_at == 7
+    input(mut r, mut s, .Key { key: .Space })
+    let (x, y) = center(s, 9)
+    r = landed(mut s)
+    click(mut r, mut s, x, y)
+    assert s.viewing && s.cursor_at == 9
+}

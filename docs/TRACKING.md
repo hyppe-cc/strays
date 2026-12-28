@@ -147,6 +147,9 @@ The owner's changes after using the app. In the order they are built:
 | 82 | More terminals with the `+`, each with a number and a side of its own | R-164, R-139 | `ui/pane.blood`, `ui/panels.blood`, `ui/runs.blood`, `ui/menus.blood` | done, asked for by the owner. Not yet seen by them |
 | 83 | Open Scratch Folder for Claude, and actions of plugins | R-165 | `plugins/claude/`, `host/plugin.blood`, `host/api.blood`, `helper/strays_terminal.m` | done, asked for by the owner. Not yet seen by them; the folder was found for a real session, and opening it from the menu in the sandboxed app is left to try |
 | 84 | Terminals only in their space, and a dot on the spaces where something is at work | R-166, R-145 | `ui/runs.blood`, `ui/row.blood`, `ui/spaces.blood`, `ui/pane.blood`, `host/tty.blood`, `host/session.blood` | done, asked for by the owner. Not yet seen by them |
+| 85 | Corners as on the Mac, shadows and inset shadows for the shell | R-167 | `bridge/strays_plate.m`, `bridge/strays_theme.m`, `ui/plate.blood` | done, asked for by the owner. Seen in pictures with a light and a dark theme; not over a whole screen, and not yet seen by them |
+| 86 | The switch of the bar and the emoji picker on macOS 27, and a bar that is less plain | R-168 | `bridge/strays_native.m`, `bridge/strays_emoji.m` | done, reported by the owner. Tried with made-up presses and keys, not yet by them |
+| 87 | Emoji and labels on the shell in their right colours | R-169 | `ui/faces.blood`, `ui/plate.blood`, `bridge/strays_theme.m`, `bridge/strays_plate.m` | done, reported by the owner. Seen in pictures, light and dark, not yet by them |
 
 ## Stage 5: release
 

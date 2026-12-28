@@ -148,6 +148,9 @@ Phase 1 is Strays 2.0: stages 0 to 4, then the release (stage 5). Phase 2 comes 
 | R-164 | More than one terminal in a folder | The `+` of a panel always offers Terminal, Claude and any other that opens terminals, and opens one more there. Each has a number, a tab, a row, a side and a place of its own, also pinned and after it starts again. The menu of a folder shows the one that is there | 5 |
 | R-165 | The scratch folder of a Claude session opens in Strays | Open Scratch Folder, in the menu of the tab and of the row, opens the folder of the session in that terminal as a folder for now. When there is none it says so | 5 |
 | R-166 | Terminals belong to a space, and spaces show where something is at work | A terminal has its row and its tab only in the space it was opened in. The emoji of a space has a small dot while something is at work there, whichever space is on screen. A space that is removed hands its terminals to the one before it, still running | 5 |
+| R-167 | The panels lie on the shell as one piece with the window | Their corners have the curve of a Mac window, no light shows at their edges on any theme, and they have a shadow, a rim and an inset shade. The same for the viewer and the floating sidebar | 5 |
+| R-168 | What is shown can be used on every macOS | The switch between grid and list, the emoji with their search and the editor of a theme take presses and keys, also on macOS 27 | 5 |
+| R-169 | Nothing on the shell looks washed out | Emoji keep their colours, on screen or not, and what floats has no pale or grey line around it, in a light and in a dark space | 5 |
 
 ## Cleanup (phase 2, except the agent skill)
 

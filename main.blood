@@ -305,6 +305,7 @@ priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: st
         if !ready && st.main_on && r.is_open(.Main) {
             ready = true
             let _ = Native.track_clicks(r.window_handle(.Main))
+            st.plated = Native.plates(r.window_handle(.Main)) != 0
             if scripted { Dev.aside(r.window_handle(.Main)) }
             let names: Vec<str> = [tr(lang, t) for t in [Text.Search, Text.Grid, Text.List, Text.Size, Text.SortBy, Text.Select, Text.Done, Text.MediaOnly, Text.MediaInfo, Text.Newest, Text.Oldest, Text.Largest, Text.Name]]
             Native.bar_make(r.window_handle(.Main), nul_joined(names), SIDE_W + 14.0, EDGE + 12.0, EDGE + BAR_H / 2.0)
@@ -932,6 +933,20 @@ priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: st
                     Native.folder(mut dst, w.to_u32(), h.to_u32(), part.to_u32(), hue.to_u32())
                     let _ = r.with_window(.Main) { mut win => st.folds.push(win.upload_image(rgba, w, h)) }
                 }
+                r.invalidate(.Main)
+            }
+            for emoji in st.faceless() {
+                let ids: Vec<ui.ImageId> = []
+                let sizes: Vec<f32> = [FACE_ROW, FACE_SIDE]
+                for size in sizes {
+                    let w = (face_box(size) * 2.0).to_u64()
+                    let rgba = std.bytes.Bytes.zeroed(w * w * 4)
+                    let dst: [u8] = rgba.slice_mut(0, w * w * 4)
+                    Native.emoji_face(emoji, mut dst, w.to_u32(), size)
+                    let _ = r.with_window(.Main) { mut win => ids.push(win.upload_image(rgba, w, w)) }
+                }
+                if ids.len() < 2 { break }
+                st.faces.push(Face { emoji: emoji.clone(), row: ids[0], side: ids[1] })
                 r.invalidate(.Main)
             }
             // The form for a new space has no rows.

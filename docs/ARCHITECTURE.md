@@ -60,6 +60,8 @@ moving a file between folders changes no code. A new domain gets its own folder.
 | | `side.blood` | The sidebar: one list of rows, whatever they are, their groups, and where a dragged one lands |
 | | `haul.blood` | Whole folders: which may go, what is dropped on the sidebar, and how the sidebar follows them |
 | | `spaces.blood` | Spaces: the one on screen, the ones put away, and what looks at all of them |
+| | `plate.blood` | The grounds that lie on the shell, and what stands in for them where the bridge cannot paint them |
+| | `faces.blood` | The emoji of spaces and groups, as pictures that keep their colours on the shell |
 | | `theme.blood`, `view_space.blood` | Themes: saving, inheriting, and what ink reads on them; the form for a new space |
 | | `welcome.blood` | What the welcome says and decides |
 | | `menus.blood` | What is in each menu |
@@ -75,7 +77,8 @@ moving a file between folders changes no code. A new domain gets its own folder.
 | | `strays_shelf.m` | The live panel, in AppKit |
 | | `strays_emoji.m`, `strays_emoji_data.h` | The emoji picker; every emoji with its words, made by `tools/emoji.py` |
 | | `strays_menu.m` | Every menu of the app, in AppKit; what is chosen comes back as an event with the number of the menu |
-| | `strays_theme.m` | The colours on the shell, the editor for them, and the cards of the form |
+| | `strays_theme.m` | The colours on the shell, the light and shade along its edge, the editor for the colours, and the cards of the form |
+| | `strays_plate.m` | A shader for the canvas: the grounds of panels, viewer and floating sidebar, with their shadows and the corners of macOS |
 | | `strays_folder.m` | The folders above the files, painted once as pictures: backs, papers and fronts |
 | | `strays_tty.m` | The line to the helper, reading and writing terminals, and the question before quitting |
 | | `strays_inside.h` | What the bridge's own files share |

@@ -202,6 +202,16 @@ A click in another app closes the picker, as with any popover, so a scripted run
 | A press outside, and one in another app | Only closes the menu. With freed memory overwritten, no crash in three runs of three menus |
 | Someone else using the Mac during a run | A press anywhere closes the menu, so a script may miss its choice: run it again |
 
+### The bar and the popovers on macOS 27 (2026-12-28, scripted, sample folders)
+
+| Check | Result |
+|---|---|
+| List, then grid, in the switch of the bar | Neither did anything: its frame was 0 points high. Both work now |
+| Emoji: search with keys sent to the window below, as macOS 27 does; a press on the best answer; down and Return | The search heard nothing, and the press did nothing. All work now |
+| The code of a colour in the editor of a theme, the same way | `3af` is taken |
+| The bar in light, dark, with Select on, beside a right panel, and gone in the viewer | Each button has its line, and none stays behind |
+| Real keys and a real mouse, accents of two keys, macOS 15 and 26 | Not tried |
+
 ### Every file, Media Only and names of spaces (2026-12-26, scripted, sample folders)
 
 | Check | Result |
@@ -323,6 +333,7 @@ films the welcome and `panelfilm` the live panel. `panel:PATH` takes a picture o
 one of the space on screen: look, opacity and noise of 1000, and its colours.
 `nextmenu:N>PATH` waits for the next menu, lights row N counting from 0 with the lines, takes a picture and chooses it; N of 99 is a press in another app, and without a PATH there is no picture.
 While a menu is open: `menushot:PATH`, `menutap:X/Y`, `menukey:CODE` and `menutype:TEXT`.
+`floatside` lets the sidebar float, `floatside:out` brings it out while the pointer allows it; with `newspace` it stays out.
 `plugin:ID` runs a plugin in the folder on screen, `plugin:ID@right` in that panel, `turnpane` and `turnpane:right` show or put away a panel, `endtab` closes the tab in front, `torun:KEY`, `pinrun:KEY` and `endrun:KEY` do what the rows in the sidebar do (`ttytext` lists the keys), and `ttytext` prints what the terminal shows.
 `compose:á` types as two keys would, `ctrlkey:CODE` and `optkey:CODE` press a key with Control or Option. `cmd:v` in the terminal pastes the text of `name:`, where `\n` is a new line.
 `STRAYS_DOTS` is a folder with a `.zshrc` for the test, so nothing is written in the history of the real shell. Give one always.

@@ -12,7 +12,7 @@ Keeps the translucent shell and the viewer of 1.3 (screenshots in [`ref/`](../re
 ## Sidebar
 
 - It is always open, or floats, by the button right beside the window buttons, which stays there also while the sidebar is away.
-- A floating one is a card over the panels, `SIDE_AROUND` from the edges of the window, with corners of `ROUND`, a rim and a shadow. It has the colours of the space from top to bottom, solid
+- A floating one is a card over the panels, `SIDE_AROUND` from the edges of the window, with a shadow and the corners of the window (`ROUND_SHELL`). It has the colours of the space from top to bottom, solid
   (`State.solid_shell`), as the shell cannot show through panels. It slides in from the left edge in 0.25 s, and the panels stay where they are. With Reduce Motion it is there at once.
 - The translucent material covers the whole window. The files lie on a rounded panel on top of it.
 - All Files; then pinned folders and groups, in the order people give them; a divider; Open folder, with the ones open for now; at the bottom one row
@@ -49,7 +49,7 @@ Keeps the translucent shell and the viewer of 1.3 (screenshots in [`ref/`](../re
 
 - The Trash at the left end, one emoji for each space in the middle, and a `+` at the right end.
 - A small green dot at the lower right corner of an emoji says that something is at work in that space, see the rows of terminals. It is never dimmed, and VoiceOver says it.
-- The one on screen has a light ground and its name beside it, the Trash too. The others are dimmed and show their name under the pointer.
+- The one on screen has a light ground and its name beside it, the Trash too. The others show their name under the pointer. The Trash is dimmed then, but an emoji never is: it would only look washed out.
   On a switch the name opens, the last one closes, and the rest glide to make room.
 - The Trash is like a space before the first one: a click or the back button goes there and forward returns. Its page only says what it is and how much it holds.
 - A click goes there, and so do Control-1 to Control-9, and the side buttons of the mouse over the sidebar. Over the files these go back and forward through the folders seen. Each space keeps its order, its place and its scroll.
@@ -76,6 +76,7 @@ Keeps the translucent shell and the viewer of 1.3 (screenshots in [`ref/`](../re
 
 ## Grid
 
+- The buttons of the bar are grey capsules with a hairline and a trace of shadow. What is on is a darker grey, in the switch between grid and list as in Media Only; Select turns blue.
 - Above it, native controls: search on the left; thumbnail size, grid or list, Media Only and Sort by on the right.
 - Media Only is lit while it is on, and only an icon in a narrow window. It belongs to the space. Without it every file shows; in the Trash it is greyed, as everything there always shows.
 - When it leaves a place empty, the page says how many files it hides, with Show All Files. A folder with nothing to show under it reads "No media".
@@ -143,7 +144,10 @@ Keeps the translucent shell and the viewer of 1.3 (screenshots in [`ref/`](../re
 
 ## Panels
 
-- The files are one panel, with the bar over them and the path under them. A right and a bottom one can lie around it. Each is `ROUND` with a rim, and between them 4 points of the shell show, with nothing in them.
+- The files are one panel, with the bar over them and the path under them. A right and a bottom one can lie around it. Each has the corners of a Mac window, 16 points with the same curve (`ROUND_SHELL`), and between them 4 points of the shell show, with nothing in them.
+- They lie on the shell: a thin rim, and only an accent of depth. A narrow, faint shadow, never on one another, a line of light inside the top, and a trace of shade inside the other edges. The viewer and the floating sidebar are the same. The bridge paints it all (`ui/plate.blood`, `bridge/strays_plate.m`).
+- Labels, messages and a row in the hand lie on plates too. Dark ones have the thin rim; pale ones have a see-through hairline and a small shadow instead, since a grey rim looks like dirt on a coloured shell.
+- The shell has its own along the edge of the window: a faint light on the line itself, most above, and a trace of shade inside it. Over a whole screen it has none.
 - A panel starts at 40 % of the room. Files keep 400 by 160 points, the right one 240, the bottom one 120. When the window shrinks the panels give way, and get their size back with the room.
 - On top of a panel: tabs with icon, name and an X, a `+` with every terminal plugin, for one more, and whatever else is not open yet, and an arrow that puts it away. Putting it away ends nothing. With little room only the tab in front has its X, and it is the last whose name is cut; the others show theirs under the pointer, over the end of the name.
 - At the end of the path a button for each panel shows it and puts it away.

@@ -467,6 +467,8 @@ pub struct State {
     /// The apps on this Mac that open folders, and the pictures of folders: every back, every front, and the papers.
     pub apps: Vec<str> = []
     pub folds: Vec<ui.ImageId> = []
+    /// The emoji of spaces and groups as pictures, see `faces.blood`.
+    pub faces: Vec<Face> = []
     /// The group or space whose name is being typed.
     pub naming: Naming = Naming {}
     /// The folders seen in this space before the one on screen, and those that Back left, the nearest last in both.
@@ -609,6 +611,9 @@ pub struct State {
     /// The rows as they were when the window was last drawn, and for the sidebar of a space that left.
     pub runs_seen: Vec<RunRow> = []
     pub pictured: Option<Vec<RunRow>> = .None
+
+    /// The bridge paints the grounds, see `plate.blood`. Where it cannot, the canvas does.
+    pub plated: bool = false
 
     pub viewing: bool = false
     /// The reader is open beside the files, and the file in it. That stays while the arrow keys are on a folder.

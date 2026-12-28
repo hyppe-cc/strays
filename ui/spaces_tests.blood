@@ -630,3 +630,11 @@ test "the form gets the keyboard however late it is drawn" {
         assert s.spaces[s.space].name == "Work"
     }
 }
+
+test "every emoji of a space or a group wants one picture, and none once it is there" {
+    let s = state(3)
+    assert s.faceless() == [s.space_emoji(0)]
+    let id = ui.ImageId.none()
+    s.faces.push(Face { emoji: s.space_emoji(0), row: id, side: id })
+    assert s.faceless().is_empty()
+}

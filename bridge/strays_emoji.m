@@ -104,8 +104,23 @@ static int answers(int i, NSArray<NSString *> *typed, NSString *whole) {
 // The search keeps the keyboard; the arrows it does not need move over the emoji.
 @interface StraysEmojiGrid : NSCollectionView
 @end
-@implementation StraysEmojiGrid
+@implementation StraysEmojiGrid {
+    NSIndexPath *_down;
+}
 - (BOOL)acceptsFirstResponder { return NO; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
+- (NSIndexPath *)under:(NSEvent *)e { return [self indexPathForItemAtPoint:[self convertPoint:e.locationInWindow fromView:nil]]; }
+// macOS only tells of a press on one that was not lit yet, and the best answer of a search always is.
+- (void)mouseDown:(NSEvent *)e {
+    _down = [self under:e];
+    if (_down) self.selectionIndexPaths = [NSSet setWithObject:_down];
+}
+- (void)mouseDragged:(NSEvent *)e {}
+- (void)mouseUp:(NSEvent *)e {
+    NSIndexPath *p = _down;
+    _down = nil;
+    if (p && [p isEqual:[self under:e]]) [self.delegate collectionView:self didSelectItemsAtIndexPaths:[NSSet setWithObject:p]];
+}
 @end
 
 @interface StraysEmoji : NSViewController <NSCollectionViewDataSource, NSCollectionViewDelegate, NSSearchFieldDelegate, NSPopoverDelegate>
@@ -216,7 +231,7 @@ static StraysEmoji *g_emoji;  // the one that shows
     head.name.stringValue = self.heads[(NSUInteger)p.section];
     return head;
 }
-// Only a click comes here: the arrows set the selection themselves.
+// Only a press comes here: the arrows set the selection themselves.
 - (void)collectionView:(NSCollectionView *)v didSelectItemsAtIndexPaths:(NSSet<NSIndexPath *> *)on { if (on.count) [self take:on.anyObject]; }
 
 - (void)take:(NSIndexPath *)p {
@@ -291,6 +306,7 @@ void strays_emoji_show(NSView *by, NSRect at, NSRectEdge edge, BOOL can_clear, v
     [e.pop showRelativeToRect:at ofView:by preferredEdge:edge];
     [e.view.window makeKeyWindow];
     [e.view.window makeFirstResponder:e.search];
+    strays_popover_keys(e.pop);
 }
 
 // Beside a rectangle of the window, in points from its top left. What is chosen comes as STRAYS_EV_EMOJI.

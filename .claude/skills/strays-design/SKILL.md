@@ -40,7 +40,7 @@ If nothing there fits, first try the nearest one. Only then add a name, with a c
   **Everything has to work in both**: white is only for what lies on `BLUE` or over a picture.
 - In native code ask `strays_shell_light()`. The window has the matching appearance, so controls and popovers follow by themselves; for a grey of our own use `by_look`.
 
-- What floats (tooltips, messages) uses `float_style(v, k, round)`: `k.ground` with a `k.rim`. No grey boxes, and no shadow in the canvas unless it is in the hand.
+- What floats (tooltips, messages) has `bare_style(v, k, round)` and `float_plate` on it when its size is known, else `float_style`. No grey boxes, and no shadow in the canvas unless it is in the hand.
 - The sidebar has no ground of its own: the material of macOS and the theme show through it.
 
 ## What lights up
@@ -54,7 +54,10 @@ If nothing there fits, first try the nearest one. Only then add a name, with a c
 
 ## Shape and room
 
-- Corners: `ROUND` 12 for the panel and what floats, `ROUND_CARD` 10, `ROUND_ROW` 8, `ROUND_PART` 6 for what lies in a row.
+- What lies on the shell gets its ground from `plate` in `ui/plate.blood`, never from a `bg` with round corners: the canvas and macOS mix half-clear
+  pixels differently, and a pale edge over the shell comes out as a white sliver. A plate has the shadow, the rim and the exact curve of a Mac window.
+- An emoji on the shell is drawn with `s.draw_face`, never as text and never with an opacity, for the same reason.
+- Corners: `ROUND_SHELL` 16 for the panels, the viewer and the floating sidebar, the same as a Mac window, `ROUND` 12 for what floats, `ROUND_CARD` 10, `ROUND_ROW` 8, `ROUND_PART` 6 for what lies in a row.
   What is inside is less round than what is around it. Buttons with one icon over a picture are circles.
 - Rows: 28 points in a menu and in the tree of a project, 32 in the sidebar, 38 in the menu of the `+`, 44 in the list with pictures.
 - Icons have a fixed column of 22 points, 8 before the text, so all names start on one line. 15 to 16 points, medium weight, one tone.
@@ -83,8 +86,10 @@ If nothing there fits, first try the nearest one. Only then add a name, with a c
 
 ## Native controls
 
-- The bar above the files is AppKit. Give it `strays_font(YES)` for what is pressed and `strays_font(NO)` for the rest, and white instead of the accent.
-  A switch alone on the panel needs a grey when lit in a light space: white there does not show.
+- The bar above the files is AppKit. Give it `strays_font(YES)` for what is pressed and `strays_font(NO)` for the rest, and grey instead of the accent
+  for what is on, a dark one in a light space: white there does not show. Under each button lies a `StraysBarPlate`, a hairline and a trace of shadow.
+- A control made empty and filled later gets its height only then: on macOS 27 it is 0 before, and no press finds it.
+- A popover with something to type in calls `strays_popover_keys`, or the canvas takes its keys.
 - The live panel and the popovers (emoji, themes) follow the material of macOS on purpose, see D-71, D-80 and D-84. Their sizes of text are the same as here.
 - The welcome has a look of its own.
 

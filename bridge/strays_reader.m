@@ -266,7 +266,7 @@ static void make_text(void) {
     g_scroll.hidden = YES;
     g_scroll.drawsBackground = NO;
     // It ends at the round corners of its panel.
-    g_scroll.layer.cornerRadius = 11;
+    g_scroll.layer.cornerRadius = SHELL_ROUND;
     g_scroll.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
     g_scroll.layer.masksToBounds = YES;
     g_scroll.hasVerticalScroller = g_scroll.hasHorizontalScroller = YES;

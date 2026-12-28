@@ -101,7 +101,9 @@ void strays_dev_key(uint64_t host, const uint8_t *chars, uint64_t len, uint32_t 
     if ((mods & 33) && !code && s.length == 1) for (int i = 0; i < (int)sizeof keys - 1; i++) if (keys[i] && keys[i] == [s characterAtIndex:0]) code = (uint32_t)i;
     // The named keys carry a letter of their own.
     if (code == 121) s = @"\uF72D"; else if (code == 124) s = @"\uF703"; else if (code == 125) s = @"\uF701"; else if (code == 36) s = @"\r";
-    if (!mods && !code && [win.firstResponder isKindOfClass:NSTextView.class]) {
+    // While one of the popovers shows, its keys come from the window below, as macOS sends them.
+    if ((host == 2 || host == 3) && win.parentWindow) win = win.parentWindow;
+    else if (!mods && !code && [win.firstResponder isKindOfClass:NSTextView.class]) {
         [(NSTextView *)win.firstResponder insertText:s replacementRange:NSMakeRange(NSNotFound, 0)];
         return;
     }

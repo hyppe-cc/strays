@@ -53,13 +53,23 @@ fn draw_viewer(s: State, mut v: ui.View<Msg>, k: Tone) {
     // comes with it. The preview window does that by itself.
     let fades = !s.alone && s.calm
     let part = s.sheer()
-    let outer = v.style(if s.alone { ui.Style { bg: .Some(rgb(k.ground)) } } else if fades { ui.Style { radius: ROUND, squircle: true, clip_children: true, fade_enter: true, blocks_input: !s.closing, opacity: if s.closing { 0.0 } else { 1.0 }, transition: .Curve(SOFT) } } else { ui.Style { radius: ROUND, squircle: true, clip_children: true, blocks_input: !s.closing, transition: .Snap } })
+    let outer = v.style(if s.alone { ui.Style { bg: .Some(rgb(k.ground)) } } else if fades { ui.Style { radius: ROUND_SHELL, squircle: true, clip_children: true, fade_enter: true, blocks_input: !s.closing, opacity: if s.closing { 0.0 } else { 1.0 }, transition: .Curve(SOFT) } } else { ui.Style { radius: ROUND_SHELL, squircle: true, clip_children: true, blocks_input: !s.closing, transition: .Snap } })
     // On its way out it is gone already for whoever presses: at 0 the toolkit lets every click through, and only shows it fading.
     let around = if s.alone || fades { ui.Style {} } else if s.closing { ui.Style { opacity: 0.0, blocks_input: false, transition: .Curve(ui.motion.SNAP.exit) } } else { ui.Style { opacity: part, transition: .Snap } }
     let held = some && s.is_held()
+    // Not in the viewer, which would cut off its shadow.
+    if s.plated && !s.alone {
+        let look = if fades { ui.Style { fade_enter: true, opacity: if s.closing { 0.0 } else { 1.0 }, transition: .Curve(SOFT) } } else { around }
+        v.stack("plate", ui.Box { h: .Fill, style: v.style(ui.Style { blocks_input: false, ..look }) }) { mut v =>
+            let whole = ui.Rect { x: 0.0, y: 0.0, w: s.win_w - s.side_w() - EDGE, h: s.win_h - 2.0 * EDGE }
+            plate(mut v, .Shade, whole, k.ground, k.rim)
+            plate(mut v, .Panel, whole, k.ground, k.rim)
+            plate(mut v, .Inset, whole, k.ground, k.rim)
+        }
+    }
     v.stack("viewer", ui.Box { h: .Fill, style: outer }) { mut v =>
         if !s.closing { viewer_keys(s, mut v) }
-        if !s.alone { v.rect("ground", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(k.ground)), radius: ROUND, squircle: true, ..around }) }) }
+        if !s.alone && !s.plated { v.rect("ground", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(k.ground)), radius: ROUND_SHELL, squircle: true, ..around }) }) }
         // The picture lies under what surrounds it and has its own way in. A PDF goes by itself, over this and in another size.
         if some && !held && !(s.closing && s.is_pdf_open()) { viewer_picture(s, mut v, k) }
         v.col("face", ui.Box { h: .Fill, style: v.style(around) }) { mut v =>

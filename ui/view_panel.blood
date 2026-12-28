@@ -9,9 +9,6 @@ priv const MARK_LONG: f32 = 36.0
 priv const MARK_WIDE: f32 = 4.0
 priv const CORNER_DOT: f32 = 8.0
 
-/// The ground of every panel, with a thin rim: between them the shell shows.
-fn panel_style(mut v: ui.View<Msg>, k: Tone) -> ui.StyleId { v.style(ui.Style { bg: .Some(rgb(k.ground)), border_w: 1.0, border: .Some(rgb(k.rim)), radius: ROUND, squircle: true, clip_children: true }) }
-
 /// Lays something at a place of the window. Nothing around it takes a click.
 /// `from` is where the panels start, see `State.side_w`.
 fn placed(mut v: ui.View<Msg>, key: str, from: f32, at: ui.Rect, body: |mut ui.View<Msg>| -> ()) {
@@ -26,7 +23,9 @@ fn panel_name(side: Side) -> str { if side is .Right { "right" } else { "bottom"
 /// A panel that slides out, under all others. What was on it goes along, and nothing on it does anything any more.
 fn draw_leaving(s: State, mut v: ui.View<Msg>, k: Tone, side: Side) {
     let at = s.leaving(side)
-    if at.w > 0.0 { placed(mut v, "leaves ${panel_name(side)}", s.side_w(), at) { mut v => v.col("panel", ui.Box { w: px(at.w), h: px(at.h), style: panel_style(mut v, k) }) { mut v =>
+    if at.w > 0.0 { placed(mut v, "leaves ${panel_name(side)}", s.side_w(), at) { mut v =>
+        s.lay_plate(mut v, k, s.side_w(), at)
+        v.col("panel", ui.Box { w: px(at.w), h: px(at.h), style: s.panel_style(mut v, k) }) { mut v =>
         let n: u64 = if side is .Right { 0 } else { 1 }
         v.stack("head", ui.Box { h: px(PANEL_HEAD) }) { mut v =>
             v.col("under", ui.Box { h: .Fill, justify: .End }) { mut v => v.rect("line", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(rgb(k.mix(k.ground, 0.09))) }) }) }
@@ -51,7 +50,8 @@ fn draw_panel(s: State, mut v: ui.View<Msg>, k: Tone, side: Side, at: ui.Rect) {
     if !s.stands(side) || at.w <= 0.0 { return }
     let front = s.front(side)
     placed(mut v, panel_name(side), s.side_w(), at) { mut v =>
-        v.col("panel", ui.Box { w: px(at.w), h: px(at.h), style: panel_style(mut v, k) }) { mut v =>
+        s.lay_plate(mut v, k, s.side_w(), at)
+        v.col("panel", ui.Box { w: px(at.w), h: px(at.h), style: s.panel_style(mut v, k) }) { mut v =>
             draw_tabs(s, mut v, k, side, at, front)
             let .Some(tab) = front else { draw_ready(s, mut v, k, at); return }
             v.stack("page", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
@@ -69,7 +69,7 @@ fn draw_panel(s: State, mut v: ui.View<Msg>, k: Tone, side: Side, at: ui.Rect) {
     }
     // Pulled so far that it would be put away.
     if s.panels.held is .Some(g) { if g.put == (Put.Away { side }) {
-        placed(mut v, "away ${panel_name(side)}", s.side_w(), at) { mut v => v.rect("shade", ui.Box { w: px(at.w), h: px(at.h), style: v.style(ui.Style { bg: .Some(rgb(k.ground, 0.7)), radius: ROUND, squircle: true, blocks_input: false, fade_enter: true, transition: .Curve(QUICK) }) }) }
+        placed(mut v, "away ${panel_name(side)}", s.side_w(), at) { mut v => v.rect("shade", ui.Box { w: px(at.w), h: px(at.h), style: v.style(ui.Style { bg: .Some(rgb(k.ground, 0.7)), radius: ROUND_SHELL, squircle: true, blocks_input: false, fade_enter: true, transition: .Curve(QUICK) }) }) }
     } }
 }
 
@@ -234,7 +234,7 @@ fn draw_lit(s: State, mut v: ui.View<Msg>) {
     // From one place to another it glides.
     let at = ui.Rect { x: v.spring("lit x", to.x, ui.motion.GLIDE), y: v.spring("lit y", to.y, ui.motion.GLIDE), w: std.num.max<f32>(v.spring("lit w", to.w, ui.motion.GLIDE), 1.0), h: std.num.max<f32>(v.spring("lit h", to.h, ui.motion.GLIDE), 1.0) }
     placed(mut v, "lit", s.side_w(), at) { mut v =>
-        v.rect("area", ui.Box { w: px(at.w), h: px(at.h), style: v.style(ui.Style { bg: .Some(rgb(BLUE, 0.1)), border_w: 1.5, border: .Some(rgb(BLUE, 0.9)), radius: ROUND, squircle: true, blocks_input: false, fade_enter: true, transition: .Curve(QUICK) }) })
+        v.rect("area", ui.Box { w: px(at.w), h: px(at.h), style: v.style(ui.Style { bg: .Some(rgb(BLUE, 0.1)), border_w: 1.5, border: .Some(rgb(BLUE, 0.9)), radius: ROUND_SHELL, squircle: true, blocks_input: false, fade_enter: true, transition: .Curve(QUICK) }) })
     }
 }
 

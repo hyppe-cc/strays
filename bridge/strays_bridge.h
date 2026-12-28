@@ -159,8 +159,12 @@ uint64_t strays_ask_name(const uint8_t *title, uint64_t title_len, const uint8_t
 // A folder above the files, in the same way and in three parts: 0 its back, 1 the papers in it, 2 its front.
 void     strays_folder(uint8_t *out, uint64_t len, uint32_t w, uint32_t h, uint32_t part, uint32_t hue);
 void     strays_cards(uint8_t *out, uint64_t len, uint32_t w, uint32_t h);
+// An emoji of `size` points in a square of `w` pixels, for on the shell.
+void     strays_emoji_face(const uint8_t *face, uint64_t face_len, uint8_t *out, uint64_t len, uint32_t w, float size);
 // Gives the keyboard to the canvas, from the search field for one.
 void     strays_focus_canvas(uint64_t host);
+// Teaches the canvas of a window to paint grounds with a shadow and the corners of macOS, see strays_plate.m. 0 when it cannot.
+uint32_t strays_plates(uint64_t host);
 // The colours on the translucent shell, as 0xRRGGBB from top to bottom, three at most; without any only the material shows.
 // `light` makes that material light, for dark words.
 void     strays_shell(uint64_t host, const uint32_t *colors, uint64_t n, float strength, float noise, uint32_t light);

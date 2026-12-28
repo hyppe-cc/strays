@@ -44,11 +44,13 @@ pub fn draw(win: Win, s: State, mut v: ui.View<Msg>) {
             // The shell shows between the panels, so nothing here has a ground.
             v.stack("body", ui.Box { w: px(std.num.max<f32>(w - s.side_w() - EDGE, 0.0)), h: .Fill }) { mut v =>
                 if !open || s.opening {
+                    s.shade_panels(mut v, k, .Shade, s.side_w(), lay)
                     draw_leaving(s, mut v, k, .Right)
                     draw_leaving(s, mut v, k, .Bottom)
-                    placed(mut v, "main", s.side_w(), lay.main) { mut v => draw_files(s, mut v, k, g, lay.main, s.files_w(w, h)) }
+                    placed(mut v, "main", s.side_w(), lay.main) { mut v => s.lay_plate(mut v, k, s.side_w(), lay.main); draw_files(s, mut v, k, g, lay.main, s.files_w(w, h)) }
                     draw_panel(s, mut v, k, .Right, lay.right)
                     draw_panel(s, mut v, k, .Bottom, lay.bottom)
+                    v.stack("inset", ui.Box { h: .Fill, style: v.style(ui.Style { blocks_input: false }) }) { mut v => s.shade_panels(mut v, k, .Inset, s.side_w(), lay) }
                 }
                 if !s.in_sight() {
                     draw_lit(s, mut v)
@@ -136,7 +138,7 @@ fn thin_part(mut v: ui.View<Msg>, k: Tone, key: str, name: str, w: f32, on: bool
 
 /// The panel that is always there: the bar, the files, and the path under them.
 priv fn draw_files(s: State, mut v: ui.View<Msg>, k: Tone, g: Grid, at: ui.Rect, wide: f32) {
-    v.col("files", ui.Box { w: px(at.w), h: px(at.h), style: panel_style(mut v, k) }) { mut v =>
+    v.col("files", ui.Box { w: px(at.w), h: px(at.h), style: s.panel_style(mut v, k) }) { mut v =>
         // The native bar lies here. What is left of it moves the window.
         if s.thin() { draw_thin_bar(s, mut v, k, wide) } else { v.spacer("bar", .Fill, px(BAR_H)) }
         if s.has_notice() { draw_notice(s, mut v, k) }
@@ -240,7 +242,12 @@ priv fn draw_sidebar(s: State, mut v: ui.View<Msg>, k: Tone) {
 priv fn draw_side_card(s: State, mut v: ui.View<Msg>, k: Tone) {
     let (top, end) = s.solid_shell()
     v.col("card at", ui.Box { h: .Fill, pad: ui.Insets.xy(SIDE_AROUND, SIDE_AROUND) }) { mut v =>
-        v.rect("card", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(top), to: rgb(end), vertical: true }), border_w: 1.0, border: .Some(rgb(k.mix(top, 0.16))), radius: ROUND, squircle: true, shadow_blur: 14.0, shadow_dy: 2.0, shadow_alpha: 0.35 }) })
+        if s.plated {
+            let at = ui.Rect { x: SIDE_AROUND, y: SIDE_AROUND, w: SIDE_W - 2.0 * SIDE_AROUND, h: s.win_h - 2.0 * SIDE_AROUND }
+            plate(mut v, .Lift, at, top, end)
+            plate(mut v, .Card, at, top, end)
+            v.rect("card", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { radius: ROUND_SHELL }) })
+        } else { v.rect("card", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(top), to: rgb(end), vertical: true }), border_w: 1.0, border: .Some(rgb(k.mix(top, 0.16))), radius: ROUND_SHELL, squircle: true, shadow_blur: 14.0, shadow_dy: 2.0, shadow_alpha: 0.35 }) }) }
         // What is under it hears nothing.
         v.on_input { move e => match e.kind { .Move | .Leave => .Pass, _ => .Take } }
     }
@@ -344,15 +351,16 @@ priv fn space_tip(s: State, mut v: ui.View<Msg>, k: Tone, mid: f32, name: str) {
     let left = std.num.clamp<f32>(mid - w / 2.0, SIDE_PAD, std.num.max<f32>(SIDE_W - SIDE_PAD - w, SIDE_PAD))
     v.col("tip", ui.Box { h: .Fill, pad: ui.Insets { left, top: spaces_top(s.win_h) - 27.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false, fade_enter: true, opacity_window: ui.OpacityWindow { start: 0.8, end: 1.0 }, transition: .Curve(ui.motion.DRIFT.exit) }) }) { mut v =>
         v.decorative()
-        v.row("label", ui.Box { w: px(w), h: px(24.0), align: .Center, justify: .Center, style: float_style(mut v, k, ROUND_ROW) }) { mut v =>
+        v.row("label", ui.Box { w: px(w), h: px(24.0), align: .Center, justify: .Center, style: bare_style(mut v, k, ROUND_ROW) }) { mut v =>
+            float_plate(mut v, k, w, 24.0, ROUND_ROW)
             v.text("name", name, v.style(ui.Style { overlay: true, color: .Some(rgb(k.ink)), font }))
         }
     }
 }
 
 /// An emoji in the middle of a space of `w` by `h`.
-fn draw_emoji(mut v: ui.View<Msg>, emoji: str, w: f32, h: f32, size: f32, alpha: f32) {
-    v.col("emoji", ui.Box { w: px(w), h: px(h), align: .Center, justify: .Center, style: v.style(ui.Style { opacity: alpha, blocks_input: false }) }) { mut v =>
+fn draw_emoji(mut v: ui.View<Msg>, emoji: str, w: f32, h: f32, size: f32) {
+    v.col("emoji", ui.Box { w: px(w), h: px(h), align: .Center, justify: .Center, style: v.style(ui.Style { blocks_input: false }) }) { mut v =>
         v.text("face", emoji, v.style(ui.Style { color: .Some(rgb(WHITE)), font: ui.Font.sized(size, ui.FACE_REGULAR) }))
     }
 }
@@ -368,9 +376,11 @@ priv fn draw_held(s: State, mut v: ui.View<Msg>, k: Tone, slot: Option<Slot>, sc
     if s.run_row(s.held_row) is .Some(r) { name = r.full(); icon = r.icon.clone() }
     let y = std.num.clamp<f32>(s.drag_y - SIDE_ROW / 2.0, 0.0, s.win_h - SIDE_ROW)
     v.col("hand", ui.Box { h: .Fill, pad: ui.Insets { left: SIDE_PAD + 26.0, top: y, right: 0.0, bottom: 0.0 }, style: free }) { mut v =>
-        let card = held_style(mut v, k)
-        v.row("card", ui.Box { h: px(SIDE_ROW), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: card }) { mut v =>
-            if emoji.is_empty() { v.system_symbol("icon", icon, SIDE_ICON, 15.0, 1u8, tint(rgb(k.ink))) } else { draw_emoji(mut v, emoji, SIDE_ICON, SIDE_ICON, 15.0, 1.0) }
+        let card = if k.plated { v.style(ui.Style { radius: ROUND_ROW, blocks_input: false }) } else { held_style(mut v, k) }
+        let wide = SIDE_W - SIDE_PAD - 26.0
+        v.row("card", ui.Box { w: px(wide), h: px(SIDE_ROW), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: card }) { mut v =>
+            float_plate(mut v, k, wide, SIDE_ROW, ROUND_ROW, true)
+            if emoji.is_empty() { v.system_symbol("icon", icon, SIDE_ICON, 15.0, 1u8, tint(rgb(k.ink))) } else { draw_emoji(mut v, emoji, SIDE_ICON, SIDE_ICON, FACE_SIDE) }
             v.text_box("label", name, .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(k.ink)), font: BODY }))
         }
     }
@@ -400,18 +410,18 @@ priv fn side_piece(s: State, mut v: ui.View<Msg>, what: SideWhat, open: Vec<f32>
     // The row that what is in the hand would join: a group, or the one it would make a group with.
     let into = if slot is .Some(to) { if what is .Group { at } { to.group == s.groups[at].id } else { !to.onto.is_empty() && to.onto == s.side_key(what) } } else { false }
     match what {
-        .All => side_row(mut v, s.ink(), "row", tr(s.lang, .AllFiles), "square.grid.2x2", s.total, s.place().is_empty(), .Go { folder: "" })
+        .All => side_row(s, mut v, s.ink(), "row", tr(s.lang, .AllFiles), "square.grid.2x2", s.total, s.place().is_empty(), .Go { folder: "" })
         .Group { at } => {
             let id = s.groups[at].id
             let real = s.groups[at].path.clone()
             let on = id == HOME && s.from_home() || !real.is_empty() && s.stand() == real || s.in_group == id
-            side_row(mut v, s.ink(), "row", s.group_name(at), group_icon(s.groups[at]), 0, on, if id == HOME { .Go { folder: s.home.clone() } } else if real.is_empty() { .OpenGroup { id } } else { .Go { folder: real.clone() } }
+            side_row(s, mut v, s.ink(), "row", s.group_name(at), group_icon(s.groups[at]), 0, on, if id == HOME { .Go { folder: s.home.clone() } } else if real.is_empty() { .OpenGroup { id } } else { .Go { folder: real.clone() } }
                 false, false, .None, SideMore { fold: .Some((.Fold { id }, open[at], tr(s.lang, if s.groups[at].shut { .Unfold } else { .Fold }))), hold: s.side_key(what), held: s.held_row == s.side_key(what), moved: s.dragging, into, emoji: s.groups[at].emoji.clone(), named: id, done: tr(s.lang, .Done), typing: if s.names(.Group { id }) { .Some(s.naming.field.clone()) } else { .None } })
         }
         .Folder { at } => folder_row(s, mut v, at, into)
         .Step { at, step } => {
             let path = s.folders[at].steps[step].clone()
-            side_row(mut v, s.ink(), "row", s.place_name(path), "folder", 0, s.on_step(at) == .Some(step) && s.lit_run() == 0, .Go { folder: path.clone() }
+            side_row(s, mut v, s.ink(), "row", s.place_name(path), "folder", 0, s.on_step(at) == .Some(step) && s.lit_run() == 0, .Go { folder: path.clone() }
                 false, false, .None, SideMore { moved: s.dragging, deep: if s.group_in(s.folders[at].path) != 0 { 2 } else { 1 } })
         }
         .Run { at } => run_row(s, mut v, at, into)
@@ -427,7 +437,7 @@ priv fn side_piece(s: State, mut v: ui.View<Msg>, what: SideWhat, open: Vec<f32>
                 }
             }
         }
-        .Add => side_row(mut v, s.ink(), "row", tr(s.lang, .OpenFolder), "plus", 0, false, .PickFolder)
+        .Add => side_row(s, mut v, s.ink(), "row", tr(s.lang, .OpenFolder), "plus", 0, false, .PickFolder)
     }
 }
 
@@ -438,7 +448,7 @@ priv fn folder_row(s: State, mut v: ui.View<Msg>, i: u64, into: bool) {
     let temp = s.folders[i].temp
     let id = v.scope_id().child("row")
     let over = temp && v.hover_within(id)
-    side_row(mut v, s.ink(), "row", s.folders[i].name, s.folders[i].icon, s.folders[i].count, on, .Go { folder: path.clone() }, s.folders[i].hide || s.folders[i].ask, s.folders[i].live
+    side_row(s, mut v, s.ink(), "row", s.folders[i].name, s.folders[i].icon, s.folders[i].count, on, .Go { folder: path.clone() }, s.folders[i].hide || s.folders[i].ask, s.folders[i].live
         if over { .Some(RowTools { pin: .Pin { path: path.clone() }, pin_name: tr(s.lang, .Pin), pin_icon: "pin", close: .CloseFolder { path: path.clone() }, close_name: tr(s.lang, .CloseFolder) }) } else { .None }
         SideMore { hold: path.clone(), held: s.held_row == path, moved: s.dragging, deep: if s.group_in(path) != 0 { 1 } else { 0 }, into
             fold: if s.folders[i].steps.is_empty() { .None } else { .Some((.FoldFolder { path: path.clone() }, if s.folders[i].open { 1.0 } else { 0.0 }, tr(s.lang, if s.folders[i].open { .Fold } else { .Unfold }))) } })
@@ -449,7 +459,7 @@ priv fn run_row(s: State, mut v: ui.View<Msg>, at: u64, into: bool) {
     let r = s.runs()[at].clone()
     let over = !s.dragging && v.hover_within(v.scope_id().child("row"))
     let pinned = r.pin != 0
-    side_row(mut v, s.ink(), "row", r.full(), r.icon, 0, r.lit, .ToRun { key: r.key.clone() }, false, r.busy
+    side_row(s, mut v, s.ink(), "row", r.full(), r.icon, 0, r.lit, .ToRun { key: r.key.clone() }, false, r.busy
         if over { .Some(RowTools {
             pin: .PinRow { key: r.key.clone(), on: !pinned }, pin_name: tr(s.lang, if pinned { .Unpin } else { .Pin }), pin_icon: if pinned { "pin.slash" } else { "pin" }
             // One where nothing runs has nothing to end.
@@ -488,7 +498,7 @@ priv struct SideMore {
 }
 
 /// One place to go. `temp` has the buttons of one that is there for now, while the pointer is on it.
-priv fn side_row(mut v: ui.View<Msg>, ink: u32, key: str, label: str, icon: str, count: u64, on: bool, move msg: Msg, guarded: bool = false, live: bool = false, temp: Option<RowTools> = .None, more: SideMore = SideMore {}) {
+priv fn side_row(s: State, mut v: ui.View<Msg>, ink: u32, key: str, label: str, icon: str, count: u64, on: bool, move msg: Msg, guarded: bool = false, live: bool = false, temp: Option<RowTools> = .None, more: SideMore = SideMore {}) {
     let id = v.scope_id().child(key)
     let words = if on { rgb(ink) } else { rgb(ink, if more.faint { 0.5 } else { 0.86 }) }
     let row = if more.typing.is_some() { typing_style(mut v, ink) } else { v.style(ui.Style {
@@ -508,7 +518,7 @@ priv fn side_row(mut v: ui.View<Msg>, ink: u32, key: str, label: str, icon: str,
                 .Cancel => .Some(.LetGo)
             } }
         }
-        if more.emoji.is_empty() { v.system_symbol("icon", icon, SIDE_ICON, 15.0, 1u8, tint(words)) } else { draw_emoji(mut v, more.emoji, SIDE_ICON, SIDE_ICON, 15.0, 1.0) }
+        if more.emoji.is_empty() { v.system_symbol("icon", icon, SIDE_ICON, 15.0, 1u8, tint(words)) } else { s.draw_face(mut v, more.emoji, SIDE_ICON, SIDE_ICON, FACE_SIDE) }
         // One line: what does not fit is left out of the middle.
         let taken = 18.0 + 8.0 + SIDE_ICON + more.deep.to_f32() * INDENT + if more.fold.is_some() { 26.0 } else { 0.0 } + if temp.is_some() { 48.0 } else { 0.0 } + if live { 16.0 } else { 0.0 } + if guarded { 21.0 } else { 0.0 }
         let font = if on { STRONG } else { BODY }
@@ -592,7 +602,8 @@ priv fn tip(mut v: ui.View<Msg>, k: Tone, name: str, last: bool) {
     // Under the button, over everything else.
     v.col("tip", ui.Box { w: px(30.0), h: px(62.0), align: if last { .End } else { .Center }, pad: ui.Insets { left: 0.0, top: 36.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false, fade_enter: true, opacity_window: ui.OpacityWindow { start: 0.8, end: 1.0 }, transition: .Curve(ui.motion.DRIFT.exit) }) }) { mut v =>
         v.decorative()
-        v.row("label", ui.Box { w: px(w), h: px(24.0), align: .Center, justify: .Center, style: float_style(mut v, k, ROUND_ROW) }) { mut v =>
+        v.row("label", ui.Box { w: px(w), h: px(24.0), align: .Center, justify: .Center, style: bare_style(mut v, k, ROUND_ROW) }) { mut v =>
+            float_plate(mut v, k, w, 24.0, ROUND_ROW)
             v.text("name", name, v.style(ui.Style { overlay: true, color: .Some(rgb(k.ink)), font }))
         }
     }
@@ -603,7 +614,8 @@ fn tip_above(mut v: ui.View<Msg>, k: Tone, name: str, w: f32) {
     let font = NOTE
     v.col("tip", ui.Box { w: px(w), h: px(24.0), align: .Center, style: v.style(ui.Style { overlay: true, blocks_input: false, fade_enter: true, opacity_window: ui.OpacityWindow { start: 0.8, end: 1.0 }, transition: .Curve(ui.motion.DRIFT.exit) }) }) { mut v =>
         v.decorative()
-        v.row("label", ui.Box { w: px(v.measure_text(name, font) + 18.0), h: px(24.0), align: .Center, justify: .Center, style: float_style(mut v, k, ROUND_ROW) }) { mut v =>
+        v.row("label", ui.Box { w: px(v.measure_text(name, font) + 18.0), h: px(24.0), align: .Center, justify: .Center, style: bare_style(mut v, k, ROUND_ROW) }) { mut v =>
+            float_plate(mut v, k, v.measure_text(name, font) + 18.0, 24.0, ROUND_ROW)
             v.text("name", name, v.style(ui.Style { overlay: true, color: .Some(rgb(k.ink)), font }))
         }
     }
@@ -628,14 +640,18 @@ fn draw_toast(s: State, mut v: ui.View<Msg>, k: Tone, w: f32) {
     if s.toast.text.is_empty() { return }
     let font = BODY
     v.col("toast", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.all(18.0), style: v.style(ui.Style { overlay: true, blocks_input: false, fade_enter: true, fade_exit: true, enter_dy: 16.0, transition: .Curve(SOFT) }) }) { mut v =>
-        let card = float_style(mut v, k, ROUND)
         let room = std.num.min<f32>(380.0, w - if s.toast.undo { 150.0 } else { 64.0 })
         // Thin files are too narrow for most messages, so there they have more than one line.
         let tall = room < 380.0 && v.measure_text(s.toast.text, font) > room
         let edge: f32 = if tall { 10.0 } else { 0.0 }
-        v.row("card", ui.Box { w: .Hug, h: if tall { .Hug } else { px(38.0) }, gap: 12.0, align: .Center, pad: ui.Insets { left: 14.0, top: edge, right: if s.toast.undo { 6.0 } else { 14.0 }, bottom: edge }, style: card }) { mut v =>
+        let said = if tall { "" } else { fit_name(mut v, s.toast.text, font, room) }
+        // Of one line its size is known before it is laid out.
+        let wide = 14.0 + v.measure_text(said, font) + if s.toast.undo { 12.0 + v.measure_text(tr(s.lang, .Undo), STRONG) + 20.0 + 6.0 } else { 14.0 }
+        let card = if tall { float_style(mut v, k, ROUND) } else { bare_style(mut v, k, ROUND) }
+        v.row("card", ui.Box { w: if tall { .Hug } else { px(wide) }, h: if tall { .Hug } else { px(38.0) }, gap: 12.0, align: .Center, pad: ui.Insets { left: 14.0, top: edge, right: if s.toast.undo { 6.0 } else { 14.0 }, bottom: edge }, style: card }) { mut v =>
+            if !tall { float_plate(mut v, k, wide, 38.0, ROUND) }
             let ink = v.style(ui.Style { overlay: true, color: .Some(rgb(k.ink)), font })
-            if tall { v.text_box("what", s.toast.text, px(room), .Hug, ink) } else { v.text("what", fit_name(mut v, s.toast.text, font, room), ink) }
+            if tall { v.text_box("what", s.toast.text, px(room), .Hug, ink) } else { v.text("what", said, ink) }
             if s.toast.undo {
                 let st = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets.xy(10.0, 5.0), radius: ROUND_ROW, bg: .Some(rgb(k.lit(k.ground))), hover_bg: .Some(rgb(k.lit(k.ground, 1.8))), color: .Some(rgb(k.ink)), font: STRONG })
                 v.button_styled("undo", tr(s.lang, .Undo), st, .Undo)

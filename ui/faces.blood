@@ -1,0 +1,37 @@
+/// The emoji of spaces and groups, which lie on the shell. The canvas would draw their edges far too
+/// white there, so the bridge paints them as pictures, see `strays_emoji_face`. Until one is there, and on solid grounds, it is text.
+namespace strays
+
+/// In the row of spaces, smaller than a name so the row stays quiet, and beside a name.
+pub const FACE_ROW: f32 = 11.0
+pub const FACE_SIDE: f32 = 15.0
+
+/// One emoji, in the row and beside a name.
+@derive(Eq, Show) pub struct Face { pub emoji: str, pub row: ui.ImageId, pub side: ui.ImageId }
+
+/// The side of its picture, with room for emoji wider than their size.
+pub fn face_box(size: f32) -> f32 { size + 9.0 }
+
+/// Those that have no picture yet.
+pub fn State.faceless(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    let all: Vec<str> = [s.space_emoji(i) for i in 0..s.spaces.len()]
+    for g in s.groups { all.push(g.emoji.clone()) }
+    for e in all { if !e.is_empty() && !out.contains(e) && s.face_of(e) is .None { out.push(e.clone()) } }
+    out
+}
+fn State.face_of(s: State, emoji: str) -> Option<u64> {
+    for i in 0..s.faces.len() { if s.faces[i].emoji == emoji { return .Some(i) } }
+    .None
+}
+
+/// An emoji in the middle of a space of `w` by `h`, on the shell or on a sidebar that floats, which is solid.
+fn State.draw_face(s: State, mut v: ui.View<Msg>, emoji: str, w: f32, h: f32, size: f32) {
+    if !s.sidebar.floats { if s.face_of(emoji) is .Some(i) {
+        let side = face_box(size)
+        let id = if size == FACE_SIDE { s.faces[i].side } else { s.faces[i].row }
+        v.col("emoji", ui.Box { w: px(w), h: px(h), align: .Center, justify: .Center, style: v.style(ui.Style { blocks_input: false }) }) { mut v => v.image("face", ui.Size { w: side, h: side }, id) }
+        return
+    } }
+    draw_emoji(mut v, emoji, w, h, size)
+}

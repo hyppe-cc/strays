@@ -186,7 +186,7 @@ static CodePlace *code_place(uint32_t which) {
     box.wantsLayer = YES;
     box.hidden = YES;
     // It ends at the round corners of its panel.
-    box.layer.cornerRadius = 11;
+    box.layer.cornerRadius = SHELL_ROUND;
     box.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
     box.layer.masksToBounds = YES;
     StraysListingScroll *s = c->scroll = [[StraysListingScroll alloc] initWithFrame:box.bounds];

@@ -17,7 +17,7 @@ fn draw_new_space(s: State, mut v: ui.View<Msg>) {
         v.row("name", ui.Box { h: px(FORM_ROW), align: .Center, pad: ui.Insets { left: 7.0, top: 0.0, right: 6.0, bottom: 0.0 }, style: v.style(ui.Style { radius: ROUND_ROW, bg: .Some(veil(ink, 0.14)) }) }) { mut v =>
             v.stack("icon", ui.Box { w: px(24.0), h: px(24.0) }) { mut v =>
                 v.button_box("hit", tr(s.lang, .ChangeIcon), .Fill, .Fill, v.style(ui.Style { font: UNSEEN, radius: ROUND_PART, bg: .Some(veil(ink, 0.06)), hover_bg: .Some(veil(ink, 0.14)), pressed_bg: .Some(veil(ink, 0.2)) }), .PickIcon { what: .Space { id } })
-                if s.spaces[s.space].emoji.is_empty() { v.system_symbol("add", "plus.square.dashed", 24.0, 15.0, 1u8, tint(rgb(ink, 0.6))) } else { draw_emoji(mut v, s.spaces[s.space].emoji, 24.0, 24.0, 15.0, 1.0) }
+                if s.spaces[s.space].emoji.is_empty() { v.system_symbol("add", "plus.square.dashed", 24.0, 15.0, 1u8, tint(rgb(ink, 0.6))) } else { s.draw_face(mut v, s.spaces[s.space].emoji, 24.0, 24.0, FACE_SIDE) }
             }
             v.stack("text", ui.Box { h: .Fill }) { mut v =>
                 let font = BODY

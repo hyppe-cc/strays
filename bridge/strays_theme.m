@@ -10,6 +10,8 @@
 #include "strays_inside.h"
 
 enum { MOST = 3 };
+// The corners of a window of macOS 26 and later.
+static const CGFloat WINDOW_ROUND = 16;
 
 static NSColor *color_of(uint32_t c) { return [NSColor colorWithSRGBRed:(c >> 16 & 255) / 255.0 green:(c >> 8 & 255) / 255.0 blue:(c & 255) / 255.0 alpha:1]; }
 
@@ -39,6 +41,8 @@ static NSImage *grain(void) {
 @interface StraysTint : NSView
 @property CAGradientLayer *wash;
 @property CALayer *grain;
+@property CAShapeLayer *depth;
+@property CAGradientLayer *light;
 @property double last;
 @end
 @implementation StraysTint
@@ -56,14 +60,48 @@ static NSImage *grain(void) {
     self.grain.opacity = 0;
     [self.layer addSublayer:self.wash];
     [self.layer addSublayer:self.grain];
+    // Along the edge of the window: a little shade that falls inwards, and light on the line itself, most of it above.
+    self.depth = [CAShapeLayer layer];
+    self.depth.fillRule = kCAFillRuleEvenOdd;
+    self.depth.shadowOffset = CGSizeZero;
+    self.depth.shadowRadius = 2.5;
+    self.depth.shadowColor = NSColor.blackColor.CGColor;
+    self.light = [CAGradientLayer layer];
+    self.light.startPoint = CGPointMake(0, 1);
+    self.light.endPoint = CGPointMake(0, 0);
+    CALayer *line = [CALayer layer];
+    line.cornerRadius = WINDOW_ROUND;
+    line.cornerCurve = kCACornerCurveContinuous;
+    line.borderWidth = 1;
+    self.light.mask = line;
+    self.layer.masksToBounds = YES;
+    [self.layer addSublayer:self.depth];
+    [self.layer addSublayer:self.light];
+    [self lit:NO];
     return self;
 }
 - (void)layout {
     [super layout];
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    self.wash.frame = self.grain.frame = self.bounds;
+    self.wash.frame = self.grain.frame = self.depth.frame = self.light.frame = self.light.mask.frame = self.bounds;
+    // Over a whole screen it has no edge.
+    BOOL edge = !(self.window.styleMask & NSWindowStyleMaskFullScreen);
+    self.depth.hidden = self.light.hidden = !edge;
+    CGRect b = self.bounds;
+    if (edge && b.size.width > 2 * WINDOW_ROUND && b.size.height > 2 * WINDOW_ROUND) {
+        CGMutablePathRef p = CGPathCreateMutable();
+        CGPathAddRect(p, NULL, CGRectInset(b, -20, -20));
+        CGPathAddRoundedRect(p, NULL, b, WINDOW_ROUND, WINDOW_ROUND);
+        self.depth.path = p;
+        CGPathRelease(p);
+    }
     [CATransaction commit];
+}
+- (void)lit:(BOOL)pale {
+    self.depth.shadowOpacity = pale ? 0.05 : 0.12;
+    self.light.colors = @[(id)[NSColor colorWithWhite:1 alpha:pale ? 0.40 : 0.14].CGColor, (id)[NSColor colorWithWhite:1 alpha:pale ? 0.12 : 0.04].CGColor];
+    self.light.locations = @[@0, @0.35];
 }
 @end
 
@@ -99,6 +137,7 @@ void strays_shell(uint64_t host, const uint32_t *colors, uint64_t n, float stren
         g_light = light != 0;
         strays_window(host).appearance = [NSAppearance appearanceNamed:light ? NSAppearanceNameAqua : NSAppearanceNameDarkAqua];
         strays_pdf_tone();
+        strays_bar_tone();
         material.appearance = [NSAppearance appearanceNamed:light ? NSAppearanceNameVibrantLight : NSAppearanceNameVibrantDark];
 
         // From one space to another it fades. While the editor drags, it follows at once.
@@ -115,6 +154,7 @@ void strays_shell(uint64_t host, const uint32_t *colors, uint64_t n, float stren
             tint.wash.locations = n == 2 ? @[@0, @0.9, @1] : @[@0, @0.5, @1];
         }
         tint.wash.opacity = n ? strength : 0;
+        [tint lit:light != 0];
         g_tone = n && strength > 0.05f ? color_of(colors[0]) : nil;
         tint.grain.opacity = n ? noise * 0.3f : 0;
         [CATransaction commit];
@@ -162,6 +202,26 @@ void strays_cards(uint8_t *out, uint64_t len, uint32_t w, uint32_t h) {
             [NSGraphicsContext restoreGraphicsState];
         }
     });
+}
+
+// An emoji for the canvas to lay on the shell. The canvas keeps colours by their light, and macOS lays what is half clear by
+// their numbers, so its edges came out far too white. Here each colour is the one that ends up right.
+void strays_emoji_face(const uint8_t *face, uint64_t face_len, uint8_t *out, uint64_t len, uint32_t w, float size) {
+    if (len < (uint64_t)w * w * 4) return;
+    strays_paint(out, len, w, w, ^(double w, double h) {
+        NSAttributedString *say = [[NSAttributedString alloc] initWithString:strays_text(face, face_len) attributes:@{NSFontAttributeName: [NSFont systemFontOfSize:size]}];
+        NSSize z = say.size;
+        [say drawAtPoint:NSMakePoint((w - z.width) / 2, (h - z.height) / 2)];
+    });
+    for (uint8_t *p = out; p < out + (uint64_t)w * w * 4; p += 4) {
+        double a = p[3] / 255.0;
+        if (!p[3] || p[3] == 255) continue;
+        for (int k = 0; k < 3; k++) {
+            double c = p[k] / 255.0 * a;  // what macOS should find
+            double light = (c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)) / a;
+            p[k] = (uint8_t)lround(255 * MIN(1, light <= 0.0031308 ? light * 12.92 : 1.055 * pow(light, 1 / 2.4) - 0.055));
+        }
+    }
 }
 
 // ---- The editor ---------------------------------------------------------------------------
@@ -611,5 +671,6 @@ void strays_theme_edit(uint64_t host, float x, float y, float w, float h, const 
         [e.pop showRelativeToRect:NSMakeRect(x, root.flipped ? y : tall - y - h, w, h) ofView:root preferredEdge:edge];
         [e.view.window makeKeyWindow];
         [e.view.window makeFirstResponder:e.wheel];
+        strays_popover_keys(e.pop);
     }
 }

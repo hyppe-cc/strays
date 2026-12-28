@@ -51,7 +51,11 @@ void strays_menu_try(NSInteger i, BOOL take);
 // Pixels for the canvas, at twice the size that `draw` works in, from the lower left.
 void strays_paint(uint8_t *out, uint64_t len, uint32_t w, uint32_t h, void (^draw)(double w, double h));
 NSColor *strays_shell_color(void);
+// The corners of a panel inside its rim, see ROUND_SHELL in ui/style.blood.
+enum { SHELL_ROUND = 15 };
 BOOL strays_shell_light(void);  // everything is light, not only the shell
+void strays_popover_keys(NSPopover *pop);  // while it shows, what is typed goes to it
+void strays_bar_tone(void);  // after the look of the window changed
 void strays_pdf_tone(void);  // of the theme on the shell, or nil without one
 void strays_post(uint32_t kind, uint64_t a, uint64_t b, NSData *payload);  // from any thread
 BOOL strays_tty_leave(void);  // before quitting: nothing runs in a terminal, or the person said that it may end

@@ -43,12 +43,15 @@ const GREEN: u32 = 0x34c759
     /// What the pointer is on is lit with this, that much.
     pub glow: u32 = WHITE
     pub part: f32 = 0.14
+    /// The bridge paints grounds, see `plate.blood`.
+    pub plated: bool = false
 }
 
 pub fn State.tone(s: State) -> Tone {
     let shell = s.shell()
     let k = if shell.light { Tone { light: true, ground: 0xfbfafc, card: 0xefedf2, rim: 0xd9d6de, ink: 0x1b1a1e, dim: 0x67646e, red: 0xcf3229, glow: 0x000000, part: 0.08 } } else { Tone {} }
     if !shell.colors.is_empty() && shell.strength > 0.05 { k.glow = blend(shell.colors[0], if k.light { 0x000000 } else { WHITE }, if k.light { 0.2 } else { 0.45 }); k.part = 0.3 }
+    k.plated = s.plated
     k
 }
 /// A solid ground under the pointer, in the tone of the space, as in the menus. It is mixed as the eye sees it:
@@ -112,7 +115,10 @@ const MARK_HELD: f32 = 0.7
 
 // ---- Corners ------------------------------------------------------------------------------
 
-/// The panel, and what floats.
+/// What lies on the shell: the panels, the viewer and the floating sidebar. The same as a window of macOS, with the same
+/// curve, see `plate.blood`. The native views that end in the corners of a panel have 1 less, as `SHELL_ROUND` in the bridge.
+const ROUND_SHELL: f32 = 16.0
+/// What floats: menus, tooltips, messages.
 const ROUND: f32 = 12.0
 /// Tiles, folders and notices.
 const ROUND_CARD: f32 = 10.0
@@ -146,7 +152,7 @@ fn typing_field(mut v: ui.View<Msg>, ink: u32, font: ui.Font) -> ui.FieldSpec {
     ui.FieldSpec { h: px(20.0), font: .Some(font), style: v.style(ui.Style { pad: ui.Insets.xy(0.0, 0.0), color: .Some(rgb(ink)), caret_ink: .Some(rgb(ink)), bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), border: .Some(clear), font }) }
 }
 
-/// What floats over the files: the ground of the menus, with their rim.
+/// What floats over the files: the ground of the menus, with their rim. Of a known size it lies on a plate, see `float_plate`.
 fn float_style(mut v: ui.View<Msg>, k: Tone, round: f32) -> ui.StyleId {
     v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(rgb(k.ground)), border_w: 1.0, border: .Some(rgb(k.rim)), radius: round })
 }

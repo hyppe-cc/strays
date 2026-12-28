@@ -166,6 +166,8 @@ pub fn script_step(s: State, text: str) -> ScriptStep {
         if s.in_pane() is .Some(i) { .Act { no: s.sessions[i].no, id: rest } } else { .Wake }
     } else if word == "turnpane" {
         .TurnPanel { side: .Some(if rest == "right" { Side.Right } else { .Bottom }), by_key: false }
+    } else if word == "floatside" {
+        if rest.is_empty() { .FloatSide { on: true } } else { .NearSide { on: rest == "out" } }
     } else if word == "torun" {
         .ToRun { key: rest }
     } else if word == "pinrun" {
