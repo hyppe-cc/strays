@@ -1,0 +1,18 @@
+{
+  "name": "Source Control",
+  "icon": "arrow.triangle.branch",
+  "api": 1,
+  "program": "source",
+  "for": "projects",
+  "needs": [".git"],
+  "panel": "files",
+  "size": 320,
+  "options": [
+    { "id": "panel", "title": "Where it shows", "es": "Dónde se ve", "choices": [
+      { "id": "files", "title": "With the files", "es": "Con los archivos" },
+      { "id": "right", "title": "In a panel", "es": "En un panel" }
+    ] }
+  ],
+  "may": ["pages", "open", "changes.write"],
+  "order": 5
+}

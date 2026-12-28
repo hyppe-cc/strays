@@ -1,0 +1,100 @@
+/// The colours of code, as pairs of how many bytes and which colour. Most languages come from the `syntax` package of
+/// Blood, and those of web pages, PHP and styles are in `web.blood`.
+namespace strays_code
+
+/// By these numbers Strays knows them.
+const PLAIN: u32 = 0
+const WORD: u32 = 1
+const QUOTE: u32 = 2
+const NOTE: u32 = 3
+const NUMBER: u32 = 4
+const NAME: u32 = 5
+
+/// Those `syntax` knows by the same name.
+priv const SAME: str = " blood rs swift kt kts js jsx ts tsx mts cts mjs cjs py sh bash zsh fish json jsonc c h m mm cc cpp hpp cxx hxx sql yml yaml toml diff patch "
+/// Close enough to TypeScript: the same comments, quotes and most of the words.
+priv const LIKE_TS: str = " java cs dart scala groovy gradle "
+priv const LIKE_TOML: str = " ini conf cfg env properties editorconfig lock "
+/// With `#` for comments, or with `//`.
+priv const ANY: str = " go rb rake ex exs pl r jl nix tf mk cmake zig dockerfile lua "
+priv const PROSE: str = " txt log md markdown rst adoc "
+
+priv fn has(words: str, word: str) -> bool { !word.is_empty() && words.contains(" $word ") }
+priv fn ending(name: str) -> str {
+    let i = name.len()
+    while i > 0 { i -= 1; if name.byte(i) == '.' { let tail: str = name[i + 1..].clone(); return std.text.ascii_lower_str(tail) } }
+    ""
+}
+/// Text for people, whose lines wrap.
+fn prose(name: str) -> bool { has(PROSE, ending(name)) || !name.contains(".") && std.text.ascii_lower_str(name) is "license" | "readme" | "authors" | "copying" }
+/// Markdown, which Strays can also show formatted.
+fn marked(name: str) -> bool { ending(name) is "md" | "markdown" }
+
+priv fn language(name: str) -> str {
+    let low = std.text.ascii_lower_str(name)
+    if low == "makefile" || low == "dockerfile" || low == "gemfile" || low == "rakefile" || low.starts_with(".git") || low.ends_with("ignore") { return "generic" }
+    if low.starts_with(".env") { return "toml" }
+    if low.starts_with(".zsh") || low.starts_with(".bash") || low == ".profile" { return "sh" }
+    let ext = ending(low)
+    if has(SAME, ext) { return ext }
+    if has(LIKE_TS, ext) { return "ts" }
+    if has(LIKE_TOML, ext) { return "toml" }
+    if has(ANY, ext) { return "generic" }
+    ""
+}
+
+fn colour(name: str, text: str) -> Vec<u32> {
+    let low = std.text.ascii_lower_str(name)
+    if low.ends_with(".blade.php") { return web(text, .Blade) }
+    match ending(low) {
+        "php" | "phtml" => return web(text, .Html)
+        "html" | "htm" | "vue" | "svelte" | "xml" | "svg" | "plist" | "astro" => return web(text, .Html)
+        "css" | "scss" | "less" => return web(text, .Css)
+        _ => {}
+    }
+    let runs: Vec<u32> = []
+    let lang = language(name)
+    if !lang.is_empty() { lined(text, 0, text.len(), lang, mut runs) }
+    runs
+}
+
+fn add(mut runs: Vec<u32>, len: u64, part: u32) {
+    if len == 0 { return }
+    let n = runs.len()
+    if n > 0 { if runs[n - 1] == part { runs[n - 2] += len.to_u32(); return } }
+    runs.push(len.to_u32())
+    runs.push(part)
+}
+
+/// A part of a text in one of the languages of `syntax`, line by line.
+fn lined(text: str, start: u64, stop: u64, lang: str, mut runs: Vec<u32>) {
+    let lexer = syntax.start(lang)
+    let spans: Vec<syntax.Span> = []
+    let from = start
+    while from < stop {
+        let end = std.num.min<u64>(text.find_from("\n", from) ?? stop, stop)
+        spans.clear()
+        syntax.lex_line(mut lexer, text[from..end], mut spans)
+        let at = from
+        for s in spans {
+            if from + s.start > at { add(mut runs, from + s.start - at, PLAIN) }
+            add(mut runs, s.end - s.start, part_of(s.tone))
+            at = from + s.end
+        }
+        let next = std.num.min<u64>(end + 1, stop)
+        add(mut runs, next - at, PLAIN)
+        from = next
+    }
+}
+priv fn part_of(t: syntax.Tone) -> u32 {
+    match t {
+        .Keyword => WORD
+        .StringLit => QUOTE
+        .Comment | .Info => NOTE
+        .Number | .Constant => NUMBER
+        .Type | .Function => NAME
+        .Addition => 6
+        .Deletion => 7
+        _ => PLAIN
+    }
+}

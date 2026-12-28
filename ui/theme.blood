@@ -25,8 +25,9 @@ pub const COLORS_MOST: u64 = 3
 /// Words on a shell with colours, dark or light. Without colours they are in `INK`.
 pub const WHITE_INK: u32 = 0xffffff
 pub const DARK_INK: u32 = 0x18181b
-/// About what the material of macOS looks like without colours.
+/// About what the material of macOS looks like without colours, dark and light.
 priv const MATERIAL: u32 = 0x46464a
+priv const MATERIAL_LIGHT: u32 = 0xe4e2e8
 
 /// "look strength noise RRGGBB…": how a theme is saved, and how it goes to its editor and back. Nothing for none.
 pub fn theme_text(theme: Option<Theme>) -> str {
@@ -104,6 +105,13 @@ pub fn Theme.shell(t: Theme) -> Shell {
 /// The theme a space shows: its own, or else the one of the first space.
 pub fn State.theme_of(s: State, at: u64) -> Option<Theme> { if s.spaces[at].theme.is_some() { s.spaces[at].theme.clone() } else { s.spaces[0].theme.clone() } }
 pub fn State.shell(s: State) -> Shell { if s.theme_of(s.space) is .Some(t) { t.shell() } else { Shell {} } }
+/// The shell as solid colours, at the top and at the bottom, for what lies on the panels and has nothing behind it to show.
+pub fn State.solid_shell(s: State) -> (u32, u32) {
+    let shell = s.shell()
+    let under = if shell.light { MATERIAL_LIGHT } else { MATERIAL }
+    if shell.colors.is_empty() { return (under, under) }
+    (blend(under, shell.colors[0], shell.strength), blend(under, shell.colors[shell.colors.len() - 1], shell.strength))
+}
 /// The colour of words and symbols on the shell.
 fn State.ink(s: State) -> u32 {
     let shell = s.shell()

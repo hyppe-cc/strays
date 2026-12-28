@@ -46,7 +46,7 @@ Cleanup joins the sidebar in phase 2.
 | Guard | R-21 | doing: the confirmation window needs a real click |
 | Pins | R-22 | doing: the folder picker needs a real click |
 | Trash and delete | R-23 | done |
-| Drag out and right-click menu | R-24 | doing: needs a real drag |
+| Drag out and right-click menu | R-24 | doing: real drags reach another app, also sandboxed. Chrome and Transporter themselves are still to be tried |
 
 ## Stage 3: live folders
 
@@ -123,6 +123,27 @@ The owner's changes after using the app. In the order they are built:
 | 58 | Delete folders after a question, and drag them to the sidebar | R-134 | `ui/haul.blood`, `actions/errands.blood`, `strays_bridge.m` | done, asked for by the owner. Dragging with a real mouse is still to be tried |
 | 59 | Fog in the welcome instead of the nebula | R-95 | `bridge/strays_fog.m`, `bridge/strays_intro.m` | done, asked for by the owner |
 | 60 | A reader beside the files for everything that is not media, and the viewer only for media | R-135, R-136, R-77, R-83 | `ui/reader.blood`, `ui/view_reader.blood`, `library/sheet.blood`, `bridge/strays_reader.m` | done, asked for by the owner. Not yet seen by them; a trackpad, selecting and copying, links and iCloud are still to be tried by hand |
+| 61 | Plugins, and first a terminal beside the files with Claude in it | R-137 to R-140, R-50 | `host/`, `helper/`, `ui/pane.blood`, `ui/view_panel.blood`, `bridge/strays_tty.m` | done, asked for by the owner. Not yet seen by them, not in a release; what is left to try by hand is in `TESTING.md` |
+| 62 | Panels: files, a right and a bottom one with tabs, dragged by gaps, corner and tabs | R-141, R-142, R-135, R-137 | `ui/panels.blood`, `ui/drag.blood`, `ui/view_panel.blood`, `strays_native.m` | done, asked for by the owner. How it feels with a real mouse and trackpad is still to be tried; the distances are at the top of `ui/drag.blood` |
+| 63 | Strays goes along with `cd` in a terminal | R-143 | `ui/pane.blood`, `host/tty.blood`, `helper/strays_terminal.m` | done, asked for by the owner. Tried with zsh |
+| 64 | Plugins outside Strays, with an API: context and going to folders. Terminal and Claude are the first | R-144, R-138, R-143 | `host/`, `plugins/`, `helper/strays_terminal.m`, `tools/build-plugins.sh` | done, asked for by the owner. Programs of others start since task 69 |
+| 65 | Open terminals as rows in the sidebar, and rows of plugins | R-145, R-139 | `ui/runs.blood`, `ui/side.blood`, `ui/view_main.blood` | done, asked for by the owner. Not yet seen by them |
+| 66 | Pages of plugins with a tab for each file, and the files as a thin tree beside a large one | R-146, R-147 | `ui/pages.blood`, `ui/view_page.blood`, `ui/panels.blood` | done, asked for by the owner. Not yet seen by them |
+| 67 | Code: a plugin that shows code over Preview in projects | R-148 | `plugins/code/`, `bridge/strays_code.m` | done, asked for by the owner. Not yet seen by them |
+| 68 | Source Control: a plugin that shows what changed, and colours it in Code | R-149 | `plugins/source/`, `host/changes.blood` | done, asked for by the owner. Not yet seen by them. It does not find renames; LFS and `autocrlf` are not tried |
+| 69 | A settings window with the plugins: on and off, order, what each may do, adding from a folder or Git | R-150, R-151 | `ui/settings.blood`, `ui/view_settings.blood`, `host/roster.blood`, `helper/strays_terminal.m` | done, asked for by the owner. Not yet seen by them; adding from a real Git server is left to try |
+| 70 | The API from a terminal: `stray go`, `stray open`, `stray context` | R-152 | `tools/stray`, `helper/strays_terminal.m`, `host/api.blood` | done, from the plan the owner approved. Not yet seen by them |
+| 71 | A sidebar that stays or floats, Source Control in the switch over narrow files, code view at once, options of plugins, and the bar for plugins | R-153 to R-157, R-146 | `ui/sidebar.blood`, `ui/views.blood`, `ui/view_main.blood`, `strays_native.m`, `host/api.blood` | done, asked for by the owner. Not yet seen by them; the edge with a real pointer, and a file dragged to it, are still to be tried |
+| 72 | One list for the whole sidebar, and groups that people make by dropping a row on another, for folders, terminals and rows of plugins | R-158, R-145, R-98, R-123 | `ui/side.blood`, `ui/runs.blood`, `ui/view_main.blood`, `ui/menus.blood`, `library/settings.blood` | done, asked for by the owner. Not yet seen by them |
+| 73 | A floating sidebar as a card, with its button beside the window buttons | R-153 | `ui/sidebar.blood`, `ui/view_main.blood`, `ui/theme.blood` | done, asked for by the owner. Not yet seen by them |
+| 74 | Markdown opens in Code, with a button Preview | R-161, R-148 | `plugins/code/`, `ui/pages.blood`, `ui/view_page.blood`, `bridge/strays_code.m` | done, asked for by the owner. Not yet seen by them; a panel over 760 points and a light theme are still to be looked at |
+| 75 | The numbers of code beside the scroll area, not over it | R-160 | `bridge/strays_code.m` | done, asked for by the owner. Not yet seen by them; the wheel over the numbers and the search are left to try |
+| 76 | Files dragged to apps that ask for a link, as Transporter does, and out of Source Control | R-24 | `bridge/strays_bridge.m`, `ui/pages.blood`, `main.blood` | done, asked for by the owner. Not yet seen by them |
+| 77 | Changed files as they will be sent, without the old lines | R-148 | `plugins/code/shown.blood`, `plugins/source/main.blood`, `bridge/strays_code.m` | done, asked for by the owner. Not yet seen by them |
+| 78 | From folders to code and back without flicker | R-90 | `ui/panels.blood`, `ui/tree.blood`, `ui/view_panel.blood`, `main.blood`, `bridge/strays_native.m` | done, asked for by the owner. Not yet seen by them. The first visit to a project still has one frame before its files are read |
+| 79 | The media viewer zooms in and out of the tile | R-90 | `ui/motion.blood`, `ui/view_viewer.blood` | done, asked for by the owner. Not yet seen by them; a video that plays and the list are left to look at |
+| 80 | Groups stay when an older copy of Strays opens the settings | R-162 | `library/settings.blood` | done, reported by the owner. Not yet seen by them. What was lost before has to be put back by hand |
+| 81 | Environment: a plugin that edits `.env` files with inputs, and pages with fields for any plugin | R-163 | `plugins/env/`, `ui/fields.blood`, `ui/view_fields.blood`, `host/page.blood` | done, asked for by the owner. Not yet seen by them |
 
 ## Stage 5: release
 
@@ -139,6 +160,8 @@ The owner's changes after using the app. In the order they are built:
 | New screenshots for the store and the website | R-50 | todo |
 | Publish: GitHub release and cask | R-50 | done 2026-12-26: 2.0.0, build 6, from `cf3a6d3`, Apple silicon only |
 | Publish: 2.0.1 with the reader | R-135, R-136 | done 2026-12-26: build 7, from `42fc1fd`, on GitHub and Homebrew, Apple silicon only |
+| Publish: source code | R-50 | done 2026-12-26: the code of 2.0.0 is on GitHub, without `ref/`, see D-124. MIT license, see D-131 |
+| Publish: source code with the plugins | R-50 | done 2026-12-28: panels, terminals, the API and `plugins/` are on `main` in `hyppe-cc/strays`, without `ref/`, see D-124. Not in a release yet: 2.0.1 has no plugins |
 | Publish: website, App Store | R-50 | todo, with the owner's word. The website still describes 1.3 |
 
 ## Phase 2: cleanup
@@ -165,3 +188,14 @@ Postponed by the owner until after 2.0, see D-25. Nothing here is started.
 | 2026-12-26 | A click in another app while one of the new menus was open crashed the app: the menu let go of itself halfway through closing. Never released | 2026-12-26, 3 of 3 before and 0 of 3 after |
 | 2026-12-26 | A test copy crashed once on 2026-12-25, a second after it opened, while macOS drew a shadow | open, cause unknown, not seen again |
 | 2026-12-26, by the owner | With a submenu open, the menu it came from did not follow the pointer until it rested | 2026-12-26, tried with made-up movements: 3 of 6 failed before, none after |
+| 2026-12-27 | Shells of closed terminals could hang while ending, and keep the helper after Strays quit. Never released | 2026-12-27, tried in the app: the old build left one behind, the new one none in 2 of 2 |
+| 2026-12-27 | A PHP file of 2 MB kept Strays busy for minutes, and a line far down was missed: colours were written into the text one by one, and lines were asked for before they were laid out. Never released | 2026-12-27, see D-165 |
+| 2026-12-27 | After dragging a gap the tab in front could be out of sight, in the `…` menu. Never released | 2026-12-27 |
+| 2026-12-27 | A plugin whose files changed while Strays ran did not start, and nothing said why. Never released | 2026-12-27 |
+| 2026-12-27 | The first terminal of a second copy of Strays could end the helper of the first, with all its terminals: it looks for sockets nobody listens at and hangs up at once, and the answer to that raised SIGPIPE. Never released | 2026-12-27, by connecting and hanging up over and over: the old helper ended within 19 times, the new one stayed |
+| 2026-12-27, by the owner | Only the tab in front could be pressed or closed once a row had more than fit. Never released | 2026-12-27, see R-159 |
+| 2026-12-27, by the owner | Text that wraps lay under its line numbers. Never released | 2026-12-27, see R-160 |
+| 2026-12-27 | After closing tabs a scrolled row could show only one, with the others in the `…` menu. Never released | 2026-12-27 |
+| 2026-12-28, by the owner | Code scrolled sideways showed through its line numbers. Never released | 2026-12-28, see D-183 |
+| 2026-12-28, by the owner | Transporter took no file dragged out of Strays: it asks for a drag that allows Link. Also in 2.0.1 | 2026-12-28, see D-184. Tried with a window that asks for the same |
+| 2026-12-28, by the owner | Folders left their groups, twice. An older development copy had opened the same settings: it did not know version 3, and saved every folder without a group. Never released | 2026-12-28, see D-188. Shown with the code of 2.0.1 before the fix |

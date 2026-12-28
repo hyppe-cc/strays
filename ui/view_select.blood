@@ -17,8 +17,8 @@ fn draw_check(mut v: ui.View<Msg>, on: bool) {
 fn draw_band(s: State, mut v: ui.View<Msg>, g: Grid) {
     let ay = s.band_from.y - s.scroll
     let by = s.band_to.y - g.top
-    let x0 = std.num.max<f32>(std.num.min<f32>(s.band_from.x, s.band_to.x) - SIDE_W, 0.0)
-    let x1 = std.num.min<f32>(std.num.max<f32>(s.band_from.x, s.band_to.x), s.files_end()) - SIDE_W
+    let x0 = std.num.max<f32>(std.num.min<f32>(s.band_from.x, s.band_to.x) - s.side_w(), 0.0)
+    let x1 = std.num.min<f32>(std.num.max<f32>(s.band_from.x, s.band_to.x), s.files_end()) - s.side_w()
     let y0 = std.num.clamp<f32>(std.num.min<f32>(ay, by), 0.0, g.view_h)
     let y1 = std.num.clamp<f32>(std.num.max<f32>(ay, by), 0.0, g.view_h)
     v.col("band", ui.Box { h: .Fill, pad: ui.Insets { left: x0, top: g.head + y0, right: 0.0, bottom: 0.0 } }) { mut v =>
@@ -26,11 +26,13 @@ fn draw_band(s: State, mut v: ui.View<Msg>, g: Grid) {
     }
 }
 
+/// The room for how many are picked.
+priv const COUNT_W: f32 = 120.0
 /// One thing to do with the selection.
 priv struct FootItem { key: str, text: str, icon: str, msg: Msg, on: bool, red: bool = false, w: f32 = 0.0 }
 
 /// How many files are picked, how much they weigh, and what can be done with them.
-fn draw_foot(s: State, mut v: ui.View<Msg>, k: Tone, w: f32, h: f32) {
+fn draw_foot(s: State, mut v: ui.View<Msg>, k: Tone, at: ui.Rect) {
     let l = s.lang
     let n = s.picked.len()
     let some = n > 0
@@ -51,19 +53,23 @@ fn draw_foot(s: State, mut v: ui.View<Msg>, k: Tone, w: f32, h: f32) {
     let font = TINY
     let wide: f32 = 0.0
     for it in mut items { it.w = std.num.max<f32>(v.measure_text(it.text, font) + 14.0, 52.0); wide += it.w }
+    // Beside a panel there is less room: then only the icons stay, and their names show under the pointer.
+    let words = wide + COUNT_W + PAD + 10.0 <= at.w
+    let count = items.len().to_f32()
+    if !words { wide = 0.0; for it in mut items { it.w = std.num.min<f32>((at.w - COUNT_W - PAD - 10.0) / count, 40.0); wide += it.w } }
     // The menu opens at its button.
-    if s.selecting { items[1].msg = .MoveSome { x: w - EDGE - 10.0 - wide + items[0].w, y: h - EDGE - TRAIL_H - FOOT_H + 4.0, w: items[1].w } }
+    if s.selecting { items[1].msg = .MoveSome { x: at.x + at.w - 10.0 - wide + items[0].w, y: at.y + at.h - TRAIL_H - FOOT_H + 4.0, w: items[1].w } }
     v.row("foot", ui.Box { h: px(FOOT_H), align: .Center, pad: ui.Insets { left: PAD, top: 0.0, right: 10.0, bottom: 0.0 }, style: v.style(ui.Style { bg: .Some(rgb(k.card)), fade_enter: true, enter_dy: 14.0, transition: .Curve(SOFT) }) }) { mut v =>
         v.col("count", ui.Box { h: .Hug, gap: 1.0 }) { mut v =>
             let count = if s.selecting { "$n ${tr(l, if n == 1 { .SelectedOne } else { .Selected })}" } else { "${s.shown.len()} ${tr(l, if s.shown.len() == 1 { .OneItem } else { .Items })}" }
             v.text("many", count, v.style(ui.Style { color: .Some(rgb(k.ink)), font: STRONG }))
             if s.selecting { v.text("size", if some { size_text(bytes) } else { " " }, v.style(ui.Style { color: .Some(rgb(k.dim)), font: TINY })) }
         }
-        for it in items { foot_button(mut v, k, it, font, k.lit(k.card)) }
+        for it in items { foot_button(mut v, k, it, font, k.lit(k.card), words) }
     }
 }
 
-priv fn foot_button(mut v: ui.View<Msg>, k: Tone, it: FootItem, font: ui.Font, lit: u32) {
+priv fn foot_button(mut v: ui.View<Msg>, k: Tone, it: FootItem, font: ui.Font, lit: u32, words: bool) {
     let ink = if it.red { rgb(if it.on { k.red } else { blend(k.card, k.red, 0.35) }) } else { rgb(if it.on { k.ink } else { k.mix(k.card, 0.32) }) }
     v.stack(it.key, ui.Box { w: px(it.w), h: px(46.0) }) { mut v =>
         if it.on {
@@ -71,7 +77,7 @@ priv fn foot_button(mut v: ui.View<Msg>, k: Tone, it: FootItem, font: ui.Font, l
         }
         v.col("face", ui.Box { w: px(it.w), h: px(46.0), gap: 3.0, align: .Center, justify: .Center }) { mut v =>
             v.system_symbol("icon", it.icon, 22.0, 15.0, 1u8, tint(ink))
-            v.text("text", it.text, v.style(ui.Style { color: .Some(ink), font }))
+            if words { v.text("text", it.text, v.style(ui.Style { color: .Some(ink), font })) }
         }
     }
 }

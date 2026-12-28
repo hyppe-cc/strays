@@ -1,0 +1,252 @@
+// Terminals: asks the helper outside the sandbox for one, and reads and writes it here. See helper/strays_terminal.m.
+#if !__has_feature(objc_arc)
+#error "strays_tty.m needs -fobjc-arc"
+#endif
+#import <Cocoa/Cocoa.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include "strays_bridge.h"
+#include "strays_inside.h"
+#import "strays_terminal.h"
+
+// Each open terminal by its descriptor. The helper answers on a thread of its own, so this is only touched under its lock.
+@interface StraysTty : NSObject
+@property int32_t pid;
+@property BOOL command;  // one thing runs in it, not a shell that waits for the next
+@end
+@implementation StraysTty
+@end
+static NSMutableDictionary<NSNumber *, StraysTty *> *g_ttys;
+static NSXPCConnection *g_line;
+static NSArray<NSString *> *g_words;
+static NSMutableDictionary<NSNumber *, void (^)(BOOL, NSString *)> *g_asked;  // under the same lock
+
+static void tell_end(int32_t pid, int32_t status) { strays_post(STRAYS_EV_TTY_END, (uint64_t)pid, (uint32_t)status, nil); }
+
+@interface StraysTtyOwner : NSObject <StraysTerminalOwner>
+@end
+@implementation StraysTtyOwner
+- (void)ended:(int32_t)pid status:(int32_t)status { tell_end(pid, status); }
+- (void)moved:(int32_t)pid to:(NSString *)dir { strays_post(STRAYS_EV_TTY_DIR, (uint64_t)pid, 0, [dir dataUsingEncoding:NSUTF8StringEncoding]); }
+- (void)asked:(int32_t)pid word:(NSString *)word to:(NSString *)to line:(int64_t)line reply:(void (^)(BOOL, NSString *))reply {
+    static uint64_t last;
+    uint64_t no;
+    @synchronized (g_ttys) {
+        if (!g_asked) g_asked = [NSMutableDictionary dictionary];
+        no = ++last;
+        g_asked[@(no)] = [reply copy];
+    }
+    strays_post(STRAYS_EV_ASKED, no, (uint64_t)pid, [[NSString stringWithFormat:@"%@%C%@%C%lld", word, (unichar)0, to, (unichar)0, line] dataUsingEncoding:NSUTF8StringEncoding]);
+}
+@end
+
+// The helper is gone, and with it whoever could say how these ended.
+static void all_ended(void) {
+    @synchronized (g_ttys) { for (StraysTty *t in g_ttys.allValues) tell_end(t.pid, -1); }
+}
+
+static NSString *helper_name(void) { return [NSBundle.mainBundle.bundleIdentifier stringByAppendingString:@".terminal"]; }
+
+uint32_t strays_tty_there(void) {
+    @autoreleasepool {
+        if (!NSBundle.mainBundle.bundleIdentifier) return 0;
+        NSString *at = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Contents/XPCServices/StraysTerminal.xpc"];
+        return [NSFileManager.defaultManager fileExistsAtPath:at];
+    }
+}
+
+static id<StraysTerminal> helper(void (^failed)(NSError *e)) {
+    if (!g_ttys) g_ttys = [NSMutableDictionary dictionary];
+    if (!g_line) {
+        g_line = [[NSXPCConnection alloc] initWithServiceName:helper_name()];
+        g_line.remoteObjectInterface = [NSXPCInterface interfaceWithProtocol:@protocol(StraysTerminal)];
+        g_line.exportedInterface = [NSXPCInterface interfaceWithProtocol:@protocol(StraysTerminalOwner)];
+        g_line.exportedObject = [StraysTtyOwner new];
+        NSString *team = strays_same_team();
+        if (team) [g_line setCodeSigningRequirement:team];
+        // The next message starts it again.
+        g_line.interruptionHandler = ^{ all_ended(); };
+        g_line.invalidationHandler = ^{
+            all_ended();
+            dispatch_async(dispatch_get_main_queue(), ^{ g_line = nil; });
+        };
+        [g_line resume];
+    }
+    return [g_line remoteObjectProxyWithErrorHandler:failed];
+}
+
+static void add_text(NSMutableData *all, NSString *name, NSData *text) {
+    // No JSON holds one, and here it separates them.
+    if (memchr(text.bytes, 0, text.length)) text = [NSData data];
+    if (all.length) [all appendBytes:"" length:1];
+    [all appendData:[name dataUsingEncoding:NSUTF8StringEncoding]];
+    [all appendBytes:"" length:1];
+    [all appendData:text];
+}
+static NSData *bytes_of(NSString *s) { return [s ?: @"" dataUsingEncoding:NSUTF8StringEncoding]; }
+
+static void ask_plugins(void) {
+    [helper(^(NSError *e) { fprintf(stderr, "plugins: %s\n", e.localizedDescription.UTF8String); }) plugins:^(NSDictionary<NSString *, NSData *> *own, NSDictionary<NSString *, NSData *> *others, NSDictionary<NSString *, NSArray<NSString *> *> *facts) {
+        NSMutableData *all = [NSMutableData data];
+        for (NSString *name in [own.allKeys sortedArrayUsingSelector:@selector(compare:)]) add_text(all, [@"/" stringByAppendingString:name], own[name]);
+        for (NSString *name in [others.allKeys sortedArrayUsingSelector:@selector(compare:)]) add_text(all, name, others[name]);
+        for (NSString *name in [facts.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+            NSArray<NSString *> *f = facts[name];
+            add_text(all, name, bytes_of(f[0]));
+            add_text(all, f[1], bytes_of(f[2]));
+        }
+        strays_post(STRAYS_EV_PLUGINS, 0, 2 * (own.count + others.count), all);
+    }];
+}
+
+void strays_plugins(void) {
+    static BOOL asked;
+    if (asked || !strays_tty_there()) return;
+    asked = YES;
+    ask_plugins();
+    [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) { ask_plugins(); }];
+}
+
+void strays_plugins_ask(void) { if (strays_tty_there()) ask_plugins(); }
+
+void strays_plugin_fetch(uint64_t no, const uint8_t *from, uint64_t from_len, uint32_t git) {
+    @autoreleasepool {
+        void (^came)(NSString *, NSData *, NSString *, NSString *, NSString *) = ^(NSString *waiting, NSData *text, NSString *print, NSString *commit, NSString *why) {
+            NSMutableData *all = [NSMutableData dataWithData:bytes_of(waiting)];
+            NSData *whole = text.length && memchr(text.bytes, 0, text.length) ? NSData.data : text;
+            for (NSData *d in @[whole, bytes_of(print), bytes_of(commit), bytes_of(why)]) { [all appendBytes:"" length:1]; [all appendData:d]; }
+            strays_post(STRAYS_EV_PLUGIN_CAME, no, 0, all);
+        };
+        if (!strays_tty_there()) { came(@"", NSData.data, @"", @"", @"no helper"); return; }
+        [helper(^(NSError *e) { came(@"", NSData.data, @"", @"", e.localizedDescription); }) fetchPlugin:strays_text(from, from_len) git:git != 0 reply:came];
+    }
+}
+
+static void done(NSString *why) { strays_post(STRAYS_EV_PLUGIN_DONE, 0, 0, why.length ? bytes_of(why) : nil); }
+
+void strays_plugin_settle(const uint8_t *waiting, uint64_t waiting_len, const uint8_t *plugin, uint64_t plugin_len, const uint8_t *print, uint64_t print_len, uint32_t keep) {
+    @autoreleasepool {
+        [helper(^(NSError *e) { if (keep) done(e.localizedDescription); }) settlePlugin:strays_text(waiting, waiting_len) as:strays_text(plugin, plugin_len) ?: @"" print:strays_text(print, print_len) ?: @"" keep:keep != 0
+            reply:^(NSString *why) { if (keep) done(why); }];
+    }
+}
+
+void strays_plugin_drop(const uint8_t *plugin, uint64_t len) {
+    @autoreleasepool { [helper(^(NSError *e) { done(e.localizedDescription); }) dropPlugin:strays_text(plugin, len) reply:^(NSString *why) { done(why); }]; }
+}
+
+void strays_plugin_show(const uint8_t *plugin, uint64_t len, uint32_t own, uint32_t log) {
+    @autoreleasepool { [helper(^(NSError *e) {}) showPlugin:strays_text(plugin, len) own:own != 0 log:log != 0]; }
+}
+
+void strays_tty_open(uint64_t no, const uint8_t *dir, uint64_t dir_len, const uint8_t *run, uint64_t run_len, const uint8_t *env, uint64_t env_len,
+                     uint32_t rows, uint32_t cols) {
+    @autoreleasepool {
+        void (^failed)(NSString *) = ^(NSString *why) { strays_post(STRAYS_EV_TTY, no, 0, [why ?: @"" dataUsingEncoding:NSUTF8StringEncoding]); };
+        if (!strays_tty_there()) { failed(@"no helper"); return; }
+        NSMutableDictionary *more = [NSMutableDictionary dictionary];
+        NSArray<NSString *> *pairs = env_len ? [strays_text(env, env_len) componentsSeparatedByString:@"\0"] : @[];
+        for (NSUInteger i = 0; i + 1 < pairs.count; i += 2) more[pairs[i]] = pairs[i + 1];
+        NSString *what = strays_text(run, run_len) ?: @"";
+        [helper(^(NSError *e) { failed(e.localizedDescription); }) openIn:strays_text(dir, dir_len) run:what more:more rows:(uint16_t)rows cols:(uint16_t)cols
+            reply:^(NSFileHandle *tty, int32_t pid, NSString *why) {
+                // The handle closes its own.
+                int fd = tty ? fcntl(tty.fileDescriptor, F_DUPFD_CLOEXEC, 3) : -1;
+                if (fd < 0) { failed(why); return; }
+                fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+                StraysTty *t = [StraysTty new];
+                t.pid = pid;
+                t.command = what.length > 0;
+                @synchronized (g_ttys) { g_ttys[@(fd)] = t; }
+                strays_post(STRAYS_EV_TTY, no, (uint64_t)pid << 32 | (uint32_t)fd, nil);
+            }];
+    }
+}
+
+void strays_link_open(uint64_t no, const uint8_t *plugin, uint64_t plugin_len, const uint8_t *program, uint64_t program_len, uint32_t own,
+                      const uint8_t *print, uint64_t print_len) {
+    @autoreleasepool {
+        void (^failed)(NSString *) = ^(NSString *why) { strays_post(STRAYS_EV_LINK, no, 0, [why ?: @"" dataUsingEncoding:NSUTF8StringEncoding]); };
+        if (!strays_tty_there()) { failed(@"no helper"); return; }
+        [helper(^(NSError *e) { failed(e.localizedDescription); }) startPlugin:strays_text(plugin, plugin_len) program:strays_text(program, program_len) own:own != 0 print:strays_text(print, print_len) ?: @""
+            reply:^(NSFileHandle *line, int32_t pid, NSString *why) {
+                int fd = line ? fcntl(line.fileDescriptor, F_DUPFD_CLOEXEC, 3) : -1;
+                if (fd < 0) { failed(why); return; }
+                fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+                setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &(int){1}, sizeof(int));
+                StraysTty *t = [StraysTty new];
+                t.pid = pid;
+                @synchronized (g_ttys) { g_ttys[@(fd)] = t; }
+                strays_post(STRAYS_EV_LINK, no, (uint64_t)pid << 32 | (uint32_t)fd, nil);
+            }];
+    }
+}
+
+void strays_tty_answer(uint64_t no, uint32_t fine, const uint8_t *text, uint64_t len) {
+    @autoreleasepool {
+        void (^reply)(BOOL, NSString *);
+        @synchronized (g_ttys) { reply = g_asked[@(no)]; [g_asked removeObjectForKey:@(no)]; }
+        if (reply) reply(fine != 0, len ? strays_text(text, len) : @"");
+    }
+}
+
+int64_t strays_tty_read(int32_t fd, uint8_t *out, uint64_t cap) {
+    ssize_t n;
+    do n = read(fd, out, cap); while (n < 0 && errno == EINTR);
+    return n > 0 ? n : n < 0 && errno == EAGAIN ? 0 : -1;
+}
+
+int64_t strays_tty_write(int32_t fd, const uint8_t *bytes, uint64_t len) {
+    ssize_t n;
+    do n = write(fd, bytes, len); while (n < 0 && errno == EINTR);
+    return n >= 0 ? n : errno == EAGAIN ? 0 : -1;
+}
+
+void strays_tty_size(int32_t fd, uint32_t rows, uint32_t cols, uint32_t width, uint32_t height) {
+    struct winsize size = {.ws_row = (uint16_t)rows, .ws_col = (uint16_t)cols, .ws_xpixel = (uint16_t)width, .ws_ypixel = (uint16_t)height};
+    ioctl(fd, TIOCSWINSZ, &size);
+}
+
+uint32_t strays_tty_busy(int32_t fd) {
+    StraysTty *t = nil;
+    @synchronized (g_ttys) { t = g_ttys[@(fd)]; }
+    if (!t || t.command) return t != nil;
+    pid_t front = tcgetpgrp(fd);
+    return front > 0 && front != t.pid;
+}
+
+void strays_tty_look(int32_t pid) {
+    @autoreleasepool { [helper(^(NSError *e) {}) look:pid]; }
+}
+
+void strays_tty_end(int32_t pid) {
+    @autoreleasepool { [helper(^(NSError *e) {}) end:pid]; }
+}
+
+void strays_tty_close(int32_t fd) {
+    @synchronized (g_ttys) { [g_ttys removeObjectForKey:@(fd)]; }
+    close(fd);
+}
+
+void strays_tty_words(const uint8_t *words, uint64_t len) {
+    @autoreleasepool { g_words = [strays_text(words, len) componentsSeparatedByString:@"\0"]; }
+}
+
+BOOL strays_tty_leave(void) {
+    NSArray<NSNumber *> *open = nil;
+    @synchronized (g_ttys) { open = g_ttys.allKeys; }
+    BOOL busy = NO;
+    for (NSNumber *fd in open) if (strays_tty_busy(fd.intValue)) busy = YES;
+    if (!busy || g_words.count < 4) return YES;
+    [NSApp activateIgnoringOtherApps:YES];
+    NSAlert *a = [NSAlert new];
+    a.alertStyle = NSAlertStyleWarning;
+    a.messageText = g_words[0];
+    a.informativeText = g_words[1];
+    [a addButtonWithTitle:g_words[2]].hasDestructiveAction = YES;
+    [a addButtonWithTitle:g_words[3]].keyEquivalent = @"\033";
+    return [a runModal] == NSAlertFirstButtonReturn;
+}

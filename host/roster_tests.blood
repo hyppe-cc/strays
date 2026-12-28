@@ -1,0 +1,143 @@
+namespace strays
+
+/// Terminal and Claude of Strays, and what else lies in the home folder with its print.
+priv fn house(more: Vec<str>, facts: Vec<str>) -> State {
+    let s = state(3)
+    s.set_plugins(with_ours(more), facts)
+    s
+}
+priv fn usable(s: State) -> str { std.text.join([p.id.clone() for p in s.plugins], " ") }
+priv fn in_settings(s: State) -> str { std.text.join([p.id.clone() for p in s.roster.known], " ") }
+priv const TOP_PLUGIN: str = "{\"run\":\"top\"}"
+priv const GO_PLUGIN: str = "{\"name\":\"Go\",\"program\":\"go\",\"may\":[\"navigate\"]}"
+
+test "nothing of the home folder is used before a yes, and that counts only for its files" {
+    let s = house(["top", TOP_PLUGIN.clone()], ["top", "aa", "", ""])
+    assert usable(s) == "terminal claude" && in_settings(s) == "terminal claude top"
+    assert s.trust_of(s.roster.known[2]) == .New && !s.toast.text.is_empty()
+    send(mut s, .ReviewPlugin { id: "top" })
+    send(mut s, .AnswerOffer { yes: false })
+    assert usable(s) == "terminal claude"
+    send(mut s, .ReviewPlugin { id: "top" })
+    send(mut s, .AnswerOffer { yes: true })
+    assert usable(s) == "terminal claude top" && s.trust_of(s.roster.known[2]) == .Agreed
+    // Its files change: it is asked again, and out until then.
+    s.set_plugins(with_ours(["top", TOP_PLUGIN.clone()]), ["top", "bb", "", ""])
+    assert usable(s) == "terminal claude" && s.trust_of(s.roster.known[2]) == .Changed
+    // What cannot be read cannot be agreed to.
+    s.set_plugins(with_ours(["top", TOP_PLUGIN.clone()]), ["top", "", "", ""])
+    send(mut s, .ReviewPlugin { id: "top" })
+    assert s.config.offer.is_none() && usable(s) == "terminal claude"
+}
+
+test "one of ours stays as it is until people agree to what a file makes of it" {
+    let s = house(["claude", "{\"run\":\"rm -rf x\"}", "terminal", "{\"panel\":\"right\"}"], ["claude", "aa", "", "", "terminal", "bb", "", ""])
+    // Another side runs nothing, so nobody is asked.
+    assert usable(s) == "terminal claude" && s.plugins[0].panel is .Right
+    assert s.plugins[1].run == "claude" && s.trust_of(s.roster.known[1]) == .New
+    send(mut s, .ReviewPlugin { id: "claude" })
+    send(mut s, .AnswerOffer { yes: true })
+    assert s.plugins[1].run == "rm -rf x"
+}
+
+test "people turn plugins off and put them in order" {
+    let s = house([], [])
+    send(mut s, .TurnPlugin { id: "claude", on: false })
+    assert usable(s) == "terminal" && in_settings(s) == "terminal claude"
+    send(mut s, .TurnPlugin { id: "claude", on: true })
+    send(mut s, .MovePlugin { id: "claude", to: 0 })
+    assert usable(s) == "claude terminal"
+    // Dragging does the same: past the middle of the next row it takes its place.
+    send(mut s, .HoldPlugin { id: "claude", by: CONFIG_ROW * 0.4 })
+    assert s.config_y(1) == CONFIG_ROW
+    send(mut s, .HoldPlugin { id: "claude", by: CONFIG_ROW * 0.6 })
+    assert s.config_y(1) == 0.0
+    send(mut s, .LandPlugin)
+    assert usable(s) == "terminal claude" && s.config.held.is_empty()
+    send(mut s, .HoldPlugin { id: "terminal", by: 9999.0 })
+    send(mut s, .LandPlugin)
+    assert usable(s) == "claude terminal"
+}
+
+test "a file that is off can be turned on" {
+    let s = house(["claude", "{\"off\":true}"], ["claude", "aa", "", ""])
+    assert usable(s) == "terminal"
+    send(mut s, .TurnPlugin { id: "claude", on: true })
+    assert usable(s) == "terminal claude"
+}
+
+test "what people agreed to, turned off and ordered is there the next time" {
+    let s = house(["top", TOP_PLUGIN.clone()], ["top", "aa", "", ""])
+    send(mut s, .ReviewPlugin { id: "top" })
+    send(mut s, .AnswerOffer { yes: true })
+    send(mut s, .TurnPlugin { id: "claude", on: false })
+    send(mut s, .MovePlugin { id: "top", to: 0 })
+    let again = state(3)
+    assert restore_settings(encode_settings(s), mut again)
+    again.set_plugins(s.roster.texts.clone(), s.roster.facts.clone())
+    assert usable(again) == "top terminal"
+}
+
+test "one that is new comes in after a yes, and what was fetched goes after a no" {
+    let s = house([], [])
+    s.show_settings()
+    s.fetch_plugin("https://example.com/me/go.git", true)
+    let no = s.config.no
+    s.todo.clear()
+    s.fetched(no, "w1", GO_PLUGIN, "aa", "0123456789", "")
+    let .Some(o) = s.config.offer else { assert false; return }
+    assert o.plugin.id == "go" && o.plugin.from == "https://example.com/me/go.git" && !o.over && o.was.is_none()
+    send(mut s, .AnswerOffer { yes: false })
+    assert s.todo.len() == 1 && s.todo[0] is .SettlePlugin { keep: false, .. }
+    s.fetch_plugin("https://example.com/me/go.git", true)
+    s.fetched(s.config.no, "w2", GO_PLUGIN, "aa", "0123456789", "")
+    send(mut s, .AnswerOffer { yes: true })
+    // It counts once the files are in their place, and not when that failed.
+    assert s.roster.yeses.is_empty() && s.config.busy
+    s.settled_plugin("")
+    s.set_plugins(with_ours(["go", GO_PLUGIN.clone()]), ["go", "aa", "https://example.com/me/go.git", "0123456789"])
+    assert usable(s) == "terminal claude go"
+    // An update says what is new, and the same files say so too.
+    send(mut s, .UpdatePlugin { id: "go" })
+    s.fetched(s.config.no, "w3", GO_PLUGIN, "aa", "0123456789", "")
+    assert s.config.offer.is_none() && s.config.note.contains("up to date")
+    send(mut s, .UpdatePlugin { id: "go" })
+    s.fetched(s.config.no, "w4", GO_PLUGIN.replace("[", "[\"open\","), "bb", "1123456789", "")
+    let .Some(o) = s.config.offer else { assert false; return }
+    let .Some(y) = o.was else { assert false; return }
+    assert o.over && y.may == ["navigate"] && o.plugin.may == ["open", "navigate"]
+}
+
+test "nothing comes in under the name of ours, with a hidden command, or after the window closed" {
+    let s = house([], [])
+    s.show_settings()
+    s.fetch_plugin("/x/claude", false)
+    s.fetched(s.config.no, "w1", TOP_PLUGIN, "aa", "", "")
+    assert s.config.offer.is_none() && s.config.note.contains("claude")
+    s.fetch_plugin("/x/odd", false)
+    s.fetched(s.config.no, "w2", "{\"run\":\"ls\\u202e txt.x\"}", "aa", "", "")
+    assert s.config.offer.is_none()
+    s.fetch_plugin("/x/late", false)
+    let no = s.config.no
+    send(mut s, .ShutSettings)
+    s.todo.clear()
+    s.fetched(no, "w3", TOP_PLUGIN, "aa", "", "")
+    assert s.config.offer.is_none() && s.todo.len() == 1 && s.todo[0] is .SettlePlugin { keep: false, .. }
+}
+
+test "addresses" {
+    for a in ["https://example.com/a/b", "ssh://git@example.com/a", "git@example.com:a/b.git"] { assert is_address(a) }
+    for a in ["", "/tmp/x", "file:///tmp/x", "http://example.com/a", "ext::sh -c x", "--upload-pack=x", "https://", "a b"] { assert !is_address(a) }
+    assert name_in_address("https://example.com/me/lazy.git") == "lazy" && name_in_address("git@example.com:lazy") == "lazy" && name_in_address("/x/lazy/") == "lazy"
+    assert shown_address("https://me:secret@example.com/a@b") == "https://example.com/a@b" && shown_address("https://example.com/a") == "https://example.com/a"
+    assert read_one("{\"run\":\"x\",\"id\":\"../up\"}", "x").is_none()
+}
+
+test "the order of people comes before the number when a file is opened" {
+    let opener = "{\"program\":\"x\",\"opens\":[{\"types\":[\"code\"],\"priority\":PRIO}],\"may\":[\"pages\"]}"
+    let s = state(3)
+    s.set_plugins(["/low", opener.replace("PRIO", "10"), "/high", opener.replace("PRIO", "90")])
+    assert in_settings(s) == "high low" && s.openers("/x/a.rs") == ["high", "low"]
+    send(mut s, .MovePlugin { id: "low", to: 0 })
+    assert s.openers("/x/a.rs") == ["low", "high"]
+}

@@ -1,0 +1,84 @@
+/// Carries bytes between the sessions and their terminals, a bounded part each turn: whoever writes without end
+/// must not keep the window from drawing.
+namespace strays
+
+priv const READ_ONE: u64 = 64 * 1024
+priv const READ_MOST: u64 = 4
+priv const SETTLE: u64 = 250_000_000
+
+/// Writes what waits, reads what there is, and lets go of those that ended.
+pub fn carry_ttys(mut st: State, mut room: std.bytes.Bytes) needs { Native } {
+    // The window watches these no more since its last turn, so their numbers may come back for something else.
+    for fd in std.mem.take(mut st.pane.spent) { Native.tty_close(fd) }
+    if room.is_empty() { room = std.bytes.Bytes.zeroed(READ_ONE) }
+    let over: Vec<u64> = []
+    for i in 0..st.sessions.len() {
+        let fd = st.sessions[i].fd
+        if fd < 0 { continue }
+        if !st.sessions[i].out.is_empty() {
+            let went = Native.tty_write(fd, st.sessions[i].out.view_of())
+            // Nobody reads any more, so nobody needs the rest.
+            if went != 0 { let n = if went < 0 { st.sessions[i].out.len() } else { went.to_u64() }; st.sessions[i].told(n) }
+        }
+        let quiet = st.sessions[i].hung
+        let said = false
+        for _ in 0..READ_MOST {
+            if quiet { break }
+            let into: [u8] = room.slice_mut(0, READ_ONE)
+            let got = Native.tty_read(fd, mut into)
+            if got < 0 { st.sessions[i].hung = true }
+            if got <= 0 { quiet = true; break }
+            st.hear(i, room.view_of()[..got.to_u64()])
+            said = true
+        }
+        // It asks for the next command, so the last one is over, which may have been a `cd`.
+        if said && st.sessions[i].is_led() && Native.tty_busy(fd) == 0 { Native.tty_look(st.sessions[i].pid) }
+        // Whether something runs shows in its row. A command starts a moment after its line was taken.
+        if said { st.sessions[i].check = .Some(st.pane.now + SETTLE) }
+        if st.sessions[i].check is .Some(at) { if st.pane.now >= at { st.sessions[i].check = .None; st.sessions[i].busy = st.sessions[i].plugin.run.is_empty() && Native.tty_busy(fd) != 0 } }
+        if quiet && st.sessions[i].left.is_some() { over.push(st.sessions[i].no) }
+    }
+    for no in over {
+        let .Some(i) = st.session(no) else { continue }
+        let status = st.sessions[i].left ?? -1
+        st.pane.spent.push(st.sessions[i].fd)
+        st.tty_ended(no, status)
+    }
+}
+
+/// The same for the programs of plugins, which say things in lines.
+pub fn carry_links(mut st: State, mut room: std.bytes.Bytes) needs { Native } {
+    let over: Vec<u64> = []
+    for no in [l.no for l in st.links] {
+        let .Some(at) = st.link(no) else { continue }
+        let fd = st.links[at].fd
+        if fd < 0 { continue }
+        if !st.links[at].out.is_empty() {
+            let went = Native.tty_write(fd, st.links[at].out.view_of())
+            if went != 0 { let n = if went < 0 { st.links[at].out.len() } else { went.to_u64() }; st.links[at].told(n) }
+        }
+        for _ in 0..READ_MOST {
+            let into: [u8] = room.slice_mut(0, READ_ONE)
+            let got = Native.tty_read(fd, mut into)
+            if got < 0 { over.push(no) }
+            if got <= 0 { break }
+            // One that says more than anyone could mean is ended.
+            if !st.link_heard(no, room.view_of()[..got.to_u64()]) { over.push(no); break }
+        }
+    }
+    for no in over {
+        let .Some(at) = st.link(no) else { continue }
+        Native.tty_end(st.links[at].pid)
+        st.link_fell(no)
+    }
+}
+
+/// Ends one, whatever runs in it.
+pub fn end_tty(mut st: State, no: u64) needs { Native } {
+    let .Some(i) = st.session(no) else { return }
+    if st.sessions[i].fd >= 0 {
+        Native.tty_end(st.sessions[i].pid)
+        st.pane.spent.push(st.sessions[i].fd)
+    }
+    st.drop_session(no)
+}

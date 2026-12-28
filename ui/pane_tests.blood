@@ -1,0 +1,261 @@
+namespace strays
+
+priv fn bench() -> State {
+    let s = State.new([Folder { path: "/u/Work", name: "Work", icon: "folder" }], .En)
+    for p in ["/u/Work/demo/README.md", "/u/Work/demo/src/a.js"] { let _ = s.lib.put(Found { path: p.clone(), kind: .Other, size: 1, modified: 1, project: true }) }
+    let _ = s.lib.put(Found { path: "/u/Work/plain/n.txt", kind: .Other, size: 1, modified: 1 })
+    s.home = "/u"
+    s.spaces[0].media = false
+    s.lib.set_up("/u", [Setup { dir: "/u/Work/demo", project: true }])
+    s.win_w = 1120.0
+    s.win_h = 740.0
+    s.any_program = true
+    s.set_plugins(with_ours(["git", "{\"run\":\"lazygit\",\"for\":\"projects\"}"]))
+    s.refresh()
+    s
+}
+priv fn done_in(kind: ui.InputKind, mods: ui.Mods = ui.Mods {}) -> ui.InputEvent {
+    ui.InputEvent { kind: kind.clone(), x: 20.0, y: 20.0, rect: ui.Rect { x: 0.0, y: 0.0, w: 800.0, h: 200.0 }, mods, time_ns: 5 }
+}
+priv fn pressed(k: ui.KeyIn, mods: ui.Mods = ui.Mods {}) -> ui.InputEvent { done_in(.Key { key: k, repeat: false }, mods) }
+priv fn told_so(s: State) -> str { let i = s.in_pane() ?? 0; s.sessions[i].out.to_str() ?? "?" }
+priv fn heard(mut s: State, text: str) { let b = std.bytes.Bytes.new(); b.push_str(text); s.hear(0, b.view_of()) }
+/// The side of the last one.
+fn State.panes_side(s: State) -> Option<Side> { .Some(s.home_side(s.sessions[s.sessions.len() - 1].plugin)) }
+priv const WITH_CMD: ui.Mods = ui.Mods { cmd: true }
+
+/// Runs one as the loop would, with a terminal that nobody reads.
+priv fn begun(mut s: State, id: str, pid: i32) {
+    send(mut s, .RunPlugin { id: id.clone(), dir: "" })
+    let no = s.pane.no
+    assert s.tty_opened(no, pid, 90 + pid)
+    s.pane.keys = s.panes_side()
+}
+
+test "in a project a plugin runs in its root, elsewhere in the folder on screen" {
+    let s = bench()
+    assert s.pane_dir() == ""
+    send(mut s, .Go { folder: "/u/Work/plain" })
+    assert s.pane_dir() == "/u/Work/plain" && s.plugins_for(s.pane_dir()).len() == 2
+    send(mut s, .Go { folder: "/u/Work/demo" })
+    assert s.pane_dir() == "/u/Work/demo" && s.plugins_for(s.pane_dir()).len() == 3
+    send(mut s, .Go { folder: "/u/Work/demo/src" })
+    assert s.pane_dir() == "/u/Work/demo"
+}
+
+test "without the helper nothing can run" {
+    let s = bench()
+    s.plugins = []
+    send(mut s, .Go { folder: "/u/Work/demo" })
+    send(mut s, .TurnPanel { side: .None, by_key: true })
+    send(mut s, .RunPlugin { id: "terminal", dir: "" })
+    assert s.pane_dir() == "" && s.sessions.is_empty() && s.lay().bottom.w == 0.0
+}
+
+test "one session for each plugin and folder, and it goes on while people are elsewhere" {
+    let s = bench()
+    send(mut s, .Go { folder: "/u/Work/demo" })
+    begun(mut s, "terminal", 1)
+    begun(mut s, "claude", 2)
+    assert s.tabs().len() == 2 && s.in_pane() == .Some(1)
+    // Again only shows it.
+    send(mut s, .RunPlugin { id: "terminal", dir: "" })
+    assert s.sessions.len() == 2 && s.in_pane() == .Some(0)
+    assert s.more_plugins().len() == 1
+    send(mut s, .Go { folder: "/u/Work/plain" })
+    assert s.in_pane().is_none()
+    let _ = s.tend_pane(9)
+    assert s.runs().len() == 2 && s.runs()[0].dir == "/u/Work/demo"
+    send(mut s, .Go { folder: "/u/Work/demo" })
+    assert s.in_pane() == .Some(0)
+    // From a menu elsewhere it goes there.
+    send(mut s, .Go { folder: "/u/Work/plain" })
+    send(mut s, .RunPlugin { id: "claude", dir: "/u/Work/demo" })
+    assert s.query.folder == "/u/Work/demo" && s.in_pane() == .Some(1)
+}
+
+test "the button and the keys show the pane and put it away" {
+    let s = bench()
+    send(mut s, .Go { folder: "/u/Work/demo" })
+    send(mut s, .TurnPanel { side: .Some(.Bottom), by_key: false })
+    assert s.sessions.len() == 1 && s.sessions[0].plugin.id == "terminal" && s.in_pane().is_some()
+    // The keys first take the keyboard there.
+    s.todo.clear()
+    send(mut s, .TurnPanel { side: .None, by_key: true })
+    assert s.in_pane().is_some() && s.todo.len() == 1
+    s.pane.keys = s.panes_side()
+    send(mut s, .TurnPanel { side: .None, by_key: true })
+    assert s.in_pane().is_none() && s.sessions.len() == 1 && s.pane.keys.is_none()
+    send(mut s, .TurnPanel { side: .None, by_key: true })
+    assert s.in_pane().is_some() && s.sessions.len() == 1
+}
+
+test "the terminal takes every key but those of Strays" {
+    let ctrl = ui.Mods { ctrl: true }
+    for k in [ui.KeyIn.Escape, ui.KeyIn.Space, ui.KeyIn.Tab, ui.KeyIn.Enter, ui.KeyIn.Up] { assert pane_takes(pressed(k)) }
+    assert pane_takes(pressed(.Char { ch: 'c' }, ctrl)) && !pane_takes(pressed(.Char { ch: '`' }, ctrl)) && !pane_takes(pressed(.Char { ch: '3' }, ctrl))
+    // What would change files must not get to them.
+    for ch in [97u32, 109, 111, 114, 122] { assert pane_takes(pressed(.Char { ch }, WITH_CMD)) }
+    assert pane_takes(pressed(.Backspace, WITH_CMD)) && pane_takes(pressed(.Backspace, ui.Mods { cmd: true, opt: true }))
+    assert !pane_takes(pressed(.Char { ch: 'f' }, WITH_CMD))
+}
+
+test "what is typed goes to the program and to nothing else" {
+    let s = bench()
+    send(mut s, .Go { folder: "/u/Work/demo" })
+    begun(mut s, "terminal", 1)
+    s.todo.clear()
+    send(mut s, .InPane { side: .Bottom, e: done_in(.Text { text: "ñ" }) })
+    send(mut s, .InPane { side: .Bottom, e: pressed(.Space) })
+    send(mut s, .InPane { side: .Bottom, e: pressed(.Enter) })
+    send(mut s, .InPane { side: .Bottom, e: pressed(.Char { ch: 'c' }, ui.Mods { ctrl: true }) })
+    send(mut s, .InPane { side: .Bottom, e: pressed(.Escape) })
+    assert told_so(s) == "ñ \r\u{3}\u{1b}"
+    s.sessions[0].told(s.sessions[0].out.len())
+    send(mut s, .InPane { side: .Bottom, e: pressed(.Backspace, WITH_CMD) })
+    send(mut s, .InPane { side: .Bottom, e: pressed(.Char { ch: 'z' }, WITH_CMD) })
+    assert told_so(s) == "\u{15}" && s.todo.is_empty()
+    send(mut s, .InPane { side: .Bottom, e: pressed(.Char { ch: 'v' }, WITH_CMD) })
+    assert s.todo.len() == 1 && s.todo[0] is .TtyPaste
+}
+
+test "several lines are asked about, unless the program can tell them apart" {
+    let s = bench()
+    send(mut s, .Go { folder: "/u/Work/demo" })
+    begun(mut s, "terminal", 1)
+    assert !s.paste("one") && told_so(s) == "one"
+    assert s.paste("a\nb")
+    s.pasted(false)
+    assert told_so(s) == "one"
+    assert s.paste("a\nb")
+    s.pasted(true)
+    assert told_so(s).len() > 3
+    heard(mut s, "\u{1b}[?2004h")
+    assert !s.paste("c\nd") && told_so(s).ends_with("d\u{1b}[201~")
+    assert s.paste("e\u{1b}[201~\nrm")
+}
+
+test "a program cannot change what people copied, nor open anything" {
+    let s = bench()
+    send(mut s, .Go { folder: "/u/Work/demo" })
+    begun(mut s, "terminal", 1)
+    s.todo.clear()
+    heard(mut s, "\u{1b}]52;c;aGk=\u{7}")
+    for t in s.todo { assert !(t is .CopyText { .. } | .OpenUrl { .. }) }
+}
+
+test "the wheel goes back in what was said" {
+    let s = bench()
+    send(mut s, .Go { folder: "/u/Work/demo" })
+    begun(mut s, "terminal", 1)
+    for i in 0..200 { heard(mut s, "line $i\r\n") }
+    send(mut s, .InPane { side: .Bottom, e: done_in(.Wheel { dx: 0.0, dy: -100.0, precise: true }) })
+    let back = s.sessions[0].pane.term.viewport_offset()
+    assert back > 0
+    send(mut s, .InPane { side: .Bottom, e: done_in(.Wheel { dx: 0.0, dy: 40.0, precise: true }) })
+    assert s.sessions[0].pane.term.viewport_offset() < back
+}
+
+test "a shell that ends closes, and a command says so and can start again" {
+    let s = bench()
+    send(mut s, .Go { folder: "/u/Work/demo" })
+    begun(mut s, "terminal", 1)
+    begun(mut s, "claude", 2)
+    s.pane.now = 9_000_000_000
+    s.tty_left(1, 0)
+    assert s.sessions[0].left == .Some(0)
+    s.tty_ended(s.sessions[0].no, 0)
+    assert s.sessions.len() == 1 && s.sessions[0].plugin.id == "claude"
+    s.tty_ended(s.sessions[0].no, 1)
+    assert s.sessions.len() == 1 && !s.sessions[0].alive() && s.sessions[0].pane.term.row_text(1).contains("Claude ended.")
+    // Letters do nothing now, Return starts it anew.
+    let was = s.sessions[0].no
+    s.todo.clear()
+    send(mut s, .InPane { side: .Bottom, e: done_in(.Text { text: "x" }) })
+    assert s.sessions[0].out.is_empty()
+    send(mut s, .InPane { side: .Bottom, e: pressed(.Enter) })
+    assert s.sessions.len() == 1 && s.sessions[0].alive() && s.sessions[0].no != was
+    s.tty_ended(s.sessions[0].no, 1)
+    send(mut s, .InPane { side: .Bottom, e: pressed(.Escape) })
+    assert s.sessions.is_empty()
+}
+
+test "a shell that cannot start stays to be read" {
+    let s = bench()
+    send(mut s, .Go { folder: "/u/Work/demo" })
+    begun(mut s, "terminal", 1)
+    s.tty_ended(s.sessions[0].no, 127)
+    assert s.sessions.len() == 1 && !s.sessions[0].alive()
+}
+
+test "nobody waits for one that was closed before it opened" {
+    let s = bench()
+    send(mut s, .Go { folder: "/u/Work/demo" })
+    send(mut s, .RunPlugin { id: "terminal", dir: "" })
+    let no = s.pane.no
+    s.drop_session(no)
+    assert !s.tty_opened(no, 5, 6)
+    send(mut s, .RunPlugin { id: "terminal", dir: "" })
+    s.tty_failed(s.pane.no)
+    assert s.sessions.is_empty() && !s.toast.text.is_empty()
+}
+
+/// A shell goes to another folder, and the plugin answers as the one of Strays does.
+priv fn cd(mut s: State, pid: i32, dir: str) {
+    s.tty_moved(pid, dir)
+    for i in 0..s.links.len() {
+        let said: str = s.links[i].out.to_str() ?? ""
+        let no = s.links[i].no
+        s.links[i].out.clear()
+        for line in said.split("\n") {
+            if !line.contains("\"terminal.moved\"") { continue }
+            let page = line.find("#") ?? 0
+            let _ = s.link_heard(no, std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"method\":\"navigate.open\",\"params\":{\"path\":\"$dir\",\"bring\":\"${line[page..page + 2]}\"}}\n"))
+        }
+    }
+}
+
+test "Strays goes along when a shell goes to another folder, and the shell stays in front" {
+    let s = bench()
+    send(mut s, .Go { folder: "/u/Work/plain" })
+    begun(mut s, "terminal", 7)
+    // What the shell does as it starts takes nobody anywhere.
+    cd(mut s, 7, "/u/Work")
+    assert s.query.folder == "/u/Work/plain"
+    s.sessions[0].led = true
+    s.pane.keys = .Some(.Bottom)
+    cd(mut s, 7, "/u/Work")
+    assert s.query.folder == "/u/Work" && s.run_in(.Bottom) == .Some(0) && s.sessions[0].dir == "/u/Work"
+    // It has the keyboard all the while.
+    let _ = s.tend_pane(9)
+    assert s.pane.keys == .Some(.Bottom)
+    // Into a project, and around in it: there it belongs to the project.
+    cd(mut s, 7, "/u/Work/demo/src")
+    assert s.query.folder == "/u/Work/demo/src" && s.sessions[0].dir == "/u/Work/demo" && s.run_in(.Bottom) == .Some(0)
+    cd(mut s, 7, "/u/Work/demo")
+    assert s.query.folder == "/u/Work/demo" && s.run_in(.Bottom) == .Some(0)
+    // Where Strays has no folder it stays, and what the shell names is found from where that is.
+    for away in ["/etc", "/u/Work/demo/.git/refs"] {
+        cd(mut s, 7, away)
+        assert s.query.folder == "/u/Work/demo" && s.run_in(.Bottom) == .Some(0) && s.sessions[0].at == away
+    }
+    // Back is the way back.
+    send(mut s, .Side { x: 600.0, by: -1 })
+    assert s.query.folder == "/u/Work/demo/src"
+}
+
+test "a shell that is not on screen takes nobody along, and neither does a plugin" {
+    let s = bench()
+    send(mut s, .Go { folder: "/u/Work/plain" })
+    begun(mut s, "terminal", 7)
+    begun(mut s, "claude", 8)
+    for i in 0..2 { s.sessions[i].led = true }
+    cd(mut s, 8, "/u/Work")
+    assert s.query.folder == "/u/Work/plain" && s.sessions[1].dir == "/u/Work/plain"
+    send(mut s, .Go { folder: "/u/Downloads" })
+    cd(mut s, 7, "/u/Work/demo")
+    assert s.query.folder == "/u/Downloads"
+    // But it waits where it went.
+    send(mut s, .Go { folder: "/u/Work/demo" })
+    assert s.in_pane() == .Some(0)
+}

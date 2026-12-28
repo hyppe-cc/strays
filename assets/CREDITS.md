@@ -67,3 +67,13 @@ not be used in advertising or otherwise to promote the sale, use or other
 dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 ```
+
+## Letters of the terminal
+
+`assets/fonts` holds JetBrains Mono 2.304, © 2020 The JetBrains Mono Project Authors, https://github.com/JetBrains/JetBrainsMono,
+under the SIL Open Font License 1.1, which is beside the files as `OFL.txt`.
+
+- `JetBrainsMonoNL-Italic.ttf` and `JetBrainsMonoNL-BoldItalic.ttf` are as published by JetBrains.
+- `JetBrainsMonoNLNerdFont-Regular.ttf` and `JetBrainsMonoNLNerdFont-Bold.ttf` come from Nerd Fonts 3.5.1, https://github.com/ryanoasis/nerd-fonts,
+  which adds icons from: Codicons and Font Awesome (CC BY 4.0), Material Design (Apache 2.0), Weather Icons and Pomicons (OFL 1.1),
+  Devicons, Octicons, Seti UI, Font Awesome Extension, Powerline, Powerline Extra, Power Symbols and Hack (MIT), and Font Logos (no licence stated).

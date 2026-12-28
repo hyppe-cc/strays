@@ -1,5 +1,5 @@
 /// Spaces: several sidebars, each with its own folders and groups, and one of them on screen.
-/// What the one on screen holds lies in `State.folders`, `groups` and `tops`; the others wait in `State.spaces`.
+/// What the one on screen holds lies in `State.folders`, `groups` and `rows`; the others wait in `State.spaces`.
 namespace strays
 
 /// The first space has the folders of the system, and can never be removed.
@@ -11,7 +11,7 @@ pub struct Space {
     /// These are only good while another space is on screen.
     pub folders: Vec<Folder> = []
     pub groups: Vec<SideGroup> = []
-    pub tops: Vec<str> = []
+    pub rows: Vec<Placed> = []
     /// The folder it was showing, and how far its sidebar was scrolled.
     pub place: str = ""
     pub scroll: f32 = 0.0
@@ -75,12 +75,8 @@ pub fn State.everywhere(s: State) -> Vec<Folder> {
     out
 }
 
-/// The name of this Mac, for its group in whatever space that is.
-pub fn State.name_mac(mut s: State, name: str) {
-    s.mac = name.clone()
-    for g in mut s.groups { if g.id == HOME { g.name = name.clone() } }
-    for p in mut s.spaces { for g in mut p.groups { if g.id == HOME { g.name = name.clone() } } }
-}
+/// The name of this Mac, for its group while that has none of its own.
+pub fn State.name_mac(mut s: State, name: str) { s.mac = name.clone() }
 
 priv fn bin_page(trash: str) -> Space { Space { id: BIN, place: trash.clone() } }
 
@@ -105,7 +101,7 @@ fn State.turn_to(mut s: State, folder: str) {
         if to {
             s.spaces[here].place = s.place()
             s.spaces[here].scroll = s.side_scroll
-            s.turn_page(Space { folders: s.folders.clone(), groups: s.groups.clone(), tops: s.tops.clone(), ..s.spaces[here].clone() }, BIN, -1)
+            s.turn_page(Space { folders: s.folders.clone(), groups: s.groups.clone(), rows: s.rows.clone(), ..s.spaces[here].clone() }, BIN, -1)
         } else {
             s.turn_page(bin_page(s.trash), s.spaces[here].id, 1)
         }
@@ -128,7 +124,7 @@ fn State.swap_space(mut s: State, at: u64) {
     let binned = s.in_trash()
     s.spaces[from].folders = std.mem.take(mut s.folders)
     s.spaces[from].groups = std.mem.take(mut s.groups)
-    s.spaces[from].tops = std.mem.take(mut s.tops)
+    s.spaces[from].rows = std.mem.take(mut s.rows)
     s.spaces[from].behind = std.mem.take(mut s.behind)
     s.spaces[from].ahead = std.mem.take(mut s.ahead)
     if binned {
@@ -143,7 +139,7 @@ fn State.swap_space(mut s: State, at: u64) {
     s.space = at
     s.folders = std.mem.take(mut s.spaces[at].folders)
     s.groups = std.mem.take(mut s.spaces[at].groups)
-    s.tops = std.mem.take(mut s.spaces[at].tops)
+    s.rows = std.mem.take(mut s.spaces[at].rows)
     s.behind = std.mem.take(mut s.spaces[at].behind)
     s.ahead = std.mem.take(mut s.spaces[at].ahead)
     s.arrange()
@@ -233,6 +229,8 @@ fn State.drop_space(mut s: State, id: u64) {
     if at == s.space { s.to_space(at - 1) }
     let _ = try s.spaces.remove(at)
     if s.space > at { s.space -= 1 }
+    // What runs goes on, under the line of the others.
+    s.run_pins.retain { p => p.space != id }
     s.todo.push(.Folders)
     s.refresh(true)
 }
@@ -245,7 +243,7 @@ fn State.add_to_space(mut s: State, path: str, id: u64) {
     if found.is_empty() { return }
     s.spaces[at].folders.retain { f => f.path != path || !f.temp }
     for f in s.spaces[at].folders { if f.path == path { return } }
-    s.spaces[at].folders.push(Folder { pinned: true, temp: false, group: 0, count: 0, ..found[0].clone() })
+    s.spaces[at].folders.push(Folder { pinned: true, temp: false, count: 0, ..found[0].clone() })
     s.todo.push(.Folders)
     s.refresh(true)
     say(mut s, "${found[0].name} → ${s.space_emoji(at)} ${s.space_name(at)}", false)
@@ -299,7 +297,7 @@ fn State.back_elsewhere(mut s: State, id: u64, path: str) -> bool {
         for g in mut p.groups {
             if g.id != id { continue }
             g.path = path.clone()
-            p.folders.push(Folder { pinned: true, group: id, ..own_folder(path) })
+            p.folders.push(Folder { pinned: true, ..own_folder(path) })
             return true
         }
     }
@@ -326,7 +324,7 @@ priv fn nearest(folders: Vec<Folder>, path: str) -> str {
 
 fn State.set_icon(mut s: State, what: IconOf, emoji: str) {
     match what {
-        .Group { id } => { if id != HOME { if s.group(id) is .Some(i) { s.groups[i].emoji = emoji.clone() } } }
+        .Group { id } => { if s.group(id) is .Some(i) { s.groups[i].emoji = emoji.clone() } }
         // A space is nothing but its emoji, so it always has one.
         .Space { id } => { if !emoji.is_empty() { if s.space_at(id) is .Some(i) { s.spaces[i].emoji = emoji.clone() } } }
     }

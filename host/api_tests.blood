@@ -1,0 +1,140 @@
+namespace strays
+
+/// A space with a plugin at work, which may navigate, and one that may not.
+priv fn place() -> State {
+    let s = State.new([Folder { path: "/u/Work", name: "Work", icon: "folder" }], .En)
+    let _ = s.lib.put(Found { path: "/u/Work/a/n.txt", kind: .Other, size: 1, modified: 1 })
+    let _ = s.lib.put(Found { path: "/u/Work/b/m.txt", kind: .Other, size: 1, modified: 1 })
+    s.home = "/u"
+    s.spaces[0].media = false
+    s.win_w = 1120.0
+    s.win_h = 740.0
+    s.any_program = true
+    s.set_plugins(["go", "{\"program\":\"go\",\"may\":[\"navigate\"]}", "shy", "{\"program\":\"shy\"}", "sh", "{\"run\":\"x\"}"])
+    s.refresh()
+    for id in ["go", "shy"] { let _ = s.wake_plugin(id) }
+    s
+}
+/// What one of them was told since the last time.
+priv fn mail(mut s: State, at: u64) -> str { let out: str = s.links[at].out.to_str() ?? "?"; s.links[at].out.clear(); out }
+priv fn api_says(mut s: State, at: u64, line: str) -> str {
+    let _ = mail(mut s, at)
+    let no = s.links[at].no
+    let _ = s.link_heard(no, std.bytes.of_str("$line\n"))
+    mail(mut s, at)
+}
+priv const OPEN_B: str = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"navigate.open\",\"params\":{\"path\":\"/u/Work/b\"}}"
+
+test "a plugin hears where people are when it starts, and again when that changes" {
+    let s = place()
+    assert s.links.len() == 2 && s.wake_plugin("sh").is_none() && s.wake_plugin("none").is_none()
+    let first = mail(mut s, 0)
+    assert first.contains("\"hello\"") && first.contains("\"api\":1") && first.ends_with("}\n")
+    s.tend_links()
+    let _ = mail(mut s, 0)
+    s.tend_links()
+    assert mail(mut s, 0).is_empty()
+    send(mut s, .Go { folder: "/u/Work/a" })
+    s.tend_links()
+    let then = mail(mut s, 0)
+    assert then.contains("context.changed") && then.contains("\"folder\":\"/u/Work/a\"") && mail(mut s, 1).ends_with(then)
+    assert api_says(mut s, 1, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"context.get\"}").contains("\"folder\":\"/u/Work/a\"")
+}
+
+test "it takes people somewhere only after they did something, and only where Strays has a place" {
+    let s = place()
+    s.pane.now = 100_000_000_000
+    assert api_says(mut s, 0, OPEN_B).contains("nobody did anything") && s.query.folder == ""
+    s.tell_plugin("go", "test", "{}", true)
+    assert api_says(mut s, 0, OPEN_B).contains("\"result\":null") && s.query.folder == "/u/Work/b"
+    assert api_says(mut s, 0, OPEN_B.replace("/u/Work/b", "/etc")).contains("not a folder") && s.query.folder == "/u/Work/b"
+    assert api_says(mut s, 0, OPEN_B.replace("/u/Work/b", "/u/Work/../../etc")).contains("not a folder")
+    assert api_says(mut s, 0, OPEN_B.replace("/u/Work/b\"", "/u/Work/a\",\"bring\":\"#1\"")).contains("no such page")
+    s.pane.now += 60_000_000_000
+    assert api_says(mut s, 0, OPEN_B.replace("/u/Work/b", "/u/Work/a")).contains("nobody did anything")
+}
+
+test "what is not in its may is refused, and says so" {
+    let s = place()
+    s.tell_plugin("shy", "test", "{}", true)
+    assert api_says(mut s, 1, OPEN_B).contains("plugin.json") && s.query.folder == ""
+}
+
+test "messages that are wrong get an answer and change nothing" {
+    let s = place()
+    s.tell_plugin("go", "test", "{}", true)
+    for bad in ["{", "7", "[]", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"files.erase\"}", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"navigate.open\",\"params\":{\"path\":7}}", "{\"jsonrpc\":\"2.0\",\"method\":\"navigate.open\"}"] {
+        assert api_says(mut s, 0, bad).contains("\"error\"")
+    }
+    assert s.query.folder == "" && s.links.len() == 2
+}
+
+test "messages come in pieces, and one that never ends is cut off" {
+    let s = place()
+    s.tell_plugin("go", "test", "{}", true)
+    let no = s.links[0].no
+    let all = std.bytes.of_str("$OPEN_B\n$OPEN_B\n")
+    let _ = mail(mut s, 0)
+    for b in all { assert s.link_heard(no, [b]) }
+    assert s.query.folder == "/u/Work/b" && mail(mut s, 0).split("\n").len() == 3
+    let much = std.bytes.Bytes.zeroed(1024 * 1024)
+    let ok = true
+    for _ in 0..9 { ok = s.link_heard(no, much.view_of()) }
+    assert !ok
+}
+
+test "one that keeps ending is left out, with one message" {
+    let s = place()
+    s.pane.now = 1_000_000_000_000
+    for _ in 0..3 {
+        let .Some(i) = s.wake_plugin("go") else { assert false; return }
+        let no = s.links[i].no
+        s.link_fell(no)
+    }
+    assert s.wake_plugin("go").is_none() && s.toast.text.contains("keeps stopping")
+    s.pane.now += 61_000_000_000
+    assert s.wake_plugin("go").is_some()
+}
+
+test "one that was taken out is ended" {
+    let s = place()
+    s.todo.clear()
+    s.set_plugins(["go", "{\"program\":\"go\"}"])
+    let ended: u64 = 0
+    for t in s.todo { if t is .LinkClose { .. } { ended += 1 } }
+    assert ended == 1
+}
+
+test "a program that does not come with Strays does not start" {
+    let s = place()
+    s.links.clear()
+    s.todo.clear()
+    s.any_program = false
+    s.sort_plugins()
+    s.todo.clear()
+    assert s.wake_plugin("go").is_none() && s.links.is_empty() && s.todo.is_empty()
+    s.set_plugins(["/go", "{\"program\":\"go\"}"])
+    assert s.wake_plugin("go").is_some()
+}
+
+test "stray in a terminal goes and opens while people look at it, and only what its plugin may" {
+    let s = bench()
+    s.set_plugins(["/sh", "{\"run\":\"\",\"may\":[\"navigate\",\"open\"]}", "/shy", "{\"run\":\"x\"}"])
+    send(mut s, .Go { folder: "/u/Work/demo" })
+    s.run_plugin("sh", "")
+    let _ = s.tty_opened(s.sessions[0].no, 70, 9)
+    assert (try s.terminal_asked(70, "context", "", 0)) is .Ok(_)
+    assert (try s.terminal_asked(70, "go", "/u/Work/demo/src", 0)).is_ok() && s.query.folder == "/u/Work/demo/src"
+    assert (try s.terminal_asked(70, "open", "/u/Work/demo/README.md", 3)).is_ok()
+    // Not another process, not a word nobody knows, and not where Strays does not look.
+    assert (try s.terminal_asked(71, "context", "", 0)).is_err()
+    assert (try s.terminal_asked(70, "drop", "/u/Work/demo", 0)).is_err()
+    assert (try s.terminal_asked(70, "go", "/etc", 0)).is_err() && s.query.folder == "/u/Work/demo/src"
+    // In another folder its terminal is not on screen.
+    send(mut s, .Go { folder: "/u/Work/plain" })
+    assert (try s.terminal_asked(70, "go", "/u/Work/demo", 0)).is_err() && s.query.folder == "/u/Work/plain"
+    s.run_plugin("shy", "")
+    let _ = s.tty_opened(s.sessions[1].no, 72, 10)
+    assert (try s.terminal_asked(72, "go", "/u/Work/demo", 0)).is_err()
+    assert (try s.terminal_asked(72, "context", "", 0)).is_ok()
+}

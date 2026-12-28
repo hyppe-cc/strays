@@ -1,0 +1,124 @@
+namespace strays
+
+priv const SECOND: u64 = 1_000_000_000
+priv fn afloat() -> State {
+    let s = studio()
+    s.calm = false
+    send(mut s, .FloatSide { on: true })
+    // It leaves with the pointer.
+    send(mut s, .NearSide { on: false })
+    for _ in 0..3 { later(mut s, SECOND) }
+    at_rest(mut s)
+    s
+}
+/// So much later.
+priv fn later(mut s: State, by: u64) { let _ = s.tend_pane(s.pane.now + by) }
+
+test "the sidebar stays, whatever opens beside the files" {
+    let s = studio()
+    in_code(mut s, "a.ts")
+    at_rest(mut s)
+    assert s.thin() && s.has_side() && s.side_w() == SIDE_W && s.cover() == 0.0 && s.lay().main.x == SIDE_W
+    assert s.nears(0.0).is_none() && s.row_at(SIDE_W - SIDE_PAD - 4.0, spaces_top(s.win_h) + 5.0) == .Some(.NewSpace)
+}
+
+test "a floating one leaves its place to the panels, and comes over them from the edge" {
+    let s = afloat()
+    let lay = s.lay()
+    assert lay.main.x == EDGE && !s.has_side() && s.cover() == 0.0
+    assert s.row_at(SIDE_W - SIDE_PAD - 4.0, spaces_top(s.win_h) + 5.0).is_none()
+    // Passing the edge is not enough.
+    assert s.nears(3.0) == .Some(true) && s.nears(100.0).is_none()
+    send(mut s, .NearSide { on: true })
+    later(mut s, 20_000_000)
+    assert !s.sidebar.out && s.pane.due.is_some()
+    later(mut s, 90_000_000)
+    assert s.sidebar.out && s.gliding()
+    later(mut s, 60_000_000)
+    let part = s.cover()
+    assert part > 0.0 && part < SIDE_W && !s.has_side()
+    later(mut s, SECOND)
+    assert s.cover() == SIDE_W && s.has_side() && s.lay() == lay
+    // Under it nothing of the files hears a click.
+    let y = s.grid().top + 5.0
+    assert s.file_at(100.0, y).is_none() && s.sub_under(100.0, y).is_none()
+    // Over it the pointer can go anywhere, and a little past it.
+    assert s.nears(100.0).is_none() && s.nears(SIDE_W + 5.0).is_none() && s.nears(SIDE_W + 40.0) == .Some(false) && s.nears(-1.0) == .Some(false)
+    send(mut s, .NearSide { on: false })
+    later(mut s, 100_000_000)
+    assert s.sidebar.out
+    // Back in time.
+    send(mut s, .NearSide { on: true })
+    later(mut s, SECOND)
+    assert s.sidebar.out && s.cover() == SIDE_W
+    send(mut s, .NearSide { on: false })
+    later(mut s, 10_000_000)
+    later(mut s, SECOND)
+    later(mut s, SECOND)
+    assert !s.sidebar.out && s.cover() == 0.0
+}
+
+test "it stays while people are in the middle of something there, and with less movement it does not slide" {
+    let s = afloat()
+    s.calm = true
+    // A new space has its form there, so it comes by itself.
+    send(mut s, .AskSpace)
+    later(mut s, 1)
+    assert s.drafting() && s.cover() == SIDE_W && s.has_side()
+    send(mut s, .CancelSpace)
+    later(mut s, 1)
+    later(mut s, SECOND)
+    assert s.cover() == 0.0
+    // A menu that was opened from it.
+    send(mut s, .NearSide { on: true })
+    later(mut s, 1)
+    later(mut s, SECOND)
+    s.offered = side_menu(s)
+    send(mut s, .NearSide { on: false })
+    later(mut s, SECOND)
+    later(mut s, SECOND)
+    assert s.sidebar.out
+    s.offered.clear()
+    later(mut s, 1)
+    later(mut s, SECOND)
+    assert !s.sidebar.out
+}
+
+test "whoever lets it float still has it under the pointer, and the choice is kept" {
+    let s = studio()
+    send(mut s, .FloatSide { on: true })
+    assert s.sidebar.out && s.cover() == SIDE_W
+    let kept = false
+    for t in s.todo { if t is .Keep { kept = true } }
+    assert kept
+    let t = studio()
+    assert !t.sidebar.floats && restore_settings(encode_settings(s), mut t) && t.sidebar.floats && t.lay().main.x == EDGE
+    send(mut s, .FloatSide { on: false })
+    at_rest(mut s)
+    assert s.lay().main.x == SIDE_W && s.cover() == 0.0 && s.has_side()
+}
+
+test "a floating sidebar is a card over the panels, and they stay where they are" {
+    let s = afloat()
+    in_code(mut s, "a.ts")
+    send(mut s, .NearSide { on: true })
+    later(mut s, 1)
+    later(mut s, SECOND)
+    later(mut s, SECOND)
+    let r = rig(s)
+    let side = r.scene.rect_of(ui.key("root").child("side")) ?? NOWHERE
+    let edge = r.scene.rect_of(ui.key("root").child("edge")) ?? NOWHERE
+    let main = r.scene.rect_of(ui.key("root").child("edge").child("body").child("main").child("files")) ?? NOWHERE
+    let card = r.scene.rect_of(ui.key("root").child("side").child("card at").child("card")) ?? NOWHERE
+    assert side.x == 0.0 && side.w == SIDE_W && edge.x == 0.0
+    assert card.x == SIDE_AROUND && card.y == SIDE_AROUND && card.x + card.w == s.card_end() && card.y + card.h == s.win_h - SIDE_AROUND
+    assert main.x == EDGE && main.w == s.lay().main.w
+    let button = r.scene.rect_of(ui.key("root").child("side").child("keep").child("button")) ?? NOWHERE
+    assert button.x == LIGHTS_W && button.x + button.w <= SIDE_W
+    // A press on the card does not reach the files under it, and a row on it can be pressed.
+    let was = (s.cursor.clone(), s.pages.len())
+    click(mut r, mut s, 120.0, s.win_h - 120.0)
+    assert s.cursor == was.0 && s.pages.len() == was.1
+    click(mut r, mut s, 100.0, SIDE_TOP + 16.0)
+    assert s.query.folder.is_empty()
+}

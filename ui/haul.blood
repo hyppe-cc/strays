@@ -2,7 +2,7 @@
 namespace strays
 
 /// A folder of the sidebar that went to the Trash, and the space it was in: undo puts it back there.
-pub struct Lost { pub space: u64, pub folder: Folder }
+pub struct Lost { pub space: u64, pub folder: Folder, pub group: u64 = 0 }
 priv const LOST_KEPT: u64 = 50
 
 /// What macOS makes in every home folder. It takes them back, or puts new ones there.
@@ -117,16 +117,16 @@ fn State.follow_folders(mut s: State, o: Outcome) {
     if !went.is_empty() {
         let here = s.spaces[s.space].id
         let gone: Vec<Lost> = []
-        changed = tend(mut s.folders, mut s.groups, mut s.tops, went, binned, here, mut gone)
+        changed = tend(mut s.folders, mut s.groups, mut s.rows, went, binned, here, mut gone)
         for i in 0..s.spaces.len() {
             if i != s.space {
                 let p = std.mem.take(mut s.spaces[i].folders)
                 let g = std.mem.take(mut s.spaces[i].groups)
-                let t = std.mem.take(mut s.spaces[i].tops)
+                let t = std.mem.take(mut s.spaces[i].rows)
                 if tend(mut p, mut g, mut t, went, binned, s.spaces[i].id, mut gone) { changed = true }
                 s.spaces[i].folders = move p
                 s.spaces[i].groups = move g
-                s.spaces[i].tops = move t
+                s.spaces[i].rows = move t
             }
             if moved_to(s.spaces[i].place, went) is .Some(to) { s.spaces[i].place = if binned { "" } else { to } }
         }
@@ -141,8 +141,9 @@ fn State.follow_folders(mut s: State, o: Outcome) {
         for l in back {
             let .Some(i) = s.space_at(l.space) else { continue }
             changed = true
-            if i == s.space { if !holds(s.folders, l.folder.path) { s.folders.push(l.folder.clone()) } }
-            else if !holds(s.spaces[i].folders, l.folder.path) { s.spaces[i].folders.push(l.folder.clone()) }
+            let place = Placed { key: l.folder.path.clone(), group: l.group }
+            if i == s.space { if !holds(s.folders, l.folder.path) { s.folders.push(l.folder.clone()); if l.group != 0 { s.rows.push(move place) } } }
+            else if !holds(s.spaces[i].folders, l.folder.path) { s.spaces[i].folders.push(l.folder.clone()); if l.group != 0 { s.spaces[i].rows.push(move place) } }
         }
     }
     if changed { s.arrange(); s.todo.push(.Folders) }
@@ -160,13 +161,13 @@ priv fn holds(folders: Vec<Folder>, path: str) -> bool { for f in folders { if f
 priv fn under_any(path: str, trips: Vec<Trip>) -> bool { for t in trips { if is_under(path, t.to) { return true } }; false }
 
 /// The same for the sidebar of one space. Answers whether anything in it changed.
-priv fn tend(mut folders: Vec<Folder>, mut groups: Vec<SideGroup>, mut tops: Vec<str>, went: Vec<Trip>, binned: bool, space: u64, mut gone: Vec<Lost>) -> bool {
+priv fn tend(mut folders: Vec<Folder>, mut groups: Vec<SideGroup>, mut rows: Vec<Placed>, went: Vec<Trip>, binned: bool, space: u64, mut gone: Vec<Lost>) -> bool {
     let changed = false
     let kept: Vec<Folder> = []
     for f in folders {
         let .Some(to) = moved_to(f.path, went) else { kept.push(f.clone()); continue }
         changed = true
-        if binned { gone.push(Lost { space, folder: f.clone() }); continue }
+        if binned { let group: u64 = 0; for r in rows { if r.key == f.path { group = r.group } }; gone.push(Lost { space, folder: f.clone(), group }); continue }
         let g = f.clone()
         // It keeps a name of its own, as the standard ones have.
         if g.name == (std.path.file_name(g.path) ?? "") { g.name = std.path.file_name(to) ?? "" }
@@ -175,8 +176,6 @@ priv fn tend(mut folders: Vec<Folder>, mut groups: Vec<SideGroup>, mut tops: Vec
     }
     folders = move kept
     for g in mut groups { if !g.path.is_empty() { if moved_to(g.path, went) is .Some(to) { g.path = if binned { "" } else { to }; changed = true } } }
-    let order: Vec<str> = []
-    for t in tops { if moved_to(t, went) is .Some(to) { if !binned { order.push(to) } } else { order.push(t.clone()) } }
-    tops = move order
+    if binned { rows.retain { r => moved_to(r.key, went).is_none() } } else { for r in mut rows { if moved_to(r.key, went) is .Some(to) { r.key = to } } }
     changed
 }

@@ -220,6 +220,15 @@ static NSAttributedString *marked(NSString *text, NSURL *base, double room) {
     return out;
 }
 
+NSAttributedString *strays_marked(NSString *text, NSString *path, const uint32_t *inks, double room) {
+    for (int i = 0; i < INKS; i++) g_ink[i] = color_of(inks[i]);
+    return marked(text, [NSURL fileURLWithPath:path.stringByDeletingLastPathComponent isDirectory:YES], room);
+}
+void strays_open_link(id link) {
+    NSURL *u = [link isKindOfClass:NSURL.class] ? link : nil;
+    if (u && may_open(u)) [NSWorkspace.sharedWorkspace openURL:u];
+}
+
 // ---- The views ----------------------------------------------------------------------------
 
 @interface StraysText : NSTextView <NSTextViewDelegate>
@@ -228,8 +237,7 @@ static NSAttributedString *marked(NSString *text, NSURL *base, double room) {
 // As the files beside it, which take the click that brings the window to the front.
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
 - (BOOL)textView:(NSTextView *)v clickedOnLink:(id)link atIndex:(NSUInteger)i {
-    NSURL *u = [link isKindOfClass:NSURL.class] ? link : nil;
-    if (u && may_open(u)) [NSWorkspace.sharedWorkspace openURL:u];
+    strays_open_link(link);
     return YES;
 }
 @end
@@ -238,6 +246,7 @@ static NSAttributedString *marked(NSString *text, NSURL *base, double room) {
 @interface StraysScroll : NSScrollView
 @end
 @implementation StraysScroll
+- (NSView *)hitTest:(NSPoint)p { return strays_covered(self, p) ? nil : [super hitTest:p]; }
 - (void)setScrollerStyle:(NSScrollerStyle)style { [super setScrollerStyle:NSScrollerStyleOverlay]; }
 @end
 
@@ -256,6 +265,10 @@ static void make_text(void) {
     g_scroll.wantsLayer = YES;
     g_scroll.hidden = YES;
     g_scroll.drawsBackground = NO;
+    // It ends at the round corners of its panel.
+    g_scroll.layer.cornerRadius = 11;
+    g_scroll.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+    g_scroll.layer.masksToBounds = YES;
     g_scroll.hasVerticalScroller = g_scroll.hasHorizontalScroller = YES;
     g_scroll.autohidesScrollers = YES;
     g_scroll.scrollerStyle = NSScrollerStyleOverlay;
@@ -309,8 +322,7 @@ void strays_reader_text(const uint8_t *path, uint64_t path_len, const uint8_t *t
 
         NSAttributedString *say = nil;
         if (formatted) {
-            NSURL *base = [NSURL fileURLWithPath:strays_text(path, path_len).stringByDeletingLastPathComponent isDirectory:YES];
-            say = marked(strays_text(text, len), base, MAX(80, g_scroll.contentSize.width - 30));
+            say = strays_marked(strays_text(text, len), strays_text(path, path_len), inks, MAX(80, g_scroll.contentSize.width - 30));
         }
         if (!say) {
             NSMutableParagraphStyle *p = [NSMutableParagraphStyle new];
@@ -354,6 +366,7 @@ void strays_reader_place(uint64_t host, float x, float y, float w, float h) {
         make_text();
         BOOL top = g_scroll.contentView.bounds.origin.y < 1;
         g_scroll.frame = NSMakeRect(x, root.bounds.size.height - y - h, w, h);
+        strays_reader_cover();
         if (g_scroll.superview != root) [root addSubview:g_scroll];
         // Lines wrap again when the width changes, and the text keeps its place by moving. At the top it has to stay there.
         if (top) to_line(0);
@@ -361,14 +374,22 @@ void strays_reader_place(uint64_t host, float x, float y, float w, float h) {
     }
 }
 
+void strays_reader_cover(void) { strays_cover_view(g_scroll); }
+
 void strays_reader_hide(uint32_t softly) {
     if (!g_scroll || g_scroll.hidden) return;
     strays_let_keys_go(g_scroll);
-    if (softly) strays_fade(g_scroll, NO); else g_scroll.hidden = YES;
+    if (softly) strays_leave(g_scroll, 0); else g_scroll.hidden = YES;
 }
 
 // For test runs: how much text there is, and how far it was scrolled.
 uint64_t strays_reader_state(float *scroll) {
     *scroll = g_scroll ? (float)g_scroll.contentView.bounds.origin.y : 0;
     return g_scroll && !g_scroll.hidden ? g_text.textStorage.length : 0;
+}
+
+void strays_pages_dim(uint32_t on) {
+    g_scroll.alphaValue = on ? 0.35 : 1;
+    strays_pdf_dim(on);
+    strays_code_dim(on);
 }

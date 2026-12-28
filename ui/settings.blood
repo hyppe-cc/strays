@@ -1,0 +1,202 @@
+/// The Settings window: how it is laid out and what happens in it. Which plugins can be used is decided in
+/// `host/roster.blood`, and `view_settings.blood` draws it.
+namespace strays
+
+@derive(Copy, Eq, Show) pub enum ConfigTab { General, Plugins }
+
+/// A plugin that waits for a yes. `waiting` is where the helper keeps it, or "" for one that lies in the home folder already.
+@derive(Eq) pub struct Offer {
+    pub plugin: Plugin
+    pub waiting: str = ""
+    /// What it could do when people agreed to it before.
+    pub was: Option<Yes> = .None
+    /// There is one with this name, which goes to the Trash.
+    pub over: bool = false
+}
+
+pub struct Config {
+    pub open: bool = false
+    pub tab: ConfigTab = .Plugins
+    pub scroll: f32 = 0.0
+    pub w: f32 = CONFIG_W
+    pub h: f32 = CONFIG_H
+    pub offer: Option<Offer> = .None
+    /// The Git address is being typed.
+    pub asking: bool = false
+    pub field: ui.TextField = ui.TextField {}
+    /// The helper fetches or moves one. Its number is that of the call, and only the last one counts.
+    pub busy: bool = false
+    pub no: u64 = 0
+    /// The one that is being updated, and what a plugin from Git was asked for with.
+    pub renews: str = ""
+    pub from: str = ""
+    /// The one that people agreed to, on its way to its place.
+    pub coming: Option<Plugin> = .None
+    /// What went well or wrong, under the list.
+    pub note: str = ""
+    /// The plugin whose options show instead of the list, or "".
+    pub about: str = ""
+    /// The row in the hand, and how far it went.
+    pub held: str = ""
+    pub by: f32 = 0.0
+}
+
+pub const CONFIG_W: f32 = 620.0
+pub const CONFIG_H: f32 = 520.0
+/// Over what scrolls: the tabs, beside the buttons of the window.
+pub const CONFIG_TOP: f32 = 60.0
+pub const CONFIG_FOOT: f32 = 56.0
+pub const CONFIG_ROW: f32 = 58.0
+pub const CONFIG_PAD: f32 = 20.0
+
+/// How far the rows can be scrolled.
+fn State.config_most(s: State) -> f32 { std.num.max<f32>(s.roster.known.len().to_f32() * CONFIG_ROW + 2.0 * EDGE - (s.config.h - CONFIG_TOP - CONFIG_FOOT), 0.0) }
+/// The place a row in the hand would take.
+fn State.config_place(s: State, i: u64) -> u64 {
+    let to = i.to_f32() + s.config.by / CONFIG_ROW + 0.5
+    if to <= 0.0 { 0 } else { std.num.min<u64>(to.to_u64(), std.num.max<u64>(s.roster.known.len(), 1) - 1) }
+}
+/// Where each row lies while one of them is in the hand.
+fn State.config_y(s: State, i: u64) -> f32 {
+    let at = i.to_f32() * CONFIG_ROW
+    let .Some(h) = s.known(s.config.held) else { return at }
+    if h == i { return std.num.clamp<f32>(at + s.config.by, 0.0, (s.roster.known.len() - 1).to_f32() * CONFIG_ROW) }
+    let to = s.config_place(h)
+    if h < i && i <= to { at - CONFIG_ROW } else if to <= i && i < h { at + CONFIG_ROW } else { at }
+}
+
+/// An address without the name and the password that may be in it.
+pub fn shown_address(from: str) -> str {
+    let at = from.find("://") ?? return from.clone()
+    let rest: str = from[at + 3..].clone()
+    let end = rest.find("/") ?? rest.len()
+    let cut: Option<u64> = .None
+    for i in 0..end { if rest.byte(i) == '@' { cut = .Some(i) } }
+    if cut is .Some(c) { "${from[..at + 3]}${rest[c + 1..]}" } else { from.clone() }
+}
+/// What a plugin is called when its file does not say it: the end of its address or folder.
+pub fn name_in_address(from: str) -> str {
+    let text = from.trim()
+    while text.ends_with("/") { text = text[..text.len() - 1].clone() }
+    if text.ends_with(".git") { text = text[..text.len() - 4].clone() }
+    let start: u64 = 0
+    for i in 0..text.len() { if text.byte(i) == '/' || text.byte(i) == ':' { start = i + 1 } }
+    text[start..].clone()
+}
+/// Git gets only what goes over https or ssh.
+pub fn is_address(text: str) -> bool {
+    let t = text.trim()
+    if t.contains(" ") || t.starts_with("-") { return false }
+    if t.starts_with("https://") || t.starts_with("ssh://") { return t.len() > 10 }
+    // user@host:path
+    let at = t.find("@") ?? return false
+    let colon = t.find(":") ?? return false
+    at > 0 && colon > at + 1 && colon + 1 < t.len() && !t.contains("://")
+}
+
+fn State.show_settings(mut s: State) {
+    if s.config.open { s.todo.push(.FrontSettings); return }
+    s.config = Config { open: true, no: s.config.no, tab: if s.roster.known.is_empty() { .General } else { .Plugins } }
+}
+/// What waited for an answer gets a no.
+fn State.shut_settings(mut s: State) {
+    s.answer_offer(false)
+    s.config.open = false
+    // What is still being fetched is not asked about any more.
+    if s.config.coming.is_none() { s.config.busy = false }
+}
+fn State.type_address(mut s: State) {
+    s.config.asking = true
+    s.config.note = ""
+    // One that failed is there again, to put right.
+    s.config.field.select_all()
+}
+fn State.enter_address(mut s: State) {
+    let text: str = s.config.field.value.trim().clone()
+    if !is_address(text) { s.config.note = tr(s.lang, .NotAddress); return }
+    s.fetch_plugin(text, true)
+}
+/// The panels as they were before anyone moved them. What is open in them stays.
+fn State.panels_again(mut s: State) {
+    let from = s.lay()
+    s.panels.right = 0.0
+    s.panels.bottom = 0.0
+    s.panels.large = 0.0
+    s.panels.broad = 0.0
+    s.panels.wide = false
+    s.panels.homes = Map.new()
+    s.panels.order.clear()
+    s.glide_from(from)
+    s.settle_files()
+    s.todo.push(.Keep)
+}
+fn State.fetch_plugin(mut s: State, from: str, git: bool, renews: str = "") {
+    s.config.no += 1
+    s.config.busy = true
+    s.config.note = ""
+    s.config.asking = false
+    s.config.renews = renews.clone()
+    s.config.from = from.clone()
+    s.todo.push(.FetchPlugin { no: s.config.no, from: from.clone(), git })
+}
+/// It is there, and waits for a yes. `why` says what went wrong instead.
+pub fn State.fetched(mut s: State, no: u64, waiting: str, text: str, print: str, commit: str, why: str) {
+    if no != s.config.no || !s.config.busy { let note = s.config.note.clone(); s.refuse_plugin(waiting, note); return }
+    s.config.busy = false
+    if !why.is_empty() { let note = "${tr(s.lang, .NotFetched)} ${tr_why(s.lang, why)}"; s.refuse_plugin(waiting, note); return }
+    let .Some(p) = read_one(text, if s.config.renews.is_empty() { name_in_address(s.config.from) } else { s.config.renews }) else { let note = "${tr(s.lang, .NotFetched)} ${tr(s.lang, .NoManifest)}"; s.refuse_plugin(waiting, note); return }
+    // An update stays what it was, whatever it calls itself now.
+    if !s.config.renews.is_empty() { p.id = s.config.renews.clone() }
+    p.print = print.clone()
+    p.commit = commit.clone()
+    if !commit.is_empty() { p.from = s.config.from.clone() }
+    let over = false
+    if s.roster.texts.contains("$OURS${p.id}") { let note = "“${p.id}” ${tr(s.lang, .NameTaken)}"; s.refuse_plugin(waiting, note); return }
+    if s.known(p.id) is .Some(i) {
+        let old = s.roster.known[i].clone()
+        if old.print == print && s.trust_of(old) is .Agreed { let note = "${old.name} ${tr(s.lang, .UpToDate)}"; s.refuse_plugin(waiting, note); return }
+        over = true
+    }
+    s.config.field.set("")
+    s.config.offer = .Some(Offer { was: s.yes_of(p.id), plugin: move p, waiting: waiting.clone(), over })
+}
+/// Says why, and what was fetched goes away again.
+priv fn State.refuse_plugin(mut s: State, waiting: str, note: str) {
+    s.config.note = note.clone()
+    if !waiting.is_empty() { s.todo.push(.SettlePlugin { waiting: waiting.clone(), id: "", print: "", keep: false }) }
+}
+fn State.yes_of(s: State, id: str) -> Option<Yes> { for y in s.roster.yeses { if y.id == id { return .Some(y.clone()) } }; .None }
+
+/// Asks about one that lies in the home folder already.
+fn State.review_plugin(mut s: State, id: str) {
+    let .Some(i) = s.known(id) else { return }
+    let p = s.roster.known[i].clone()
+    if p.print.is_empty() { s.config.note = "${p.name} ${tr(s.lang, .CannotCheck)}"; return }
+    s.config.offer = .Some(Offer { was: s.yes_of(id), plugin: move p })
+}
+/// The answer to the question.
+fn State.answer_offer(mut s: State, yes: bool) {
+    let .Some(o) = std.mem.replace(mut s.config.offer, .None) else { return }
+    if o.waiting.is_empty() { if yes { s.agree(o.plugin) }; return }
+    if yes {
+        s.config.busy = true
+        s.config.coming = .Some(o.plugin.clone())
+    }
+    s.todo.push(.SettlePlugin { waiting: o.waiting.clone(), id: o.plugin.id.clone(), print: o.plugin.print.clone(), keep: yes })
+}
+/// The helper moved one, or could not. A yes counts once the files are in their place, and what lies there is read again.
+pub fn State.settled_plugin(mut s: State, why: str) {
+    s.config.busy = false
+    let coming = std.mem.replace(mut s.config.coming, .None)
+    if !why.is_empty() { s.config.note = tr_why(s.lang, why) } else if coming is .Some(p) { s.trust(p) }
+    s.todo.push(.AskPlugins)
+}
+
+/// What the helper says, in words for people. What Git said stays as it is.
+priv fn tr_why(l: Lang, why: str) -> str {
+    if why == "no git" { return tr(l, .NoGit) }
+    if why == "no plugin.json" { return tr(l, .NoManifest) }
+    if why.starts_with("too large") { return tr(l, .TooLargePlugin) }
+    if why == "its files changed" { return tr(l, .FilesChanged) }
+    why.clone()
+}

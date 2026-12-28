@@ -2,6 +2,8 @@
 # Builds build/Strays.app: signed and sandboxed, the same shape that ships.
 #   ./tools/build-app.sh              development build, with its own bundle ID, so the installed app is untouched
 #   SANDBOX=0 ./tools/build-app.sh    same, without the sandbox
+#   TERMINAL=0 …                      without the helper that runs shells and its fonts, and so without plugins, as in the App Store
+#   PLUGINS_HOME=path …               for tests: a folder in place of ~/.config/strays, also for what goes to the Trash
 #   BIN=path SIGN=0 …                 only makes the bundle, around a program that is there already (tools/release.sh)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -78,11 +80,39 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+# The shells run in this one, outside the sandbox. ARCHS="arm64 x86_64" for both.
+HELPER="$APP/Contents/XPCServices/StraysTerminal.xpc"
+if [ "${TERMINAL:-1}" = "1" ]; then
+# The only thing in a folder that terminals of Strays look for commands in.
+mkdir -p "$APP/Contents/Resources/bin"
+cat > "$APP/Contents/Resources/bin/stray" <<'SH'
+#!/bin/sh
+exec "$(dirname "$(realpath "$0")")/../stray" "$@"
+SH
+chmod 755 "$APP/Contents/Resources/bin/stray"
+  cp -R assets/fonts "$APP/Contents/Resources/fonts"
+  mkdir -p "$HELPER/Contents/MacOS"
+  FLAGS=()
+  for arch in ${ARCHS:-arm64}; do FLAGS+=(-arch "$arch"); done
+  clang "${FLAGS[@]}" -std=c23 -fobjc-arc -Wall -Werror -O2 -mmacosx-version-min=15.0 -framework Foundation -framework Security \
+    helper/strays_terminal.m -o "$HELPER/Contents/MacOS/StraysTerminal"
+  sed -e "s/@BUNDLE_ID@/$BUNDLE_ID/" -e "s/@VERSION@/$VERSION/" -e "s/@BUILD@/$BUILD/" helper/Info.plist > "$HELPER/Contents/Info.plist"
+  # Only for tests: plugins of the home folder are read from there, and Git may clone from the disk.
+  if [ -n "${PLUGINS_HOME:-}" ]; then /usr/libexec/PlistBuddy -c "Add :StraysPlugins string $PLUGINS_HOME" "$HELPER/Contents/Info.plist"; fi
+  ./tools/build-plugins.sh "$HELPER/Contents/Resources/plugins"
+fi
 if [ "${SIGN:-1}" = "0" ]; then echo "Made $APP ($BUNDLE_ID), not signed"; exit 0; fi
+# What is inside is signed first. It has no entitlements: those of the app would put it in the sandbox.
+if [ -d "$HELPER" ]; then
+  for program in "$HELPER"/Contents/Resources/plugins/*/*; do
+    [ -x "$program" ] && codesign --force --options runtime --sign "$IDENTITY" "$program"
+  done
+  codesign --force --options runtime --sign "$IDENTITY" "$HELPER"
+fi
 if [ "$SANDBOX" = "1" ]; then
   codesign --force --options runtime --sign "$IDENTITY" --entitlements tools/Strays.entitlements "$APP"
 else
   codesign --force --sign "$IDENTITY" "$APP"
 fi
-codesign --verify --strict "$APP"
+codesign --verify --deep --strict "$APP"
 echo "Built $APP ($BUNDLE_ID, sandbox=$SANDBOX)"

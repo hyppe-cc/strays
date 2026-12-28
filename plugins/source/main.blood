@@ -1,0 +1,136 @@
+/// Shows what changed in the repository of the project on screen, and tells Strays, which colours the names of those files
+/// and lets others know how a file was. It only looks: nothing it does changes a repository.
+namespace strays_source
+
+@derive(std.Json) priv struct Context { project: str = "", language: str = "en" }
+@derive(std.Json) priv struct Hello { context: Context }
+@derive(std.Json) priv struct PageRef { id: str }
+@derive(std.Json) priv struct RowRef { page: str, row: str }
+@derive(std.Json) priv struct PathRef { path: str }
+@derive(std.Json) priv struct PageOpen { id: str, title: str, path: str = "", side: str = "", size: f64 = 0.0, files: str = "" }
+@derive(std.Json) priv struct Before { changed: bool, text: Option<str> = .None }
+@derive(std.Json) priv struct Changed { path: str, mark: str, tone: str }
+@derive(std.Json) priv struct ChangesSet { project: str, files: Vec<Changed> }
+@derive(std.Json) priv struct TreeSet { id: str, tree: Tree }
+@derive(std.Json) struct Tree { title: str, note: str, rows: Vec<Row> }
+@derive(std.Json) struct Row { id: str, title: str, note: str = "", head: bool = false, path: str = "", mark: str = "", tone: str = "", plus: u64 = 0, minus: u64 = 0 }
+@derive(std.Json) priv struct CodeSet { id: str, code: Gone }
+@derive(std.Json) priv struct Gone { text: str, note: str }
+
+/// The project on screen, what changed in it, and the projects whose page is open.
+priv struct Desk { project: str = "", spanish: bool = false, now: Option<Look> = .None, open: Vec<str> = [] }
+
+/// Nobody goes through more rows. Strays takes no more changes than that.
+priv const ROWS_MOST: u64 = 2_000
+priv const CHANGES_MOST: u64 = 20_000
+
+pub fn main() fails { std.sys.IoError, jsonrpc.Error } {
+    provide { std.sys.Host } {
+        let strays = strays_kit.Strays.new()
+        let desk = Desk {}
+        while strays.next()? is .Some(said) { hear(strays, mut desk, said)? }
+    }
+}
+
+priv fn hear(strays: strays_kit.Strays, mut d: Desk, said: strays_kit.Said) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, jsonrpc.Error } {
+    if said.what == "hello" || said.what == "context.changed" {
+        let c = Context {}
+        if said.what == "hello" { let read = try said.read<Hello>(); if read is .Ok(h) { c = h.context.clone() } } else { let read = try said.read<Context>(); if read is .Ok(x) { c = x.clone() } }
+        let same = c.project == d.project && (c.language == "es") == d.spanish
+        d.spanish = c.language == "es"
+        if same { return }
+        d.project = c.project.clone()
+        again(strays, mut d)?
+    } else if said.what == "files.changed" || said.what == "repo.changed" {
+        again(strays, mut d)?
+    } else if said.what == "plugin.open" {
+        if d.project.is_empty() { return }
+        strays.tell("page.open", PageOpen { id: page_of(d.project), title: d.say("Source Control", "Control de código") })?
+        if !d.open.contains(d.project) { d.open.push(d.project.clone()) }
+        show(strays, d)?
+    } else if said.what == "page.closed" {
+        let read = try said.read<PageRef>()
+        if read is .Ok(p) { d.open.retain { x => page_of(x) != p.id } }
+    } else if said.what == "row.opened" {
+        let read = try said.read<RowRef>()
+        if read is .Ok(r) { open_row(strays, d, r.row)? }
+    } else if said.what == "changes.before" {
+        let read = try said.read<PathRef>()
+        let .Ok(p) = read else { strays.answer(said, Before { changed: false })?; return }
+        strays.answer(said, before(d, p.path))?
+    }
+}
+priv fn page_of(project: str) -> str { "changes:$project" }
+priv fn Desk.say(d: Desk, en: str, es: str) -> str { if d.spanish { es.clone() } else { en.clone() } }
+
+/// Looks again, and says what it found.
+priv fn again(strays: strays_kit.Strays, mut d: Desk) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, jsonrpc.Error } {
+    if d.project.is_empty() { d.now = .None; return }
+    d.now = look(d.project)
+    if d.now is .Some(l) {
+        let files: Vec<Changed> = []
+        // A file with two rows counts once. What is in the folder now says more than what is staged.
+        for i in 0..l.items.len() {
+            if i + 1 < l.items.len() && l.items[i + 1].path == l.items[i].path && !(l.items[i].tone == "new") { continue }
+            if !files.is_empty() && files[files.len() - 1].path == l.items[i].path { continue }
+            files.push(Changed { path: l.items[i].path.clone(), mark: l.items[i].mark.clone(), tone: l.items[i].tone.clone() })
+        }
+        if files.len() > CHANGES_MOST { files.clear() }
+        strays.tell("changes.set", ChangesSet { project: d.project.clone(), files })?
+    }
+    if d.open.contains(d.project) { show(strays, d)? }
+}
+priv fn show(strays: strays_kit.Strays, d: Desk) needs { std.sys.Stdio } fails { std.sys.IoError, jsonrpc.Error } {
+    strays.tell("page.set", TreeSet { id: page_of(d.project), tree: tree_of(d.now, d.spanish) })?
+}
+
+fn tree_of(now: Option<Look>, spanish: bool) -> Tree {
+    let d = Desk { spanish }
+    let .Some(l) = now else { return Tree { title: d.say("No repository here", "Aquí no hay un repositorio"), note: "", rows: [] } }
+    let n: u64 = 0
+    for i in 0..l.items.len() { if i == 0 || l.items[i - 1].path != l.items[i].path { n += 1 } }
+    let t = Tree {
+        title: if l.branch.is_empty() { d.say("No commits yet", "Sin commits todavía") } else { l.branch.clone() },
+        note: if n == 0 { d.say("Nothing changed", "Sin cambios") } else if n == 1 { d.say("1 file changed", "1 archivo cambió") } else { d.say("$n files changed", "$n archivos cambiaron") }
+        rows: []
+    }
+    let parts: Vec<(Part, str, str)> = [(.Clash, d.say("Conflicts", "Conflictos"), "clash"), (.Staged, d.say("Staged", "Preparados"), "staged"), (.Changed, d.say("Changed", "Cambiados"), "changed"), (.New, d.say("New", "Nuevos"), "new")]
+    for (part, title, key) in parts {
+        let of: Vec<u64> = []
+        for i in 0..l.items.len() { if same_part(l.items[i].part, part) { of.push(i) } }
+        if of.is_empty() { continue }
+        t.rows.push(Row { id: key.clone(), title: title.clone(), note: "${of.len()}", head: true })
+        for i in of {
+            if t.rows.len() >= ROWS_MOST { break }
+            let name = l.items[i].name
+            let dir = std.path.parent(name) ?? ""
+            t.rows.push(Row { id: "$key:${l.items[i].path}", title: std.path.file_name(name) ?? name.clone(), note: if dir == "." { "" } else { dir }, path: l.items[i].path.clone(), mark: l.items[i].mark.clone(), tone: l.items[i].tone.clone(), plus: l.items[i].plus, minus: l.items[i].minus })
+        }
+    }
+    t
+}
+priv fn same_part(a: Part, b: Part) -> bool { match a { .Clash => b is .Clash, .Staged => b is .Staged, .Changed => b is .Changed, .New => b is .New } }
+
+/// Opens it as a click on the file does. Of one that is gone there is nothing to send, so its page only says that.
+priv fn open_row(strays: strays_kit.Strays, d: Desk, row: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, jsonrpc.Error } {
+    let at = row.find(":") ?? return
+    let path: str = row[at + 1..].clone()
+    let is = try std.sys.Fs.exists(path)
+    if is is .Ok(true) { strays.tell("files.open", PathRef { path })?; return }
+    strays.tell("page.open", PageOpen { id: "gone:$path", title: std.path.file_name(path) ?? path.clone(), path: path.clone(), side: "right", size: 0.9, files: "thin" })?
+    strays.tell("page.set", CodeSet { id: "gone:$path", code: Gone { text: "", note: d.say("This file is deleted.", "Este archivo está eliminado.") } })?
+}
+
+/// How a file was in the last commit: "" for one that was not there.
+priv fn before(d: Desk, path: str) -> Before needs { std.sys.Fs } {
+    let .Some(l) = d.now else { return Before { changed: false } }
+    for i in l.items {
+        if i.path != path { continue }
+        let opened: Option<Past> = try Past.open(d.project)
+        let .Some(past) = move opened else { return Before { changed: false } }
+        // Text that cannot be read as text has no lines to compare.
+        if past.has(i.name) { let was = past.text(i.name); return Before { changed: was.is_some(), text: was } }
+        return Before { changed: true, text: .Some("") }
+    }
+    Before { changed: false }
+}

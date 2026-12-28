@@ -1,0 +1,43 @@
+/// What a page says: the text as the file is now, with its colours and, when that is asked for, which lines are new and
+/// where some are gone. Those are never written out: people look at what they are about to send.
+namespace strays_code
+
+/// As `page.set` takes it, see docs/PLUGINS.md.
+@derive(std.Json)
+struct Shown { text: str = "", colors: Vec<u32> = [], lines: Vec<u32> = [], plus: u64 = 0, minus: u64 = 0, shows: bool = true, wraps: bool = false, markdown: bool = false, note: str = "" }
+
+priv const NEW: u32 = 1
+priv const GONE: u32 = 2
+/// Longer lines are made by tools. They wrap, and nobody needs their colours.
+priv const LINE_MOST: u64 = 2_000
+
+fn shown(path: str, text: str, before: Option<str>, shows: bool, cut: bool) -> Shown {
+    let name = std.path.file_name(path) ?? path
+    let out = Shown { shows, markdown: marked(name), note: if cut { "…" } else { "" } }
+    out.wraps = longest(text) > LINE_MOST || prose(name)
+    out.text = text.clone()
+    if !out.wraps { out.colors = colour(name, text) }
+    let .Some(old) = before else { return out }
+    // Both end alike, so the last line counts as the same.
+    let (a, b) = (whole(old.replace("\r\n", "\n")), whole(text))
+    let edits = diff.diff_lines(std.bytes.of_str(a), std.bytes.of_str(b))
+    let sum = diff.stats(edits)
+    out.plus = sum.added
+    out.minus = sum.deleted
+    if !shows { return out }
+    for i in 0..edits.len() {
+        let e = edits[i]
+        if e.op is .Insert { for n in [e.b_start.to_u32(), e.b_len.to_u32(), NEW] { out.lines.push(n) } }
+        // What took the place of a line says enough. Where nothing did, only the place is marked.
+        let taken = (i > 0 && edits[i - 1].op is .Insert) || (i + 1 < edits.len() && edits[i + 1].op is .Insert)
+        if e.op is .Delete && !taken { for n in [e.b_start.to_u32(), 0, GONE] { out.lines.push(n) } }
+    }
+    out
+}
+priv fn whole(text: str) -> str { if text.is_empty() || text.ends_with("\n") { text.clone() } else { "$text\n" } }
+priv fn longest(text: str) -> u64 {
+    let most: u64 = 0
+    let from: u64 = 0
+    for i in 0..text.len() { if text.byte(i) == '\n' { most = std.num.max<u64>(most, i - from); from = i + 1 } }
+    std.num.max<u64>(most, text.len() - from)
+}

@@ -11,14 +11,15 @@ pub struct SavedFolder {
     pub then: Then = .Show
     pub then_to: str = ""
     pub temp: bool = false
-    /// The group it is in. Only counts when the groups were saved too.
+    /// The group it is in. `rows` says it since version 3, but an older Strays that opens this file knows only this one, and
+    /// `tops`: without them it took every folder out of its group, and saved that.
     pub group: u64 = 0
     /// Unfolded in the sidebar.
     pub open: bool = false
 }
 
 @derive(std.Json)
-pub struct SavedGroup { pub id: u64, pub name: str, pub shut: bool, pub path: str = "", pub emoji: str = "" }
+pub struct SavedGroup { pub id: u64, pub name: str, pub shut: bool, pub path: str = "", pub emoji: str = "", pub low: bool = false }
 
 /// The first space has only its name and emoji here: what it holds is where it always was, in `Settings` itself.
 @derive(std.Json)
@@ -29,11 +30,17 @@ pub struct SavedSpace {
     pub folders: Vec<SavedFolder> = []
     pub groups: Vec<SavedGroup> = []
     pub tops: Vec<str> = []
+    pub rows: Vec<Placed> = []
     pub place: str = ""
     /// See `theme_text`.
     pub theme: str = ""
     pub media: bool = false
 }
+
+@derive(std.Json)
+pub struct SavedPin { pub id: u64, pub plugin: str, pub dir: str, pub space: u64, pub own: str = "", pub title: str = "", pub icon: str = "" }
+@derive(std.Json)
+pub struct SavedHome { pub id: str, pub right: bool }
 
 @derive(std.Json)
 pub struct Settings {
@@ -45,23 +52,55 @@ pub struct Settings {
     pub sort: Sort = .Newest
     /// The welcome was shown.
     pub welcomed: bool = false
-    /// How the sidebar is arranged, see `State.tops`. The folders are saved in its order.
+    /// How the sidebar is arranged, see `State.rows`. `tops` has what is in no group, for versions before 3.
     pub groups: Vec<SavedGroup> = []
     pub tops: Vec<str> = []
+    pub rows: Vec<Placed> = []
     /// Every space, and which one was on screen.
     pub spaces: Vec<SavedSpace> = []
     pub space: u64 = 0
+    /// How high the panel at the bottom is and how wide the one at the right, or 0 until people choose.
+    pub pane: u64 = 0
+    pub right: u64 = 0
+    /// The same beside thin files.
+    pub large: u64 = 0
+    /// The one at the bottom goes under the other.
+    pub wide: bool = false
+    /// Where people put tabs, and their order, see `Panels`.
+    pub homes: Vec<SavedHome> = []
+    /// Terminals and other rows of plugins that stay in the sidebar.
+    pub pins: Vec<SavedPin> = []
+    pub tabs: Vec<str> = []
+    /// The plugins that people agreed to, turned on or off, and put in another order, see `roster.blood`.
+    pub yeses: Vec<Yes> = []
+    pub switched: Vec<Switched> = []
+    pub order: Vec<str> = []
+    pub chosen: Vec<Chosen> = []
+    /// The sidebar comes from the edge of the window, see `sidebar.blood`.
+    pub floats: bool = false
 }
 
-priv fn save_folders(folders: Vec<Folder>) -> Vec<SavedFolder> {
-    [SavedFolder { path: f.path.clone(), pinned: f.pinned, hide: f.hide, ask: f.ask, live: f.live, then: f.then, then_to: f.then_to.clone(), temp: f.temp, group: f.group, open: f.open } for f in folders]
+priv fn save_folders(folders: Vec<Folder>, rows: Vec<Placed>) -> Vec<SavedFolder> {
+    [SavedFolder { group: group_at(rows, f.path), path: f.path.clone(), pinned: f.pinned, hide: f.hide, ask: f.ask, live: f.live, then: f.then, then_to: f.then_to.clone(), temp: f.temp, open: f.open } for f in folders]
 }
 priv fn save_groups(groups: Vec<SideGroup>) -> Vec<SavedGroup> {
-    [SavedGroup { id: g.id, name: g.name.clone(), shut: g.shut, path: g.path.clone(), emoji: g.emoji.clone() } for g in groups]
+    [SavedGroup { id: g.id, name: g.name.clone(), shut: g.shut, path: g.path.clone(), emoji: g.emoji.clone(), low: g.low } for g in groups]
 }
-/// The first one is named after this Mac, which may have changed.
-priv fn read_groups(groups: Vec<SavedGroup>) -> Vec<SideGroup> {
-    [SideGroup { id: g.id, name: if g.id == HOME { "" } else { g.name.clone() }, shut: g.shut, path: g.path.clone(), emoji: g.emoji.clone() } for g in groups]
+priv fn group_at(rows: Vec<Placed>, key: str) -> u64 { for r in rows { if r.key == key { return r.group } }; 0 }
+/// What is in no group, as older versions read it.
+priv fn save_tops(rows: Vec<Placed>) -> Vec<str> { [r.key.clone() for r in save_rows(rows) if r.group == 0] }
+/// A terminal has a new number next time, so where it lay means nothing then.
+priv fn save_rows(rows: Vec<Placed>) -> Vec<Placed> { [r.clone() for r in rows if !r.key.starts_with("run:")] }
+/// Where everything was. Up to version 2 that lay in the order of the folders, the group of each, and `tops`.
+priv fn read_rows(rows: Vec<Placed>, tops: Vec<str>, folders: Vec<SavedFolder>) -> Vec<Placed> {
+    if !rows.is_empty() { return rows.clone() }
+    let out: Vec<Placed> = [Placed { key: t.clone() } for t in tops]
+    for f in folders { if !tops.contains(f.path) { out.push(Placed { key: f.path.clone(), group: f.group }) } }
+    out
+}
+/// Before version 3 the first one had the name of this Mac, which may have changed. Now a name there is one that people gave it.
+priv fn read_groups(groups: Vec<SavedGroup>, version: u64) -> Vec<SideGroup> {
+    [SideGroup { id: g.id, name: if g.id == HOME && version < 3 { "" } else { g.name.clone() }, shut: g.shut, path: g.path.clone(), emoji: g.emoji.clone(), low: g.low } for g in groups]
 }
 
 pub fn encode_settings(s: State) -> str {
@@ -73,18 +112,25 @@ pub fn encode_settings(s: State) -> str {
         // The app opens on All Files of the space on screen; the others keep their place.
         if i != s.space { p.place = s.spaces[i].place.clone() }
         if i > 0 {
-            p.folders = save_folders(if i == s.space { s.folders.clone() } else { s.spaces[i].folders.clone() })
+            let rows = if i == s.space { s.rows.clone() } else { s.spaces[i].rows.clone() }
+            p.folders = save_folders(if i == s.space { s.folders.clone() } else { s.spaces[i].folders.clone() }, rows)
             p.groups = save_groups(if i == s.space { s.groups.clone() } else { s.spaces[i].groups.clone() })
-            p.tops = if i == s.space { s.tops.clone() } else { s.spaces[i].tops.clone() }
+            p.rows = save_rows(rows)
+            p.tops = save_tops(rows)
         }
         spaces.push(move p)
     }
     let first = s.space == 0
+    let rows = if first { s.rows.clone() } else { s.spaces[0].rows.clone() }
     std.json.encode(Settings {
-        version: 2, list: s.list, size: s.want.to_u64(), sort: s.query.sort, welcomed: s.welcomed, spaces: move spaces, space: if s.drafting() { s.space_at(s.draft_from) ?? 0 } else { s.space }
-        folders: save_folders(if first { s.folders.clone() } else { s.spaces[0].folders.clone() })
+        version: 3, list: s.list, size: s.want.to_u64(), sort: s.query.sort, welcomed: s.welcomed, spaces: move spaces, space: if s.drafting() { s.space_at(s.draft_from) ?? 0 } else { s.space }
+        pane: s.panels.bottom.to_u64(), right: s.panels.right.to_u64(), large: s.panels.large.to_u64(), wide: s.panels.wide, tabs: [o.clone() for o in s.panels.order if !o.contains("/") || o == PREVIEW]
+        homes: [SavedHome { id: id.clone(), right: s.panels.homes.lookup(id) == .Some(.Right) } for id in s.panels.homes.keys_view()]
+        pins: [SavedPin { id: p.id, plugin: p.plugin.clone(), dir: p.dir.clone(), space: p.space, own: p.own.clone(), title: p.title.clone(), icon: p.icon.clone() } for p in s.run_pins]
+        yeses: s.roster.yeses.clone(), switched: s.roster.switched.clone(), order: s.roster.order.clone(), chosen: s.roster.chosen.clone(), floats: s.sidebar.floats
+        folders: save_folders(if first { s.folders.clone() } else { s.spaces[0].folders.clone() }, rows)
         groups: save_groups(if first { s.groups.clone() } else { s.spaces[0].groups.clone() })
-        tops: if first { s.tops.clone() } else { s.spaces[0].tops.clone() }
+        rows: save_rows(rows), tops: save_tops(rows)
     })
 }
 
@@ -96,11 +142,23 @@ pub fn restore_settings(text: str, mut st: State) -> bool {
     st.want = std.num.clamp<f32>(saved.size.to_f32(), TILE_MIN, TILE_MAX)
     st.query.sort = saved.sort
     st.welcomed = saved.welcomed
+    st.panels.bottom = saved.pane.to_f32()
+    st.panels.right = saved.right.to_f32()
+    st.panels.large = saved.large.to_f32()
+    st.panels.wide = saved.wide
+    st.panels.order = saved.tabs.clone()
+    st.roster.yeses = saved.yeses.clone()
+    st.roster.switched = saved.switched.clone()
+    st.roster.order = saved.order.clone()
+    st.roster.chosen = saved.chosen.clone()
+    st.sidebar.floats = saved.floats
+    for h in saved.homes { st.panels.homes.insert(h.id.clone(), if h.right { .Right } else { .Bottom }) }
+    for p in saved.pins { st.run_pins.push(RunPin { id: p.id, plugin: p.plugin.clone(), dir: p.dir.clone(), space: p.space, own: p.own.clone(), title: p.title.clone(), icon: p.icon.clone() }) }
     let grouped = !saved.groups.is_empty()
     if grouped {
-        st.groups = read_groups(saved.groups)
+        st.groups = read_groups(saved.groups, saved.version)
         if st.group(HOME) is .None { st.groups.push(SideGroup { id: HOME, name: "" }) }
-        st.tops = saved.tops.clone()
+        st.rows = read_rows(saved.rows, saved.tops, saved.folders)
     }
     for s in saved.folders {
         let known = false
@@ -114,7 +172,6 @@ pub fn restore_settings(text: str, mut st: State) -> bool {
             f.then = s.then
             f.then_to = s.then_to.clone()
             f.open = s.open
-            if grouped { f.group = s.group }
         }
     }
     let all: Vec<Folder> = []
@@ -135,13 +192,13 @@ priv fn read_spaces(mut st: State, saved: Settings) {
             media: if i == 0 && saved.version < 2 { true } else { saved.spaces[i].media } }
         if i > 0 {
             for f in saved.spaces[i].folders {
-                p.folders.push(Folder { pinned: !f.temp, temp: f.temp, hide: f.hide, ask: f.ask, live: f.live, then: f.then, then_to: f.then_to.clone(), group: f.group, open: f.open, ..own_folder(f.path) })
+                p.folders.push(Folder { pinned: !f.temp, temp: f.temp, hide: f.hide, ask: f.ask, live: f.live, then: f.then, then_to: f.then_to.clone(), open: f.open, ..own_folder(f.path) })
                 // The folders of the system have names and icons of their own.
                 let last = p.folders.len() - 1
                 for g in st.folders { if g.path == f.path { p.folders[last].name = g.name.clone(); p.folders[last].icon = g.icon.clone() } }
             }
-            p.groups = read_groups(saved.spaces[i].groups)
-            p.tops = saved.spaces[i].tops.clone()
+            p.groups = read_groups(saved.spaces[i].groups, saved.version)
+            p.rows = read_rows(saved.spaces[i].rows, saved.spaces[i].tops, saved.spaces[i].folders)
         }
         out.push(move p)
     }

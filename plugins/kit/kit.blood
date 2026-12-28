@@ -1,0 +1,88 @@
+/// The line between a plugin and Strays: messages in, and messages out. The API itself is in docs/PLUGINS.md.
+///
+///     let strays = strays_kit.Strays.new()
+///     while strays.next()? is .Some(said) {
+///         if said.what == "terminal.moved" { ... }
+///     }
+namespace strays_kit
+
+pub struct Strays {
+    /// What came and was not looked at yet, and how much of it was.
+    priv came: std.bytes.Bytes
+    priv at: u64 = 0
+    priv no: i64 = 0
+}
+
+/// Something Strays said. `no` is there when it waits for an answer, or answers what was asked with that number.
+pub struct Said {
+    /// What happened, or what is asked for. "" for an answer.
+    pub what: str
+    /// The rest, as JSON. For an answer that says no it is empty.
+    pub raw: str
+    pub no: Option<i64> = .None
+}
+
+/// Strays never sends more at once.
+priv const PIECE: u64 = 64 * 1024
+
+pub fn Strays.new() -> Strays { Strays { came: std.bytes.Bytes.new() } }
+
+/// Waits for the next thing Strays says. None when it is gone, and a plugin has nothing left to do then.
+pub fn Strays.next(mut s: Strays) -> Option<Said> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    loop {
+        let from = s.at
+        let end: Option<u64> = .None
+        for i in from..s.came.len() { if s.came.view_of()[i] == '\n' { end = .Some(i); break } }
+        if end is .Some(e) {
+            s.at = e + 1
+            let read = try jsonrpc.parse_message_bytes(s.came.view_of()[from..e])
+            if read is .Ok(m) { if said(m) is .Some(x) { return .Some(x) } }
+            continue
+        }
+        // What was looked at goes, so the rest never grows.
+        let rest = std.bytes.Bytes.new()
+        rest.push_bytes(s.came.view_of()[from..])
+        s.at = 0
+        let more = std.bytes.Bytes.with_capacity(PIECE)
+        let n = std.sys.Stdio.read_in(mut more)?
+        rest.push_bytes(more.view_of())
+        s.came = move rest
+        if n == 0 { return .None }
+    }
+}
+priv fn said(m: jsonrpc.Message) -> Option<Said> {
+    match m {
+        .Request { request } => .Some(Said { what: request.method.clone(), raw: request.params.clone() ?? "{}", no: request.id.as_i64() })
+        .Notification { notification } => .Some(Said { what: notification.method.clone(), raw: notification.params.clone() ?? "{}" })
+        .Response { response } => .Some(Said { what: "", raw: if response.outcome is .Result { raw } { raw.clone() } else { "" }, no: response.id.as_i64() })
+    }
+}
+
+/// What it says, as a type of yours. What the type does not name is left out.
+pub fn Said.read<T: std.Json>(s: Said) -> T fails { std.json.Bad } { std.json.decode<T>(s.raw)? }
+
+/// Asks for something and does not wait for how it went. `with` is a struct: it fails for anything else.
+pub fn Strays.tell<P: std.Json>(s: Strays, what: str, with: P) needs { std.sys.Stdio } fails { std.sys.IoError, jsonrpc.Error } {
+    let out = std.bytes.Bytes.new()
+    jsonrpc.encode_notification_typed_into<P>(what, with, mut out)?
+    send(mut out)?
+}
+/// Asks for something. The answer comes from `next` with this number.
+pub fn Strays.ask<P: std.Json>(mut s: Strays, what: str, with: P) -> i64 needs { std.sys.Stdio } fails { std.sys.IoError, jsonrpc.Error } {
+    s.no += 1
+    let out = std.bytes.Bytes.new()
+    jsonrpc.encode_request_typed_into<P>(.Int { value: s.no }, what, with, mut out)?
+    send(mut out)?
+    s.no
+}
+/// Answers something Strays asked.
+pub fn Strays.answer<R: std.Json>(s: Strays, to: Said, with: R) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(no) = to.no else { return }
+    let out = std.bytes.Bytes.new()
+    jsonrpc.encode_result_into<R>(.Int { value: no }, with, mut out)
+    send(mut out)?
+}
+priv fn send(mut out: std.bytes.Bytes) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    out.push_byte('\n')
+    std.sys.Stdio.write_out(out.view_of())?
+}

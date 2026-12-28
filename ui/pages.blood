@@ -1,0 +1,359 @@
+/// The pages of plugins: which there are, which one is in front, and who opens a file. A click on a file asks the
+/// plugins that can open such files, the first by priority, and Preview when none of them does. `panels.blood` says where
+/// the pages lie and `view_page.blood` draws them.
+namespace strays
+
+/// How long a plugin has to say whether it opens a file, and how long while its program still has to start.
+const ANSWER_NS: u64 = 400_000_000
+const START_NS: u64 = 2_000_000_000
+/// More than anyone keeps apart. The oldest goes then.
+priv const PAGES_MOST: u64 = 60
+
+/// The page that changes for another file under the cursor, and what people did: both wait for the plugin they are for.
+@derive(std.Json) struct PageRef { id: str }
+@derive(std.Json) priv struct FileOpen { path: str, project: str, line: u64, glance: bool }
+@derive(std.Json) priv struct RowRef { page: str, row: str }
+
+fn State.page_no(s: State, no: u64) -> Option<u64> {
+    for i in 0..s.pages.len() { if s.pages[i].no == no { return .Some(i) } }
+    .None
+}
+fn State.find_page(s: State, plugin: str, id: str) -> Option<u64> {
+    for i in 0..s.pages.len() { if s.pages[i].plugin == plugin && s.pages[i].id == id { return .Some(i) } }
+    .None
+}
+/// Those of the folder on screen, in the order they were opened.
+pub fn State.pages_here(s: State) -> Vec<u64> {
+    if s.pages.is_empty() { return [] }
+    let dir = s.pane_dir()
+    if dir.is_empty() { return [] }
+    [i for i in 0..s.pages.len() if s.pages[i].dir == dir]
+}
+/// Where people put its plugin, or else where it asked to be.
+pub fn State.page_side(s: State, i: u64) -> Side { s.panels.homes.lookup(s.pages[i].plugin) ?? s.pages[i].side }
+/// Its name, with that of its folder when another one has the same.
+pub fn State.page_name(s: State, i: u64) -> str {
+    let name = s.pages[i].title.clone()
+    if s.pages[i].path.is_empty() { return name }
+    for n in s.pages_here() {
+        if n != i && s.pages[n].title == name && !s.pages[n].path.is_empty() { return "$name · ${std.path.file_name(std.path.parent(s.pages[i].path) ?? "") ?? ""}" }
+    }
+    name
+}
+/// The page in front at a side.
+pub fn State.page_in_front(s: State, side: Side) -> Option<u64> { if s.front(side) is .Some(.Page { no }) { s.page_no(no) } else { .None } }
+/// The page of a file that people look at now.
+pub fn State.file_page(s: State) -> Option<u64> {
+    for side in [Side.Right, Side.Bottom] { if s.page_in_front(side) is .Some(i) { if !s.pages[i].path.is_empty() { return .Some(i) } } }
+    .None
+}
+
+/// The one in front that people only pass by, which Escape closes.
+fn State.passing(s: State) -> Option<u64> { if s.file_page() is .Some(i) { if s.pages[i].glance { return .Some(s.pages[i].no) } }; .None }
+
+/// Its tab is not as strong as the others: the next file takes its place.
+fn State.only_passing(s: State, tab: Tab) -> bool { if tab is .Page { no } { if s.page_no(no) is .Some(i) { return s.pages[i].glance } }; false }
+
+/// Makes the files thin, or large again. Large ones leave the page what is left, whatever it asked for.
+fn State.set_thin(mut s: State, on: bool) {
+    if !s.wants_thin() || on == s.thin() { return }
+    let from = s.lay()
+    s.panels.broad = if on { 0.0 } else { s.win_w }
+    if on { let dir = s.pane_dir(); s.open_shut(.Right, dir) }
+    s.glide_from(from)
+}
+
+/// Counts it as the last one people looked at. The panel it is in shows again when it was put away.
+fn State.show_page(mut s: State, no: u64) {
+    let .Some(i) = s.page_no(no) else { return }
+    s.pages[i].used = s.pane.turns
+    if s.is_inside(i) { s.among = s.pages[i].plugin.clone(); s.query.text = "" } else { s.open_shut(s.page_side(i), s.pages[i].dir) }
+    let id = s.pages[i].plugin.clone()
+    s.tell_plugin(id, "page.shown", std.json.encode(PageRef { id: s.pages[i].id.clone() }), true)
+}
+
+/// What a plugin asks a page to be.
+@derive(std.Json)
+pub struct PageAsk {
+    pub id: str
+    pub title: str = ""
+    pub icon: str = ""
+    pub path: str = ""
+    pub side: str = ""
+    pub size: f64 = 0.0
+    pub files: str = ""
+    pub glance: bool = false
+    pub line: u64 = 0
+}
+
+/// Opens a page and brings it to the front, or only that when it is there already.
+fn State.open_page(mut s: State, plugin: str, to: PageAsk) {
+    let from = s.lay()
+    if s.find_page(plugin, to.id) is .Some(i) {
+        if !to.glance { s.pages[i].glance = false }
+        if !plain(to.title).is_empty() { s.pages[i].title = plain(to.title) }
+        s.go_to_line(i, to.line)
+        s.show_tab(.Page { no: s.pages[i].no })
+        s.glide_from(from)
+        return
+    }
+    let .Some(p) = s.plugin(plugin) else { return }
+    let project = if to.path.is_empty() { "" } else { s.lib.project_of(std.path.parent(to.path) ?? "") }
+    s.pane.no += 1
+    let page = OpenPage {
+        no: s.pane.no, plugin: plugin.clone(), id: to.id.clone(), path: to.path.clone(), glance: to.glance
+        title: if plain(to.title).is_empty() { s.plugins[p].name.clone() } else { plain(to.title) }
+        icon: if plain(to.icon).is_empty() { s.plugins[p].icon.clone() } else { plain(to.icon) }
+        dir: if project.is_empty() { s.pane_dir() } else { project }
+        side: if to.side.is_empty() { s.plugins[p].panel } else if to.side == "bottom" { .Bottom } else { .Right }
+        apart: !to.side.is_empty()
+        size: if to.size > 0.0 && to.size <= 4000.0 { to.size.to_f32() } else { s.plugins[p].size }
+        thin: if to.files.is_empty() { s.plugins[p].thin } else { to.files == "thin" }
+        line: to.line, line_rev: if to.line > 0 { 1 } else { 0 }
+        born: s.pane.now
+    }
+    let no = page.no
+    // One that people only passed by gives its place to the next.
+    let at = s.pages.len()
+    if to.glance { for i in 0..s.pages.len() { if s.pages[i].glance && s.pages[i].plugin == plugin && s.pages[i].dir == page.dir { at = i } } }
+    if at < s.pages.len() { let old = s.pages[at].id.clone(); s.pages[at] = move page; s.tell_plugin(plugin, "page.closed", std.json.encode(PageRef { id: old }), false) } else { s.pages.push(move page) }
+    s.show_tab(.Page { no })
+    s.glide_from(from)
+    if s.pages.len() > PAGES_MOST {
+        let oldest: u64 = 0
+        for i in 0..s.pages.len() { if s.pages[i].used < s.pages[oldest].used { oldest = i } }
+        s.close_page(s.pages[oldest].no, true)
+    }
+}
+/// How long the file before stays in sight while the next one is read.
+const BLANK_NS: u64 = 300_000_000
+/// It was opened just now, and what it shows is still on its way.
+pub fn State.is_awaited(s: State, i: u64) -> bool { s.pages[i].what is .Nothing && s.pane.now < s.pages[i].born + BLANK_NS }
+/// Only the text has lines, so it shows again.
+fn State.go_to_line(mut s: State, i: u64, line: u64) { if line > 0 { s.pages[i].line = line; s.pages[i].line_rev += 1; s.pages[i].formatted = false } }
+
+/// Takes a page away. Its plugin hears of it when it was not the one that asked.
+fn State.close_page(mut s: State, no: u64, tell: bool) {
+    let .Some(i) = s.page_no(no) else { return }
+    let from = s.lay()
+    let (plugin, id) = (s.pages[i].plugin.clone(), s.pages[i].id.clone())
+    let key = s.tab_id(.Page { no })
+    let _ = try s.pages.remove(i)
+    s.panels.order.retain { o => o != key }
+    if tell { s.tell_plugin(plugin, "page.closed", std.json.encode(PageRef { id }), true) }
+    // Without any that wants them thin, the files are as before.
+    let any = false
+    for p in s.pages { if p.thin { any = true } }
+    if s.keeper().is_some() { any = true }
+    if !any { s.panels.broad = 0.0 }
+    s.glide_from(from)
+}
+/// All of one plugin, whose program ended or that is gone.
+fn State.drop_pages(mut s: State, plugin: str) {
+    let gone: Vec<u64> = [p.no for p in s.pages if p.plugin == plugin]
+    for no in gone { s.close_page(no, false) }
+}
+/// Someone pressed a row in the page of a plugin.
+fn State.press_row(mut s: State, no: u64, row: str) {
+    let .Some(i) = s.page_no(no) else { return }
+    let plugin = s.pages[i].plugin.clone()
+    s.tell_plugin(plugin, "row.opened", std.json.encode(RowRef { page: s.pages[i].id.clone(), row: row.clone() }), true)
+}
+/// The switch in the head of code: shows what changed, or only the text.
+fn State.turn_changes(mut s: State, no: u64) {
+    let .Some(i) = s.page_no(no) else { return }
+    let plugin = s.pages[i].plugin.clone()
+    s.tell_plugin(plugin, if s.pages[i].code.shows { "changes.hidden" } else { "changes.shown" }, std.json.encode(PageRef { id: s.pages[i].id.clone() }), true)
+}
+/// Whether a page shows its Markdown formatted.
+pub fn State.is_formatted(s: State, i: u64) -> bool { s.pages[i].formatted && s.pages[i].code.markdown }
+/// The button for it in the head of code. Strays does this by itself: the plugin only said that the text is Markdown.
+fn State.turn_preview(mut s: State, no: u64) { if s.page_no(no) is .Some(i) { s.pages[i].formatted = s.pages[i].code.markdown && !s.pages[i].formatted } }
+
+/// Whether one of these lies in the folder of the panels, or around it. The loop looks once people are there.
+pub fn State.has_marks(s: State, dir: str, marks: [str]) -> bool {
+    if marks.is_empty() { return true }
+    if dir != s.marks_of { return false }
+    for m in marks { if s.marks_here.contains(m) { return true } }
+    false
+}
+/// What any plugin looks for.
+pub fn State.marks_asked(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in s.plugins { for m in p.marks { if !m.is_empty() && !m.contains("/") && !out.contains(m) { out.push(m.clone()) } } }
+    out
+}
+fn State.tend_marks(mut s: State) {
+    let dir = s.pane_dir()
+    if dir == s.marks_of || s.marks_asked().is_empty() { return }
+    s.marks_of = dir.clone()
+    s.marks_here.clear()
+    if !dir.is_empty() { s.todo.push(.Marks { dir }) }
+}
+
+// ---- How tall they are --------------------------------------------------------------------
+
+/// The head of a page of code, and of one with rows.
+pub const CODE_HEAD: f32 = 34.0
+pub const TREE_HEAD: f32 = 46.0
+/// How far a page with rows scrolls. Code scrolls by itself.
+pub fn State.page_most(s: State, i: u64) -> f32 {
+    if s.pages[i].what is .Fields { return s.fields_most(i) }
+    if !(s.pages[i].what is .Tree) { return 0.0 }
+    std.num.max<f32>(s.pages[i].tree.rows.len().to_f32() * TREE_ROW + 2.0 * EDGE + TREE_HEAD - s.page_room(i), 0.0)
+}
+/// How high a page is: a panel under its tabs, or the place of the files under their bar.
+pub fn State.page_room(s: State, i: u64) -> f32 {
+    if !s.is_inside(i) { return s.page_in(s.page_side(i)).h }
+    std.num.max<f32>(s.lay().main.h - s.page_top() - TRAIL_H, 0.0)
+}
+/// What lies over a page in the place of the files.
+priv fn State.page_top(s: State) -> f32 { BAR_H + if s.thin() { s.thin_bar() } else { 0.0 } + if s.has_notice() { NOTICE_H } else { 0.0 } }
+/// The file of a row there, under a point of the window. Only what lies in the folder of the page: what a plugin says of
+/// other places is not carried out of Strays.
+pub fn State.page_file_at(s: State, x: f32, y: f32) -> Option<str> {
+    let .Some(i) = s.viewed() else { return .None }
+    let at = s.lay().main
+    let top = at.y + s.page_top() + TREE_HEAD
+    if !(s.pages[i].what is .Tree) || x < std.num.max<f32>(at.x, s.cover()) || x >= at.x + at.w || y < top || y >= at.y + s.page_top() + s.page_room(i) { return .None }
+    let r = ((y - top + std.num.min<f32>(s.pages[i].scroll, s.page_most(i))) / TREE_ROW).to_u64()
+    if r >= s.pages[i].tree.rows.len() { return .None }
+    let path = s.pages[i].tree.rows[r].path.clone()
+    if path.is_empty() || path == s.pages[i].dir || !is_under(path, s.pages[i].dir) || std.path.normalize(path) != path { .None } else { .Some(path) }
+}
+/// Where the text of a page of code lies, within the rim of its panel.
+pub fn State.code_page(s: State, side: Side) -> ui.Rect {
+    let at = s.page_in(side)
+    ui.Rect { x: at.x + 1.0, y: at.y + CODE_HEAD, w: std.num.max<f32>(at.w - 2.0, 0.0), h: std.num.max<f32>(at.h - CODE_HEAD - 1.0, 0.0) }
+}
+
+// ---- Who opens a file ---------------------------------------------------------------------
+
+/// Whether a file is one of these.
+fn is_of(types: [str], path: str, kind: Kind) -> bool {
+    let name = std.path.file_name(path) ?? ""
+    let ext = extension(name)
+    let leaf = leaf_of(name, kind)
+    for t in types {
+        // `.env.*` is every name that starts so, and `.env` also a file that is called just that.
+        if t.starts_with(".") && t.ends_with("*") { if name.starts_with(t[..t.len() - 1]) { return true }; continue }
+        if t.starts_with(".") && t == name { return true }
+        if t.starts_with(".") { if !ext.is_empty() && t == ".$ext" { return true }; continue }
+        if t == "markdown" && leaf is .Marked { return true }
+        if t == "pdf" && leaf is .Pdf { return true }
+        if t == "code" && leaf is .Text && keeps_lines(name) { return true }
+        if t == "text" && leaf is .Text { return true }
+    }
+    false
+}
+/// What a file is. The library looked inside those called `.ts`, and one that it does not list is code sooner than a video.
+priv fn State.kind_by(s: State, path: str) -> Kind {
+    if s.lib.find(path) is .Some(ix) { return s.lib.files[ix].kind }
+    let name = std.path.file_name(path) ?? ""
+    if extension(name) is "ts" | "mts" { .Other } else { kind_of(name) ?? .Other }
+}
+/// The plugins that open such a file here, the first by the order people gave in Settings, and then by priority. With the
+/// same number the one that comes first in menus. One that came after people gave their order has no place in it: it goes
+/// before the first with less priority, else nothing new would ever open a file.
+pub fn State.openers(s: State, path: str) -> Vec<str> {
+    if s.alone || s.in_trash() || path.is_empty() { return [] }
+    let found: Vec<(i64, str)> = []
+    let kind = s.kind_by(path)
+    let project = !s.lib.project_of(std.path.parent(path) ?? "").is_empty()
+    for p in s.plugins {
+        if p.opens.is_empty() || p.program.is_empty() || (p.projects && !project) { continue }
+        let best: Option<i64> = .None
+        for o in p.opens { if is_of(o.types, path, kind) { if best is .Some(b) { best = .Some(std.num.max<i64>(b, o.priority)) } else { best = .Some(o.priority) } } }
+        if best is .Some(b) { if b > 0 { found.push((b, p.id.clone())) } }
+    }
+    let order = s.roster.order.clone()
+    found.sort_by { a, b => let (x, y) = (rank_in(order, a.1), rank_in(order, b.1)); if x == y { b.0.cmp(a.0) } else { x.cmp(y) } }
+    let out: Vec<(i64, str)> = []
+    for f in found {
+        let at = out.len()
+        if !order.contains(f.1) { for i in 0..out.len() { if out[i].0 < f.0 { at = i; break } } }
+        let _ = try out.insert(at, (f.0, f.1.clone()))
+    }
+    [f.1.clone() for f in out]
+}
+
+/// Opens a file as a click on it does. `glance` is for one that people only pass by. `only` is a plugin they chose.
+fn State.open_file(mut s: State, path: str, line: u64, glance: bool, only: str = "") {
+    let who: Vec<str> = if only.is_empty() { s.openers(path) } else { [only.clone()] }
+    // One that has its page only comes to the front.
+    for i in s.pages_here() {
+        if s.pages[i].path != path || who.is_empty() || s.pages[i].plugin != who[0] { continue }
+        let from = s.lay()
+        if !glance { s.pages[i].glance = false }
+        s.go_to_line(i, line)
+        s.asked_files.clear()
+        s.show_tab(.Page { no: s.pages[i].no })
+        s.glide_from(from)
+        return
+    }
+    // Only the last thing people asked for counts.
+    s.asked_files.clear()
+    s.ask_open(path, line, glance, who)
+}
+/// Asks the first of them. Preview is there for what nobody opens.
+priv fn State.ask_open(mut s: State, path: str, line: u64, glance: bool, who: Vec<str>) {
+    let rest = who.clone()
+    while !rest.is_empty() {
+        let id = rest[0].clone()
+        let _ = try rest.remove(0)
+        let fresh = s.link_of(id).is_none()
+        let .Some(i) = s.wake_plugin(id) else { continue }
+        s.asked_no += 1
+        s.links[i].asked = .Some(s.pane.now)
+        let line_out = std.bytes.Bytes.new()
+        let made = try jsonrpc.encode_request_raw_into(.Int { value: s.asked_no }, "file.open", .Some(std.json.encode(FileOpen { path: path.clone(), project: s.lib.project_of(std.path.parent(path) ?? ""), line, glance })), mut line_out)
+        if made is .Err(_) { continue }
+        s.send_link(i, line_out.view_of())
+        let slow = fresh || s.links[i].fd < 0
+        s.asked_files.push(Asked { no: s.asked_no, plugin: id, path: path.clone(), line, glance, rest, until: s.pane.now + if slow { START_NS } else { ANSWER_NS } })
+        return
+    }
+    // The cursor may have gone on meanwhile.
+    if glance && s.cursor != path { return }
+    s.read = path.clone()
+    open_read(mut s)
+}
+/// A plugin said whether it opens the file.
+fn State.answered(mut s: State, plugin: str, no: i64, yes: bool) {
+    for i in 0..s.asked_files.len() {
+        if s.asked_files[i].no != no || s.asked_files[i].plugin != plugin { continue }
+        if yes { let _ = try s.asked_files.remove(i) } else { s.pass_on(i) }
+        return
+    }
+}
+priv fn State.pass_on(mut s: State, i: u64) {
+    let gone = try s.asked_files.remove(i)
+    let .Ok(a) = gone else { return }
+    s.ask_open(a.path, a.line, a.glance, a.rest)
+}
+/// Whoever says nothing in time, or whose program ended, is passed over. Then comes the file the arrow keys went to.
+fn State.tend_files(mut s: State) {
+    for i in 0..s.asked_files.len() {
+        let a = s.asked_files[i].plugin.clone()
+        if s.pane.now >= s.asked_files[i].until || s.link_of(a).is_none() { s.pass_on(i); break }
+        s.wake_at(s.asked_files[i].until)
+    }
+    if s.glimpse.is_empty() || !s.asked_files.is_empty() { return }
+    let path = std.mem.take(mut s.glimpse)
+    if path == s.cursor { s.open_file(path, 0, true) }
+}
+/// The arrow keys went to another file. What is open beside the files goes along, as Preview does, in one tab.
+/// Held down they are faster than a plugin, which then gets only the last.
+fn State.look_on(mut s: State) {
+    if s.viewing || s.selecting || s.cursor.is_empty() || s.cursor_at >= s.shown.len() { return }
+    let along = s.file_page().is_some() || s.previews()
+    if !along { return }
+    if s.openers(s.cursor).is_empty() {
+        s.glimpse = ""
+        if is_media(s.kind_at(s.cursor_at)) || s.read == s.cursor && s.previews() { return }
+        s.read = s.cursor.clone()
+        open_read(mut s)
+        return
+    }
+    s.glimpse = s.cursor.clone()
+}

@@ -132,13 +132,13 @@ test "a folder in two spaces has the same guards in both" {
     send(mut s, .ToSpace { at: 1 })
     let mine = Folder { path: "", name: "", icon: "" }
     for f in s.folders { if f.path == "/u/Downloads" { mine = f.clone() } }
-    assert mine.pinned && mine.ask && mine.live && mine.then == .Copy && mine.name == "Downloads" && mine.group == 0
+    assert mine.pinned && mine.ask && mine.live && mine.then == .Copy && mine.name == "Downloads"
     send(mut s, .Guard { path: "/u/Downloads", what: .Ask })
     send(mut s, .ToSpace { at: 0 })
     assert !s.folders[0].ask && s.folders[0].live
     // Let go in one, it stays live in the other. Pinned again, it has everything back.
     send(mut s, .ToSpace { at: 1 })
-    send(mut s, .Unpin { path: "/u/Downloads" })
+    send(mut s, .PinRow { key: "/u/Downloads", on: false })
     assert s.home_of("/u/Downloads/x") is .Some(f) && f.live && !f.temp
     send(mut s, .Pin { path: "/u/Downloads" })
     for f in s.folders { if f.path == "/u/Downloads" { assert f.live && f.pinned } }
@@ -208,7 +208,7 @@ test "spaces survive a relaunch, on the one that was on screen" {
     // The home folder has the name of this Mac, whoever it belongs to and whatever space shows.
     assert again.place_name("/u") == "Ana"
     send(mut again, .ToSpace { at: 0 })
-    assert again.query.folder == "/u/Desktop" && side_names(again) == ["Ana", "Downloads", "Desktop", "-"]
+    assert again.query.folder == "/u/Desktop" && side_names(again) == ["", "Downloads", "Desktop", "-"] && again.group_name(0) == "Ana"
     // What was saved from the first space, or before there were any, loads as the first one.
     let old = state(6)
     assert restore_settings("{\"version\":1,\"folders\":[{\"path\":\"/u/x\",\"pinned\":true,\"hide\":false,\"ask\":false}],\"groups\":[{\"id\":1,\"name\":\"\",\"shut\":true}],\"tops\":[\"/u/x\",\"1\"]}", mut old)
@@ -358,10 +358,10 @@ test "icons change, and a space always has one" {
     assert s.space_emoji(1) == "💼"
     send(mut s, .SetIcon { what: .Space { id: 1 }, emoji: "🐙" })
     assert s.space_emoji(0) == "🐙"
-    // The group of this Mac keeps its house.
+    // So does the group of this Mac.
     send(mut s, .ToSpace { at: 0 })
     send(mut s, .SetIcon { what: .Group { id: HOME }, emoji: "🐙" })
-    assert s.icon_now(.Group { id: HOME }).is_empty()
+    assert s.icon_now(.Group { id: HOME }) == "🐙"
 }
 
 test "the menus of spaces are whole and say what is there" {

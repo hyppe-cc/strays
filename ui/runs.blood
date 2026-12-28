@@ -1,0 +1,184 @@
+/// What plugins keep open, as rows of the sidebar: each terminal, and the rows a plugin adds with `side.set`. Those not
+/// pinned lie under the line in every space, so none gets lost. A pinned one stays in its space like a folder, also when
+/// nothing runs behind it.
+namespace strays
+
+/// A row that stays. `no` is its session while there is one.
+@derive(Eq) pub struct RunPin {
+    pub id: u64
+    pub plugin: str
+    pub dir: str
+    /// The number of its space.
+    pub space: u64
+    pub no: u64 = 0
+    /// For a row that the plugin made: what it calls it, and how it looked.
+    pub own: str = ""
+    pub title: str = ""
+    pub icon: str = ""
+}
+/// A row that a plugin made.
+pub struct Aside { pub plugin: str, pub id: str, pub title: str, pub icon: str = "", pub folder: str = "", pub mark: bool = false }
+
+/// One row, whatever is behind it.
+@derive(Eq) pub struct RunRow {
+    /// Stays with it when the order changes: "run:" and its session, "pin:" and its number, or "own:" and its name.
+    pub key: str
+    pub plugin: str
+    /// What its plugin is called, and what tells it from the others of it.
+    pub kind: str
+    pub name: str
+    pub icon: str
+    pub dir: str = ""
+    pub pin: u64 = 0
+    pub space: u64 = 0
+    pub no: u64 = 0
+    pub own: str = ""
+    /// Something is there behind it, and it is at work.
+    pub alive: bool = true
+    pub busy: bool = false
+    /// It has the keyboard.
+    pub lit: bool = false
+}
+pub fn RunRow.full(r: RunRow) -> str { if r.name == r.kind || !r.own.is_empty() { r.name.clone() } else { "${r.kind} · ${r.name}" } }
+
+/// How many rows one plugin can add.
+pub const ASIDES_MOST: u64 = 20
+priv const NO_ICON: str = "puzzlepiece.extension"
+
+/// All of them: the pinned ones of every space first, then the rest. Where they lie is in `State.rows`.
+pub fn State.runs(s: State) -> Vec<RunRow> {
+    if s.pictured is .Some(rows) { return rows.clone() }
+    let out: Vec<RunRow> = []
+    for p in s.run_pins {
+        let r = RunRow { key: pin_key(p.id), plugin: p.plugin.clone(), kind: "", name: p.title.clone(), icon: p.icon.clone(), dir: p.dir.clone(), pin: p.id, space: p.space, no: p.no, own: p.own.clone(), alive: false }
+        if p.own.is_empty() {
+            r.kind = p.plugin.clone()
+            r.icon = NO_ICON
+            r.name = s.place_name(p.dir)
+            if s.plugin(p.plugin) is .Some(n) { r.kind = s.plugins[n].name.clone(); r.icon = s.plugins[n].icon.clone() }
+            if s.session(p.no) is .Some(i) { s.fill_run(mut r, i) }
+        } else if s.aside(p.plugin, p.own) is .Some(n) { r.alive = true; r.busy = s.asides[n].mark; r.name = s.asides[n].title.clone() }
+        out.push(move r)
+    }
+    let kept = out.len()
+    for i in 0..s.sessions.len() {
+        let no = s.sessions[i].no
+        let pinned = false
+        for p in s.run_pins { if p.no == no { pinned = true } }
+        if pinned { continue }
+        let r = RunRow { key: "run:$no", plugin: s.sessions[i].plugin.id.clone(), kind: s.sessions[i].plugin.name.clone(), name: "", icon: s.sessions[i].plugin.icon.clone(), no }
+        s.fill_run(mut r, i)
+        // Two in one folder are told apart by a number.
+        let same: u64 = 1
+        for o in out[kept..] { if o.kind == r.kind && o.dir == r.dir { same += 1 } }
+        if same > 1 { r.name = "${r.name} $same" }
+        out.push(move r)
+    }
+    for a in s.asides {
+        let pinned = false
+        for p in s.run_pins { if p.plugin == a.plugin && p.own == a.id { pinned = true } }
+        if pinned { continue }
+        let icon = if a.icon.is_empty() { NO_ICON } else { a.icon.clone() }
+        if a.icon.is_empty() { if s.plugin(a.plugin) is .Some(n) { icon = s.plugins[n].icon.clone() } }
+        out.push(RunRow { key: own_key(a.plugin, a.id), plugin: a.plugin.clone(), kind: a.plugin.clone(), name: a.title.clone(), icon, dir: a.folder.clone(), own: a.id.clone(), busy: a.mark })
+    }
+    out
+}
+priv fn State.fill_run(s: State, mut r: RunRow, i: u64) {
+    r.dir = s.sessions[i].dir.clone()
+    r.name = s.place_name(r.dir)
+    r.space = if r.pin == 0 { s.sessions[i].space } else { r.space }
+    r.alive = s.sessions[i].alive()
+    r.busy = r.alive && s.sessions[i].busy
+    r.lit = s.lit_run() == r.no
+}
+fn pin_key(id: u64) -> str { "pin:$id" }
+fn own_key(plugin: str, id: str) -> str { "own:$plugin/$id" }
+/// Whether the key of a row is that of one of these.
+pub fn is_run(key: str) -> bool { key.starts_with("run:") || key.starts_with("pin:") || key.starts_with("own:") }
+
+/// The session that has the keyboard, or 0. Its row is lit instead of the one of its folder: only one is.
+pub fn State.lit_run(s: State) -> u64 { if s.types_in() is .Some(side) { if s.run_in(side) is .Some(i) { return s.sessions[i].no } }; 0 }
+fn State.aside(s: State, plugin: str, id: str) -> Option<u64> { for i in 0..s.asides.len() { if s.asides[i].plugin == plugin && s.asides[i].id == id { return .Some(i) } }; .None }
+fn State.run_pin(s: State, id: u64) -> Option<u64> { for i in 0..s.run_pins.len() { if s.run_pins[i].id == id { return .Some(i) } }; .None }
+fn State.run_row(s: State, key: str) -> Option<RunRow> { for r in s.runs() { if r.key == key { return .Some(r.clone()) } }; .None }
+
+/// Goes to its folder and brings it to the front, with the keyboard. One where nothing runs any more starts again.
+fn State.to_run(mut s: State, key: str) {
+    let .Some(r) = s.run_row(key) else { return }
+    if s.space_at(r.space) is .Some(at) { if at != s.space { s.to_space(at) } }
+    if !r.own.is_empty() {
+        if !r.dir.is_empty() && s.shows_folder(r.dir) && s.query.folder != r.dir { enter_folder(mut s, r.dir) }
+        s.tell_plugin(r.plugin, "side.pressed", std.json.encode(SideSaid { id: r.own.clone(), folder: r.dir.clone() }), true)
+        return
+    }
+    if s.session(r.no) is .Some(i) {
+        if s.pane_dir() != r.dir { enter_folder(mut s, r.dir) }
+        s.show_tab(.Run { no: r.no })
+        if r.pin != 0 && !r.alive { s.start_again(i) }
+        return
+    }
+    // Its folder may have left, and then there is no place to start in.
+    if s.plugin(r.plugin).is_none() || !s.has_place(r.dir) { say(mut s, "${r.kind} ${tr(s.lang, .NotStarted)}", false); return }
+    s.run_plugin(r.plugin, r.dir)
+}
+/// What a plugin hears of a row it made.
+@derive(std.Json) priv struct SideSaid { id: str, folder: str = "" }
+@derive(std.Json) priv struct SidePinned { id: str, on: bool }
+
+/// Keeps it in the space on screen. Answers the key it has from then on.
+fn State.pin_run(mut s: State, key: str) -> str {
+    let .Some(r) = s.run_row(key) else { return "" }
+    if r.pin != 0 { return key.clone() }
+    let id: u64 = 0
+    for p in s.run_pins { id = std.num.max<u64>(id, p.id) }
+    id += 1
+    s.run_pins.push(RunPin { id, plugin: r.plugin.clone(), dir: r.dir.clone(), space: s.spaces[s.space].id, no: r.no, own: r.own.clone(), title: if r.own.is_empty() { "" } else { r.name.clone() }, icon: if r.own.is_empty() { "" } else { r.icon.clone() } })
+    if !r.own.is_empty() { s.tell_plugin(r.plugin, "side.pinned", std.json.encode(SidePinned { id: r.own.clone(), on: true }), true) }
+    s.call_row(key, pin_key(id))
+    s.todo.push(.Keep)
+    pin_key(id)
+}
+/// A row that is kept, or no longer, goes by another key, and stays where it is.
+priv fn State.call_row(mut s: State, was: str, now: str) { for r in mut s.rows { if r.key == was { r.key = now.clone() } } }
+/// What runs in it goes on, under the line. Answers its key from then on, or "" when nothing does.
+fn State.unpin_run(mut s: State, key: str) -> str {
+    let .Some(r) = s.run_row(key) else { return "" }
+    if r.pin == 0 { return key.clone() }
+    s.run_pins.retain { p => p.id != r.pin }
+    if !r.own.is_empty() { if s.link_of(r.plugin).is_some() { s.tell_plugin(r.plugin, "side.pinned", std.json.encode(SidePinned { id: r.own.clone(), on: false }), true) } }
+    s.todo.push(.Keep)
+    let now: str = if s.session(r.no).is_some() { "run:${r.no}" } else if !r.own.is_empty() && s.aside(r.plugin, r.own).is_some() { own_key(r.plugin, r.own) } else { "" }
+    s.call_row(key, now)
+    now
+}
+/// Ends what runs in it, after a question when that is busy. A pinned one stays, and one that is only a name goes.
+fn State.end_run(mut s: State, key: str) {
+    let .Some(r) = s.run_row(key) else { return }
+    if s.session(r.no).is_some() { s.todo.push(.TtyClose { no: r.no }); return }
+    if s.aside(r.plugin, r.own) is .Some(n) {
+        let _ = try s.asides.remove(n)
+        s.tell_plugin(r.plugin, "side.closed", std.json.encode(SideSaid { id: r.own.clone() }), true)
+        return
+    }
+    let _ = s.unpin_run(key)
+    s.arrange()
+    side_to(mut s, s.side_scroll)
+}
+/// A new session takes the place of a pinned one that waits for it.
+fn State.join_pin(mut s: State, i: u64) {
+    let id = s.spaces[s.space].id
+    s.sessions[i].space = id
+    for p in mut s.run_pins { if p.no == 0 && p.own.is_empty() && p.space == id && p.plugin == s.sessions[i].plugin.id && p.dir == s.sessions[i].dir { p.no = s.sessions[i].no; return } }
+}
+/// The pinned row goes along with its terminal, and waits once that is gone.
+fn State.tend_pins(mut s: State) {
+    let moved = false
+    for p in mut s.run_pins {
+        if p.no == 0 { continue }
+        let there = false
+        for x in s.sessions { if x.no == p.no { there = true; if x.dir != p.dir { p.dir = x.dir.clone(); moved = true } } }
+        if !there { p.no = 0 }
+    }
+    if moved { s.todo.push(.Keep) }
+}

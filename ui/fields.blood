@@ -1,0 +1,228 @@
+/// A page of names with a value each, such as those in a `.env`: the form that adds or changes them, and what people look
+/// for. Strays keeps what is being typed, so nothing waits for the plugin until people save. `view_fields.blood` draws it.
+namespace strays
+
+/// What is being typed: one that is there, or one or more new ones.
+pub struct FieldForm {
+    pub lines: Vec<FieldLine> = []
+    pub scroll: f32 = 0.0
+    /// Why it was not saved.
+    pub wrong: str = ""
+    /// The question to the plugin that has no answer yet, or 0.
+    pub asked: i64 = 0
+    /// Remove was pressed once. The second time does it.
+    pub sure: bool = false
+}
+pub struct FieldLine {
+    pub id: str = ""
+    pub name: ui.TextField = ui.TextField {}
+    pub value: ui.TextField = ui.TextField {}
+    pub note: ui.TextField = ui.TextField {}
+    /// A value of more than one line, such as a key. A field has only one, so typing in it starts over.
+    pub long: str = ""
+}
+@derive(Copy, Eq, Show) pub enum FieldPart { Name, Value, Note }
+
+pub const FIELDS_MOST: u64 = 2_000
+
+@derive(std.Json) priv struct FieldsSave { page: str, rows: Vec<FieldRow> }
+@derive(std.Json) priv struct FieldRemove { page: str, id: str }
+@derive(std.Json) priv struct FieldsPasted { page: str, text: str }
+/// What a plugin answers: "" when it is done, or why not.
+@derive(std.Json) priv struct FieldsDone { wrong: str = "" }
+
+/// A row of the list, and the head over it.
+pub const FIELD_ROW: f32 = 44.0
+pub const FIELD_HEAD: f32 = 96.0
+/// The head and the foot of the form, and a new one in it: alone it has all its fields under each other, else they are in a row.
+pub const FORM_HEAD: f32 = 52.0
+pub const FORM_FOOT: f32 = 54.0
+pub const FORM_LINE: f32 = 204.0
+pub const FORM_SHORT: f32 = 44.0
+
+fn line_of(r: FieldRow) -> FieldLine {
+    let l = FieldLine { id: r.id.clone(), long: if r.value.contains("\n") { r.value.clone() } else { "" } }
+    l.name.set(r.name)
+    l.value.set(r.value)
+    l.note.set(r.note)
+    l
+}
+priv fn FieldLine.row(l: FieldLine) -> FieldRow {
+    FieldRow { id: l.id.clone(), name: l.name.value.trim(), value: if l.long.is_empty() { l.value.value.clone() } else { l.long.clone() }, note: l.note.value.trim() }
+}
+priv fn FieldLine.is_empty(l: FieldLine) -> bool { l.id.is_empty() && l.name.value.trim().is_empty() && l.value.value.is_empty() && l.note.value.trim().is_empty() }
+
+/// The page in front whose form is open. It has the keyboard then, and no key acts on the files.
+pub fn State.form_page(s: State) -> Option<u64> {
+    if s.viewing { return .None }
+    if s.viewed() is .Some(i) { if s.pages[i].form.is_some() { return .Some(i) } }
+    for side in [Side.Right, Side.Bottom] { if s.page_in_front(side) is .Some(i) { if s.pages[i].form.is_some() { return .Some(i) } } }
+    .None
+}
+/// Where one of its fields is, for the keyboard.
+fn State.field_id(s: State, i: u64, at: u64, part: FieldPart) -> ui.Id {
+    let body = ui.key("root").child("edge").child("body")
+    let page = if s.is_inside(i) { body.child("main").child("files").child("middle") } else { body.child(panel_name(s.page_side(i))).child("panel").child("page") }
+    page.child("fields").child("form").child("lines").index(at).child(part_key(part)).child("field")
+}
+fn part_key(part: FieldPart) -> str { match part { .Name => "name", .Value => "value", .Note => "note" } }
+
+/// The rows people see, by their place in the sheet.
+pub fn State.fields_shown(s: State, i: u64) -> Vec<u64> {
+    let want: str = std.text.ascii_lower_str(s.pages[i].find.value.trim())
+    let rows = s.pages[i].fields.rows.clone()
+    [n for n in 0..rows.len() if want.is_empty() || std.text.ascii_lower_str(rows[n].name).contains(want) || std.text.ascii_lower_str(rows[n].value).contains(want) || std.text.ascii_lower_str(rows[n].note).contains(want)]
+}
+/// How far it scrolls: the list, or the form while that is open.
+fn State.fields_most(s: State, i: u64) -> f32 { std.num.max<f32>(s.fields_shown(i).len().to_f32() * FIELD_ROW + 2.0 * EDGE + FIELD_HEAD - s.page_room(i), 0.0) }
+pub fn FieldForm.line_h(f: FieldForm) -> f32 { if f.lines.len() == 1 { FORM_LINE } else { FORM_SHORT } }
+priv fn State.form_most(s: State, i: u64) -> f32 {
+    let .Some(f) = s.pages[i].form else { return 0.0 }
+    std.num.max<f32>(f.lines.len().to_f32() * f.line_h() - (s.page_room(i) - FORM_HEAD - FORM_FOOT), 0.0)
+}
+/// The wheel, over an open form. `false` when there is none.
+fn State.form_scrolled(mut s: State, no: u64, dy: f32) -> bool {
+    let .Some(i) = s.page_no(no) else { return false }
+    let most = s.form_most(i)
+    let .Some(f) = s.pages[i].form else { return false }
+    s.pages[i].form = .Some(FieldForm { scroll: std.num.clamp<f32>(f.scroll + dy, 0.0, most), ..f.clone() })
+    true
+}
+
+/// Opens the form, for a row or for a new one.
+fn State.open_form(mut s: State, no: u64, row: str) {
+    let .Some(i) = s.page_no(no) else { return }
+    // Whoever types here does not only pass by.
+    s.pages[i].glance = false
+    let line = FieldLine {}
+    if row.is_empty() { if s.pages[i].fields.add.is_empty() { return } } else {
+        let found = false
+        for r in s.pages[i].fields.rows { if r.id == row { line = line_of(r); found = true } }
+        if !found { return }
+    }
+    s.pages[i].form = .Some(FieldForm { lines: [move line] })
+}
+/// One more new one, at the end. Answers its place.
+fn State.more_fields(mut s: State, no: u64) -> Option<u64> {
+    let .Some(i) = s.page_no(no) else { return .None }
+    let .Some(f) = s.pages[i].form else { return .None }
+    if f.lines.len() >= FIELDS_MOST { return .None }
+    let f = f.clone()
+    f.lines.push(FieldLine {})
+    let at = f.lines.len() - 1
+    s.pages[i].form = .Some(f)
+    let most = s.form_most(i)
+    let _ = s.form_scrolled(no, most)
+    .Some(at)
+}
+fn State.fewer_fields(mut s: State, no: u64, at: u64) {
+    let .Some(i) = s.page_no(no) else { return }
+    let .Some(f) = s.pages[i].form else { return }
+    if f.lines.len() < 2 || at >= f.lines.len() { return }
+    let f = f.clone()
+    let _ = try f.lines.remove(at)
+    s.pages[i].form = .Some(f)
+    let _ = s.form_scrolled(no, 0.0)
+}
+
+/// What was copied goes in as it is, but for the line end that comes along from a terminal: in a value it would be a space.
+pub fn State.paste_field(mut s: State, no: u64, at: u64, part: FieldPart, text: str) {
+    let .Some(i) = s.page_no(no) else { return }
+    let .Some(f) = s.pages[i].form else { return }
+    if at >= f.lines.len() { return }
+    let end = text.len()
+    while end > 0 && (text.byte(end - 1) == '\n' || text.byte(end - 1) == '\r') { end -= 1 }
+    if end == 0 { return }
+    let selection = match part { .Name => f.lines[at].name.selection, .Value => f.lines[at].value.selection, .Note => f.lines[at].note.selection }
+    s.field_typed(no, at, part, ui.FieldChange { operation: .Paste, selection, text: text[..end].clone() })
+}
+/// Typed in one of the fields. A whole text pasted as a name goes to the plugin, which knows how to read it.
+fn State.field_typed(mut s: State, no: u64, at: u64, part: FieldPart, change: ui.FieldChange) {
+    let .Some(i) = s.page_no(no) else { return }
+    let .Some(open) = s.pages[i].form else { return }
+    if at >= open.lines.len() { return }
+    let pasted = change.operation is .Paste && change.text.trim().contains("\n")
+    // One line of it too: `KEY=value`.
+    if (pasted || change.operation is .Paste && change.text.contains("=")) && part is .Name && !s.pages[i].fields.paste.is_empty() {
+        let plugin = s.pages[i].plugin.clone()
+        s.tell_plugin(plugin, "fields.pasted", std.json.encode(FieldsPasted { page: s.pages[i].id.clone(), text: change.text.clone() }), true)
+        return
+    }
+    let f = open.clone()
+    f.wrong = ""
+    f.sure = false
+    match part {
+        .Name => { let _ = f.lines[at].name.apply_change(change) }
+        .Note => { let _ = f.lines[at].note.apply_change(change) }
+        .Value => {
+            if change.operation is .Select { let _ = f.lines[at].value.apply_change(change) } else {
+                let to = change.clone()
+                if pasted {
+                    f.lines[at].value.set(change.text)
+                    f.lines[at].long = change.text.trim()
+                } else {
+                    // The field shows its lines in one. Changed there, the breaks between them would be lost.
+                    if !f.lines[at].long.is_empty() { f.lines[at].value.set(""); to.basis = .None; to.selection = f.lines[at].value.selection }
+                    f.lines[at].long = ""
+                    let _ = f.lines[at].value.apply_change(to)
+                }
+            }
+        }
+    }
+    s.pages[i].form = .Some(f)
+}
+/// What a plugin read in a pasted text. An empty new one gives its place to them.
+fn State.fill_form(mut s: State, i: u64, rows: Vec<FieldRow>) {
+    let .Some(open) = s.pages[i].form else { return }
+    let f = open.clone()
+    if rows.is_empty() { f.wrong = tr(s.lang, .NoneRead); s.pages[i].form = .Some(f); return }
+    f.lines.retain { l => !l.is_empty() }
+    for r in rows { if f.lines.len() < FIELDS_MOST { f.lines.push(line_of(r)) } }
+    f.wrong = ""
+    s.pages[i].form = .Some(f)
+}
+
+/// Asks the plugin to save what was typed. The form stays until it says that it did.
+fn State.save_fields(mut s: State, no: u64) {
+    let .Some(i) = s.page_no(no) else { return }
+    let .Some(f) = s.pages[i].form else { return }
+    let rows: Vec<FieldRow> = [l.row() for l in f.lines if !l.is_empty()]
+    if rows.is_empty() { return }
+    s.ask_form(i, "fields.save", std.json.encode(FieldsSave { page: s.pages[i].id.clone(), rows }))
+}
+/// Takes away the one in the form. What goes may be nowhere else, so it takes two presses.
+fn State.remove_field(mut s: State, no: u64) {
+    let .Some(i) = s.page_no(no) else { return }
+    let .Some(f) = s.pages[i].form else { return }
+    if f.lines.len() != 1 || f.lines[0].id.is_empty() { return }
+    if !f.sure { s.pages[i].form = .Some(FieldForm { sure: true, wrong: "", ..f.clone() }); return }
+    let id = f.lines[0].id.clone()
+    s.ask_form(i, "fields.remove", std.json.encode(FieldRemove { page: s.pages[i].id.clone(), id }))
+}
+priv fn State.ask_form(mut s: State, i: u64, what: str, params: str) {
+    let .Some(f) = s.pages[i].form else { return }
+    // Once is enough.
+    if f.asked != 0 { return }
+    let plugin = s.pages[i].plugin.clone()
+    let .Some(at) = s.wake_plugin(plugin) else { return }
+    s.asked_no += 1
+    s.links[at].asked = .Some(s.pane.now)
+    let line = std.bytes.Bytes.new()
+    let made = try jsonrpc.encode_request_raw_into(.Int { value: s.asked_no }, what, .Some(params.clone()), mut line)
+    if made is .Err(_) { return }
+    s.send_link(at, line.view_of())
+    s.pages[i].form = .Some(FieldForm { asked: s.asked_no, wrong: "", ..f.clone() })
+}
+/// The plugin answered. `false` when it was about something else.
+fn State.form_done(mut s: State, plugin: str, no: i64, raw: Option<str>) -> bool {
+    for i in 0..s.pages.len() {
+        if s.pages[i].plugin != plugin { continue }
+        let .Some(f) = s.pages[i].form else { continue }
+        if f.asked != no || no == 0 { continue }
+        let wrong = tr(s.lang, .NotSaved)
+        if raw is .Some(text) { let read = try std.json.decode<FieldsDone>(text); if read is .Ok(d) { wrong = d.wrong.clone() } }
+        s.pages[i].form = if wrong.is_empty() { .None } else { .Some(FieldForm { asked: 0, sure: false, wrong, ..f.clone() }) }
+        return true
+    }
+    false
+}

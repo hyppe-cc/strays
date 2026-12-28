@@ -1,0 +1,106 @@
+/// What changed in a repository, read with the `git` package of Blood. Nothing here writes.
+namespace strays_source
+
+enum Part { Clash, Staged, Changed, New }
+
+/// A file that changed, once for each part of the list it is in.
+struct Item { path: str, name: str, part: Part, mark: str, tone: str, plus: u64 = 0, minus: u64 = 0 }
+
+struct Look { root: str = "", branch: str = "", items: Vec<Item> = [] }
+
+/// Files longer than this get no numbers, and of more files than that neither do the rest.
+priv const COUNT_MOST: u64 = 1024 * 1024
+priv const COUNTED: u64 = 200
+
+/// Everything that changed in the repository around `project`. None when there is none, or it cannot be read.
+fn look(project: str) -> Option<Look> needs { std.sys.Fs } { let l: Option<Look> = try read_repo(project); move l }
+
+priv fn read_repo(project: str) -> Look needs { std.sys.Fs } fails { git.Error, git.index.Error, std.sys.IoError } {
+    let repo = git.open(project)?
+    let out = Look { root: root_of(project, repo.prefix), branch: branch_of(repo) }
+    let entries = git.status.status(repo, git.status.Options.default())?
+    for e in entries {
+        let path = std.path.join(out.root, e.path)
+        if !(e.conflict is .None) { out.items.push(Item { path, name: e.path.clone(), part: .Clash, mark: "!", tone: "clash" }); continue }
+        if e.worktree is .Untracked { out.items.push(Item { path, name: e.path.clone(), part: .New, mark: "U", tone: "new" }); continue }
+        let (mark, tone): (str, str) = match e.index { .Added => ("A", "new"), .Deleted => ("D", "gone"), .Unchanged => ("", ""), _ => ("M", "changed") }
+        if !mark.is_empty() { out.items.push(Item { path: path.clone(), name: e.path.clone(), part: .Staged, mark, tone }) }
+        let (sign, hue): (str, str) = match e.worktree { .Added => ("A", "new"), .Deleted => ("D", "gone"), .Unchanged | .Ignored | .Untracked => ("", ""), _ => ("M", "changed") }
+        if !sign.is_empty() { out.items.push(Item { path, name: e.path.clone(), part: .Changed, mark: sign, tone: hue }) }
+    }
+    count(project, mut out)
+    out
+}
+/// As Strays calls it, so its paths and ours are the same when a link leads there.
+priv fn root_of(project: str, prefix: str) -> str {
+    let inner: str = prefix.clone()
+    while inner.ends_with("/") { inner = inner[..inner.len() - 1].clone() }
+    if !inner.is_empty() && project.ends_with("/$inner") { project[..project.len() - inner.len() - 1].clone() } else { project.clone() }
+}
+priv fn branch_of(repo: git.Repo) -> str needs { std.sys.Fs } {
+    let name: Option<Option<str>> = try git.refs.head_branch(repo)
+    if name is .Some(.Some(b)) { return if b.starts_with("refs/heads/") { b[11..].clone() } else { b.clone() } }
+    // On no branch: the commit then.
+    let head: Option<Option<git.Oid>> = try git.refs.resolve_head(repo)
+    if head is .Some(.Some(id)) { id.short_hex(7) } else { "" }
+}
+
+/// How many lines came and went, for the last row that each file has.
+priv fn count(project: str, mut l: Look) needs { std.sys.Fs } {
+    let past: Option<Past> = try Past.open(project)
+    let .Some(before) = move past else { return }
+    for i in 0..std.num.min<u64>(l.items.len(), COUNTED) {
+        if l.items[i].part is .Clash { continue }
+        if l.items[i].part is .Staged && i + 1 < l.items.len() && l.items[i + 1].path == l.items[i].path { continue }
+        let old = before.text(l.items[i].name) ?? ""
+        let now = text_at(l.items[i].path, COUNT_MOST) ?? ""
+        if old.len() > COUNT_MOST || (old.is_empty() && now.is_empty()) { continue }
+        let sum = diff.stats(diff.diff_lines(std.bytes.of_str(whole(old)), std.bytes.of_str(whole(now))))
+        l.items[i].plus = sum.added
+        l.items[i].minus = sum.deleted
+    }
+}
+/// Line ends are the same for everyone, and the last line has one too.
+priv fn whole(text: str) -> str {
+    let t = text.replace("\r\n", "\n")
+    if !t.is_empty() && !t.ends_with("\n") { t.push("\n") }
+    t
+}
+
+/// The last commit, to read files from.
+struct Past { store: git.object.Store, tree: Option<git.Oid> }
+fn Past.open(project: str) -> Past needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let repo = git.open(project)?
+    let store = git.object.Store.open(repo)?
+    let head = git.refs.resolve_head(repo)?
+    let tree: Option<git.Oid> = .None
+    if head is .Some(id) { tree = .Some(store.peel_to_tree(id)?) }
+    Past { store: move store, tree }
+}
+fn Past.has(mut p: Past, name: str) -> bool needs { std.sys.Fs } {
+    let .Some(tree) = p.tree else { return false }
+    let entry: Option<git.object.TreeEntry> = try p.store.read_tree_path(tree, name)
+    entry.is_some()
+}
+/// A file as it was in it, when it was there and is text.
+fn Past.text(mut p: Past, name: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(tree) = p.tree else { return .None }
+    let entry: Option<git.object.TreeEntry> = try p.store.read_tree_path(tree, name)
+    let .Some(e) = entry else { return .None }
+    if !e.is_file() { return .None }
+    let raw: Option<Vec<u8>> = try p.store.read_blob(e.oid)
+    let .Some(bytes) = raw else { return .None }
+    as_text(bytes)
+}
+priv fn as_text(raw: Vec<u8>) -> Option<str> {
+    for i in 0..std.num.min<u64>(raw.len(), 8192) { if raw[i] == 0 { return .None } }
+    (try std.text.from_utf8_slice(raw)).ok()
+}
+priv fn text_at(path: str, most: u64) -> Option<str> needs { std.sys.Fs } {
+    let st = try std.sys.Fs.stat(path)
+    let .Ok(info) = st else { return .None }
+    if !(info.kind is .File) || info.len > most { return .None }
+    let raw = try std.sys.Fs.read(path)
+    let .Ok(bytes) = raw else { return .None }
+    as_text(bytes)
+}

@@ -1,0 +1,246 @@
+namespace strays
+
+/// A project with files up to every edge, a terminal below and Claude at the right.
+priv fn table() -> State {
+    let s = bench()
+    s.calm = true
+    for i in 0..90 { let _ = s.lib.put(Found { path: "/u/Work/plain/f$i.txt", kind: .Other, size: 1, modified: 1 }) }
+    s.panels.homes.insert("claude", .Right)
+    send(mut s, .Go { folder: "/u/Work/plain" })
+    s.list = true
+    s.refresh()
+    begun(mut s, "terminal", 1)
+    begun(mut s, "claude", 2)
+    s.pane.keys = .None
+    s.todo.clear()
+    s
+}
+priv fn middle_of(r: ui.Rect) -> Spot { Spot { x: r.x + r.w / 2.0, y: r.y + r.h / 3.0 } }
+/// Presses, moves in steps, and stays pressed.
+priv fn pull(mut r: Rig, mut s: State, from: Spot, dx: f32, dy: f32) {
+    input(mut r, mut s, .Down { x: from.x, y: from.y })
+    for i in 1..=4 { let part = i.to_f32() / 4.0; input(mut r, mut s, .Move { x: from.x + dx * part, y: from.y + dy * part }) }
+}
+priv fn corner_of(l: Lay) -> Spot { Spot { x: l.gap(.Right).x + 2.0, y: l.gap(.Bottom).y + 2.0 } }
+priv fn lift(mut r: Rig, mut s: State, at: Spot) { input(mut r, mut s, .Up { x: at.x, y: at.y }) }
+priv fn tab_spot(s: State, side: Side, n: u64) -> Spot { let at = s.lay().at(side); let t = tab_rect(at, s.tab_row(side, at)[n]); Spot { x: t.x + 20.0, y: t.y + 10.0 } }
+
+test "a gap goes along with the pointer, and no file is picked, wherever in it the press is" {
+    for part in [0.5f32, 4.0, 7.5] {
+        let s = table()
+        let r = rig(s)
+        let was = s.lay()
+        let g = was.grip(.Bottom)
+        let from = Spot { x: g.x + 90.0, y: g.y + part }
+        pull(mut r, mut s, from, 3.0, -71.0)
+        assert s.lay().bottom.h == was.bottom.h + 71.0 && s.pointer() == .ResizeNS
+        lift(mut r, mut s, Spot { x: from.x + 3.0, y: from.y - 71.0 })
+        assert s.lay().bottom.h == was.bottom.h + 71.0 && s.picked.is_empty() && !s.banding && s.panels.held.is_none()
+        let g = s.lay().grip(.Right)
+        let from = Spot { x: g.x + part, y: g.y + 90.0 }
+        pull(mut r, mut s, from, -33.0, 5.0)
+        assert s.pointer() == .ResizeEW
+        lift(mut r, mut s, Spot { x: from.x - 33.0, y: from.y + 5.0 })
+        assert s.lay().right.w == was.right.w + 33.0 && s.picked.is_empty() && !s.banding
+    }
+}
+
+test "it clicks into its first size and into half, but not with Command" {
+    let s = table()
+    let (_, _, first) = s.sizes(.Bottom)
+    let from = Spot { x: 400.0, y: 400.0 }
+    let g = Grab { what: .Gap { side: .Bottom }, from, now: Spot { x: 400.0, y: 397.0 }, off: Spot { x: 0.0, y: 0.0 }, moved: true, size: first }
+    assert s.would(g) == .Size { side: .Bottom, size: first, held: true }
+    g.free = true
+    assert s.would(g) == .Size { side: .Bottom, size: first + 3.0, held: false }
+    g.free = false
+    g.now.y = from.y - (s.half(.Bottom) - first) + 4.0
+    assert s.would(g) == .Size { side: .Bottom, size: s.half(.Bottom), held: true }
+}
+
+test "pulled far past its least size a panel is put away, and it can still change its mind" {
+    let s = table()
+    let r = rig(s)
+    let was = s.lay()
+    let from = Spot { x: 400.0, y: was.grip(.Bottom).y + 4.0 }
+    pull(mut r, mut s, from, 0.0, was.bottom.h - BOTTOM_LEAST + 20.0)
+    assert s.lay().bottom.h == BOTTOM_LEAST
+    let low = from.y + was.bottom.h - BOTTOM_LEAST + 70.0
+    input(mut r, mut s, .Move { x: from.x, y: low })
+    assert s.panels.held is .Some(g) && g.put == .Away { side: .Bottom }
+    // The shade that says so lies on the panel.
+    let shade = r.scene.rect_of(ui.key("root").child("edge").child("body").child("away bottom").child("shade")) ?? NOWHERE
+    assert shade == s.lay().bottom
+    input(mut r, mut s, .Move { x: from.x, y: from.y - 50.0 })
+    assert s.lay().bottom.h == was.bottom.h + 50.0
+    input(mut r, mut s, .Move { x: from.x, y: low })
+    lift(mut r, mut s, Spot { x: from.x, y: low })
+    // What runs goes on, and it comes back as large as it was.
+    assert s.front(.Bottom).is_none() && s.sessions.len() == 2 && s.sessions[0].alive()
+    send(mut s, .TurnPanel { side: .Some(.Bottom), by_key: false })
+    assert s.lay() == was
+}
+
+test "a double-click brings back the first size" {
+    let s = table()
+    let was = s.lay()
+    s.panels.right = 300.0
+    let r = rig(s)
+    let at = middle_of(s.lay().grip(.Right))
+    click(mut r, mut s, at.x, at.y)
+    assert s.lay().right.w == 300.0
+    // The scene of the tests has no clock to count clicks by.
+    let what = Handle.Gap { side: .Right }
+    let twice = hold_input(done_in(.Down { button: .Left, clicks: 2 }), what, false, true)
+    assert twice is .Send(msg) && msg is .FirstSize { side: .Right }
+    send(mut s, .FirstSize { side: .Right })
+    assert s.lay() == was && s.panels.held.is_none()
+}
+
+test "the corner gives the terminal the whole width, and takes it back" {
+    let s = table()
+    let r = rig(s)
+    let from = corner_of(s.lay())
+    pull(mut r, mut s, from, 12.0, 0.0)
+    assert s.lit_place().is_none()
+    input(mut r, mut s, .Move { x: from.x + 40.0, y: from.y + 6.0 })
+    let lit = s.lit_place() ?? NOWHERE
+    assert lit.w == s.win_w - SIDE_W - EDGE && !s.panels.wide
+    lift(mut r, mut s, Spot { x: from.x + 40.0, y: from.y + 6.0 })
+    // What was lit is what came.
+    assert s.panels.wide && s.lay().bottom == lit && s.lay().right.h == s.lay().main.h
+    let from = corner_of(s.lay())
+    pull(mut r, mut s, from, 2.0, 44.0)
+    let lit = s.lit_place() ?? NOWHERE
+    lift(mut r, mut s, Spot { x: from.x + 2.0, y: from.y + 44.0 })
+    assert !s.panels.wide && s.lay().right == lit && lit.h == s.win_h - 2.0 * EDGE
+}
+
+test "a press on a tab is a click until it moves" {
+    let s = table()
+    send(mut s, .MoveTab { tab: .Run { no: s.sessions[1].no }, side: .Bottom })
+    assert s.run_in(.Bottom) == .Some(1)
+    let r = rig(s)
+    let at = tab_spot(s, .Bottom, 0)
+    input(mut r, mut s, .Down { x: at.x, y: at.y })
+    input(mut r, mut s, .Move { x: at.x + 2.0, y: at.y + 1.0 })
+    assert s.held_tab().is_none()
+    lift(mut r, mut s, Spot { x: at.x + 2.0, y: at.y + 1.0 })
+    assert s.run_in(.Bottom) == .Some(0)
+}
+
+test "a tab goes to the other panel, lands where it was lit, and what runs goes on" {
+    let s = table()
+    let r = rig(s)
+    let no = s.sessions[1].no
+    let from = tab_spot(s, .Right, 0)
+    let to = tab_spot(s, .Bottom, 0)
+    // Far enough to the right to come after the terminal.
+    pull(mut r, mut s, from, to.x + 160.0 - from.x, to.y + 30.0 - from.y)
+    assert s.panels.held is .Some(g) && g.put == .Into { side: .Bottom, at: 1 }
+    let lit = s.lit_place() ?? NOWHERE
+    lift(mut r, mut s, Spot { x: to.x + 160.0, y: to.y + 30.0 })
+    assert s.lay().bottom == lit && s.front(.Right).is_none()
+    assert s.sessions.len() == 2 && s.sessions[1].no == no && s.sessions[1].alive() && s.run_in(.Bottom) == .Some(1)
+    assert [s.tab_id(t) for t in s.tabs_in(.Bottom)] == ["terminal", "claude"]
+    // And to where no panel is, by the edge of the files.
+    let _ = r.scene.step_with(s, mut r.shell, ui.OutlineText {}, paint)
+    let from = tab_spot(s, .Bottom, 1)
+    let far = Spot { x: s.files_end() - 60.0, y: 200.0 }
+    pull(mut r, mut s, from, far.x - from.x, far.y - from.y)
+    let lit = s.lit_place() ?? NOWHERE
+    lift(mut r, mut s, far)
+    assert s.run_in(.Right) == .Some(1) && s.lay().right == lit && s.run_in(.Bottom) == .Some(0)
+}
+
+test "within its row a tab changes the order" {
+    let s = table()
+    send(mut s, .MoveTab { tab: .Run { no: s.sessions[1].no }, side: .Bottom })
+    let r = rig(s)
+    let (from, to) = (tab_spot(s, .Bottom, 1), tab_spot(s, .Bottom, 0))
+    pull(mut r, mut s, from, to.x - from.x - 10.0, 3.0)
+    assert s.lit_place().is_none()
+    lift(mut r, mut s, Spot { x: to.x - 10.0, y: from.y + 3.0 })
+    assert [s.tab_id(t) for t in s.tabs_in(.Bottom)] == ["claude", "terminal"] && s.panels.homes.len() == 1
+}
+
+test "a place for a tab is left a little later than it was entered" {
+    let s = table()
+    let at = s.lay().bottom
+    let tab = Tab.Run { no: s.sessions[1].no }
+    let g = Grab { what: .Tab { tab }, from: Spot { x: 0.0, y: 0.0 }, now: Spot { x: at.x + 200.0, y: at.y - 10.0 }, off: Spot { x: 0.0, y: 0.0 }, moved: true }
+    assert s.would(g) == .Nothing
+    g.put = .Into { side: .Bottom, at: 0 }
+    assert s.would(g) is .Into { side: .Bottom, .. }
+    g.now.y = at.y - 20.0
+    assert s.would(g) == .Nothing
+}
+
+test "Escape, a lost pointer and letting go nowhere put everything back" {
+    for how in 0..3 {
+        let s = table()
+        let r = rig(s)
+        let was = s.lay()
+        let g = middle_of(was.grip(.Bottom))
+        let starts: Vec<(Spot, f32, f32)> = [(Spot { x: g.x, y: was.grip(.Bottom).y + 4.0 }, 0.0, -60.0), (Spot { x: was.grip(.Right).x + 4.0, y: was.grip(.Bottom).y + 4.0 }, 50.0, 0.0), (tab_spot(s, .Right, 0), -300.0, 120.0)]
+        for (from, dx, dy) in starts {
+            // Letting go nowhere is only for tabs.
+            if how == 2 && dx != -300.0 { continue }
+            pull(mut r, mut s, from, dx, dy)
+            assert s.panels.held.is_some()
+            if how == 0 { input(mut r, mut s, .Key { key: .Escape }) } else if how == 1 { input(mut r, mut s, .Cancel) }
+            assert how == 2 || s.panels.held.is_none()
+            // The hand goes on for a while.
+            input(mut r, mut s, .Move { x: from.x + dx + 9.0, y: from.y + dy })
+            lift(mut r, mut s, Spot { x: from.x + dx + 9.0, y: from.y + dy })
+            assert s.lay() == was && s.panels.held.is_none() && !s.panels.wide && s.run_in(.Right) == .Some(1) && s.picked.is_empty()
+        }
+    }
+}
+
+test "the keyboard goes back to the terminal that had it" {
+    let s = table()
+    let r = rig(s)
+    s.pane.keys = .Some(.Right)
+    let g = s.lay().grip(.Bottom)
+    pull(mut r, mut s, Spot { x: g.x + 50.0, y: g.y + 4.0 }, 0.0, -30.0)
+    s.todo.clear()
+    lift(mut r, mut s, Spot { x: g.x + 50.0, y: g.y - 26.0 })
+    let back = false
+    for t in s.todo { if t is .FocusPane { side } { if side == .Right { back = true } } }
+    assert back
+}
+
+test "panels glide to their place and are there at the end, or at once with less motion" {
+    let s = table()
+    s.calm = false
+    s.pane.now = 1_000_000_000
+    let was = s.lay()
+    s.panels.right = 300.0
+    let from = s.lay()
+    s.first_size(.Right)
+    assert s.gliding() && s.lay() == from
+    let _ = s.tend_pane(1_000_000_000)
+    s.pane.now += 100_000_000
+    let half = s.lay().right.w
+    assert half > 300.0 && half < was.right.w
+    let _ = s.tend_pane(1_300_000_000)
+    assert !s.gliding() && s.lay() == was
+    s.calm = true
+    s.panels.right = 300.0
+    s.first_size(.Right)
+    assert !s.gliding() && s.lay() == was
+}
+
+test "the bridge leaves gaps, tabs and pages to the app, and drags files only from their panel" {
+    let s = table()
+    let l = s.lay()
+    let places = s.own_places()
+    for at in [middle_of(l.gap(.Right)), tab_spot(s, .Right, 0), middle_of(s.page_in(.Right))] {
+        let some = false
+        for p in places { if covers(p, at.x, at.y) { some = true } }
+        assert some && !covers(l.main, at.x, at.y)
+    }
+    s.viewing = true
+    assert s.own_places().is_empty() && s.pointer() == .Default
+}

@@ -1,0 +1,284 @@
+/// Dragging the panels: by the gaps between them, by the corner where two gaps meet, and their tabs from one to another.
+/// What is held stays under the pointer. `would` says what letting go would do now, drawing lights that up and `drop`
+/// does it, so they never differ. Escape puts everything back.
+namespace strays
+
+/// How near to a size it clicks into that.
+const SNAP_NEAR: f32 = 6.0
+/// How far under its least size a panel is pulled to put it away.
+const AWAY_PULL: f32 = 60.0
+/// How far the corner goes before it counts.
+const CORNER_LEAST: f32 = 24.0
+/// Until then a press on a tab is a click.
+const TAB_SLACK: f32 = 4.0
+/// How much later a place for a tab is left than it was entered, so nothing flickers at its border.
+const HOLD_ON: f32 = 16.0
+/// How much of the files, from their edge, stands for a panel that is not there yet.
+const EDGE_PART: f32 = 0.3333
+
+/// What can be taken.
+@derive(Copy, Eq, Show) pub enum Handle { Gap { side: Side }, Corner, Tab { tab: Tab } }
+
+/// What letting go would do.
+@derive(Copy, Eq, Show) pub enum Put {
+    Nothing
+    /// `held` when it clicked into a size.
+    Size { side: Side, size: f32, held: bool }
+    Away { side: Side }
+    /// The files get thin, or come back.
+    Thin { on: bool }
+    Corner { wide: bool }
+    Into { side: Side, at: u64 }
+}
+
+@derive(Copy) pub struct Grab {
+    pub what: Handle
+    /// Where it was taken, and where the pointer is.
+    pub from: Spot
+    pub now: Spot
+    /// The same within the tab.
+    pub off: Spot
+    pub moved: bool = false
+    /// How large the panel was, and what people had chosen for it.
+    pub size: f32 = 0.0
+    pub want: f32 = 0.0
+    /// With Command nothing clicks into place.
+    pub free: bool = false
+    pub put: Put = .Nothing
+    /// Which side had the keyboard.
+    pub keys: Option<Side> = .None
+}
+
+/// A tab that was let go there, on its way to its row.
+@derive(Copy) pub struct Landing { pub tab: Tab, pub from: Spot, pub since: u64 }
+
+/// The tab in the hand, once it moved.
+pub fn State.held_tab(s: State) -> Option<Tab> {
+    if s.panels.held is .Some(g) { if g.moved { if g.what is .Tab { tab } { return .Some(tab) } } }
+    .None
+}
+
+/// Takes hold of something. Nothing changes yet.
+fn State.grab(mut s: State, what: Handle, from: Spot, off: Spot) {
+    if s.viewing || s.alone { return }
+    let (size, want): (f32, f32) = match what {
+        .Gap { side } => { let at = s.lay().at(side); (if side is .Right { at.w } else { at.h }, s.chosen_size(side)) }
+        _ => (0.0, 0.0)
+    }
+    // The press took the keyboard just now.
+    let had: Option<Side> = if s.pane.keys.is_some() { s.pane.keys } else if s.pane.now - std.num.min<u64>(s.pane.lost_at, s.pane.now) < 200_000_000 { s.pane.lost } else { .None }
+    // It is where it shows, also on its way.
+    s.panels.glide = .None
+    s.panels.landing = .None
+    s.panels.held = .Some(Grab { what, from, now: from, off, size, want, keys: had })
+}
+
+/// What letting go would do now.
+pub fn State.would(s: State, g: Grab) -> Put {
+    if !g.moved { return .Nothing }
+    let (dx, dy) = (g.now.x - g.from.x, g.now.y - g.from.y)
+    match g.what {
+        .Gap { side } => {
+            let pull = g.size - if side is .Right { dx } else { dy }
+            let (least, most, first) = s.sizes(side)
+            if side is .Right && s.wants_thin() {
+                // Past what thin files can be they are large again, and the other way round.
+                if s.thin() { if pull < least - CORNER_LEAST { return .Thin { on: false } } } else if pull > most + CORNER_LEAST { return .Thin { on: true } }
+            }
+            if pull < least - AWAY_PULL { return .Away { side } }
+            let size = std.num.clamp<f32>(pull, least, most)
+            if !g.free { for n in [first, s.half(side)] { if n >= least && n <= most && std.f32.abs(pull - n) <= SNAP_NEAR { return .Size { side, size: n, held: true } } } }
+            .Size { side, size, held: false }
+        }
+        .Corner => .Corner { wide: if std.num.max<f32>(dx, dy) < CORNER_LEAST { s.panels.wide } else { dx >= dy } }
+        .Tab { tab } => {
+            let .Some(side) = s.landing_side(g) else { return .Nothing }
+            // By the middle of what is in the hand, among those that are there.
+            let at = s.lay().at(side)
+            let row = s.tab_row(side, at)
+            let own: f32 = 0.0
+            for t in s.tab_row(s.side_of(tab), s.lay().at(s.side_of(tab))) { if t.tab == tab { own = t.w } }
+            let mid = g.now.x - g.off.x + own / 2.0
+            // Those before the first that shows count too.
+            let n: u64 = if row.is_empty() { 0 } else { s.before(side, row[0].tab, tab) }
+            // Where each would be without the place that opened.
+            let x = at.x + HEAD_PAD
+            for t in row { if t.tab == tab { continue }; if mid > x + t.w / 2.0 { n += 1 }; x += t.w + TAB_GAP }
+            .Into { side, at: n }
+        }
+    }
+}
+
+/// How many tabs of a panel come before one, without the one in the hand.
+priv fn State.before(s: State, side: Side, first: Tab, held: Tab) -> u64 {
+    let n: u64 = 0
+    for t in s.tabs_in(side) { if t == first { break }; if t != held { n += 1 } }
+    if first == held { 0 } else { n }
+}
+
+/// The place that stands for a side while a tab is in the hand: its panel, or the edge of the files where it would come.
+priv fn State.landing_zone(s: State, side: Side) -> ui.Rect {
+    let lay = s.lay()
+    if lay.at(side).w > 0.0 { return lay.at(side) }
+    let m = lay.main
+    if side is .Right { ui.Rect { x: m.x + m.w * (1.0 - EDGE_PART), y: m.y, w: m.w * EDGE_PART, h: m.h } } else { ui.Rect { x: m.x, y: m.y + m.h * (1.0 - EDGE_PART), w: m.w, h: m.h * EDGE_PART } }
+}
+priv fn State.landing_side(s: State, g: Grab) -> Option<Side> {
+    if g.put is .Into { side, .. } { if covers(s.landing_zone(side), g.now.x, g.now.y, HOLD_ON) { return .Some(side) } }
+    for side in [Side.Right, Side.Bottom] { if covers(s.landing_zone(side), g.now.x, g.now.y, PANEL_GAP / 2.0) { return .Some(side) } }
+    .None
+}
+
+/// The pointer went on.
+fn State.hold_to(mut s: State, at: Spot, free: bool) {
+    let .Some(g) = s.panels.held else { return }
+    let g = g
+    g.now = at
+    g.free = free
+    let far = std.num.max<f32>(std.f32.abs(at.x - g.from.x), std.f32.abs(at.y - g.from.y))
+    if !g.moved { g.moved = far >= if g.what is .Tab { .. } { TAB_SLACK } else { 1.0 } }
+    if !g.moved { return }
+    s.panels.held = .Some(g)
+    let was = g.put
+    g.put = s.would(g)
+    s.panels.held = .Some(g)
+    match g.put {
+        .Size { side, size, held } => {
+            let (_, _, first) = s.sizes(side)
+            // As it starts it goes on growing with the window.
+            s.set_size(side, if size == first { 0.0 } else { size })
+            if held && !(was is .Size { held: true, .. }) { s.todo.push(.Tap) }
+        }
+        .Away { side } => { s.set_size(side, least_of(side)); if !(was is .Away { .. }) { s.todo.push(.Tap) } }
+        // It stays at its end, and what lights up says that there is more.
+        .Thin { on } => { let (least, most, _) = s.sizes(.Right); s.set_size(.Right, if on { most } else { least }); if !(was is .Thin { .. }) { s.todo.push(.Tap) } }
+        .Corner { wide } => { if wide != s.panels.wide && was != g.put { s.todo.push(.Tap) } }
+        .Into { side, .. } => { if !(was is .Into { .. }) || (was is .Into { side: old, .. } && old != side) { if !(was is .Nothing) || g.what is .Tab { tab } && s.side_of(tab) != side { s.todo.push(.Tap) } } }
+        .Nothing => {}
+    }
+}
+priv fn State.set_size(mut s: State, side: Side, size: f32) {
+    if side is .Bottom { s.panels.bottom = size } else if s.thin() { s.panels.large = size } else if s.panels.broad > 0.0 && s.wants_thin() { s.panels.broad = if size > 0.0 { size } else { s.win_w * PANEL_PART } } else { s.panels.right = size }
+    s.scroll = s.grid().clamp(s.scroll)
+}
+
+/// Let go: what was lit happens.
+fn State.drop(mut s: State) {
+    let .Some(g) = s.panels.held else { return }
+    let from = s.lay()
+    s.panels.held = .None
+    s.panels.over = .None
+    if g.what is .Tab { tab } {
+        // It never moved, so it was a click.
+        if !g.moved { s.show_tab(tab); if !(tab is .Run { .. }) { s.back_to_files() }; return }
+        s.land_from(g)
+        // A terminal that moved has the keyboard, if one had it.
+        let takes = g.keys.is_some() && tab is .Run { .. }
+        if g.put is .Into { side, at } { let away = s.side_of(tab) != side; s.move_tab(tab, side, at, takes); if away && takes { return } }
+        s.give_back(g.keys)
+        return
+    }
+    match g.put {
+        .Away { side } => { s.set_size(side, g.want); s.hide_panel(side); s.glide_from(from) }
+        .Size { .. } => { s.settle_files(); s.todo.push(.Keep) }
+        .Corner { wide } => { if wide != s.panels.wide { s.panels.wide = wide; s.glide_from(from); s.todo.push(.Keep) } }
+        .Thin { on } => { s.set_size(.Right, g.want); s.set_thin(on); s.glide_from(from); s.todo.push(.Keep) }
+        _ => {}
+    }
+    s.give_back(g.keys)
+}
+
+/// Escape, or the window lost the pointer: everything is as before it was taken.
+fn State.let_go_panel(mut s: State) {
+    let .Some(g) = s.panels.held else { return }
+    let from = s.lay()
+    s.panels.held = .None
+    s.panels.over = .None
+    if g.what is .Gap { side } { s.set_size(side, g.want); s.glide_from(from) }
+    if g.what is .Tab { .. } { if g.moved { s.land_from(g) } }
+    s.give_back(g.keys)
+}
+
+/// A double-click on a gap: the size it started with.
+fn State.first_size(mut s: State, side: Side) {
+    let from = s.lay()
+    let had = if s.panels.held is .Some(g) { g.keys } else { s.pane.keys }
+    s.panels.held = .None
+    // Beside a page that wants them thin the files started thin.
+    if side is .Right { s.panels.broad = 0.0 }
+    s.set_size(side, 0.0)
+    s.glide_from(from)
+    s.todo.push(.Keep)
+    s.give_back(had)
+}
+
+priv fn State.land_from(mut s: State, g: Grab) {
+    let .Tab { tab } = g.what else { return }
+    if !s.calm { s.panels.landing = .Some(Landing { tab, from: Spot { x: g.now.x - g.off.x, y: g.now.y - g.off.y }, since: s.pane.now }) }
+}
+/// The keyboard goes back to where it was.
+priv fn State.give_back(mut s: State, keys: Option<Side>) { 
+    if keys is .Some(side) { if s.run_in(side).is_some() { s.pane.keys = .None; s.todo.push(.FocusPane { side }); return } }
+    s.back_to_files()
+}
+priv fn State.back_to_files(mut s: State) { s.pane.keys = .None; s.todo.push(.FocusFiles) }
+
+/// What lights up: where something would go when let go now.
+pub fn State.lit_place(s: State) -> Option<ui.Rect> {
+    let .Some(g) = s.panels.held else { return .None }
+    let (r, b) = (s.stands(.Right), s.stands(.Bottom))
+    match g.put {
+        .Corner { wide } => if wide == s.panels.wide { .None } else { .Some(s.lay_of(s.win_w, s.win_h, r, b, wide).at(if wide { .Bottom } else { .Right })) }
+        .Into { side, .. } => {
+            let .Tab { tab } = g.what else { return .None }
+            let own = s.side_of(tab)
+            if own == side { return .None }
+            // The panel it leaves goes with its last tab.
+            let stays = s.tabs_in(own).len() > 1 || (own is .Right && s.keeper().is_some())
+            .Some(s.lay_of(s.win_w, s.win_h, side is .Right || (r && stays), side is .Bottom || (b && stays), s.panels.wide).at(side))
+        }
+        .Thin { on } => .Some(s.thin_place(on))
+        _ => .None
+    }
+}
+
+/// How the pointer looks. It says what a gap is for, and goes on saying it until that is let go.
+pub fn State.pointer(s: State) -> ui.PointerCursor {
+    if s.viewing || s.alone { return .Default }
+    let on: Option<Handle> = if s.panels.held is .Some(g) { .Some(g.what) } else { s.panels.over }
+    match on { .Some(.Gap { side }) => if side is .Right { .ResizeEW } else { .ResizeNS }, .Some(.Corner) => .Pointer, _ => .Default }
+}
+
+/// What the hand does on a gap, the corner or a tab. The press is taken here, so nothing under or beside it hears of it.
+fn hold_input(move e: ui.InputEvent, what: Handle, holding: bool, over: bool) -> ui.Reply<Msg> {
+    let at = Spot { x: e.rect.x + e.x, y: e.rect.y + e.y }
+    let tab = what is .Tab { .. }
+    match e.kind {
+        .Down { button, clicks } => {
+            if !(button is .Left) { return .Pass }
+            if clicks == 2 { if what is .Gap { side } { return .Send(.FirstSize { side }) } }
+            .Send(.TakeHold { what, at, off: Spot { x: e.x, y: e.y } })
+        }
+        .Move => if holding { .Send(.HoldTo { at, free: e.mods.cmd }) } else if tab || over { .Pass } else { .Send(.OverGap { what: .Some(what) }) }
+        .Up { .. } => if holding { .Send(.Drop) } else { .Take }
+        .Cancel => if holding { .Send(.LetGoPanel) } else { .Take }
+        .Leave => if over { .Send(.OverGap { what: .None }) } else { .Pass }
+        .Key { key, .. } => if holding && key is .Escape { .Send(.LetGoPanel) } else { .Pass }
+        _ => .Pass
+    }
+}
+
+/// Where the bridge leaves the pointer to the app: in the strip at the top a drag otherwise moves the window.
+pub fn State.own_places(s: State) -> Vec<ui.Rect> {
+    if s.viewing || s.alone { return [] }
+    let lay = s.lay()
+    let out: Vec<ui.Rect> = []
+    for side in [Side.Right, Side.Bottom] {
+        let at = lay.at(side)
+        if at.w <= 0.0 { continue }
+        out.push(lay.grip(side))
+        out.push(s.page_in(side))
+        for t in s.tab_row(side, at) { out.push(tab_rect(at, t)) }
+    }
+    out
+}

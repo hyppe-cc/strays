@@ -1,0 +1,166 @@
+/// What a plugin shows in a panel: a page, which is a tab of its own. The plugin says what is on it and Strays draws
+/// that, see `view_page.blood`. Where the pages go and which one is in front is in `ui/pages.blood`.
+namespace strays
+
+pub struct OpenPage {
+    /// Counted with the sessions, so a tab has one number whatever it shows.
+    pub no: u64
+    pub plugin: str
+    /// What its plugin calls it.
+    pub id: str
+    pub title: str
+    pub icon: str
+    /// The project or folder it belongs to. It shows only there.
+    pub dir: str
+    /// The file it is about, or "".
+    pub path: str = ""
+    /// Where it opens, until people put its plugin elsewhere, and how large: a part of the window up to 1, else points. 0 is as any panel.
+    pub side: Side = .Right
+    pub size: f32 = 0.0
+    /// It asked for a panel itself, so it is never among the files.
+    pub apart: bool = false
+    /// The files get thin beside it.
+    pub thin: bool = false
+    /// People only pass by, so the next one takes its place.
+    pub glance: bool = false
+    pub used: u64 = 0
+    /// When it was opened.
+    pub born: u64 = 0
+    pub what: OnPage = .Nothing
+    pub code: CodeSheet = CodeSheet {}
+    pub tree: TreeSheet = TreeSheet {}
+    pub fields: FieldSheet = FieldSheet {}
+    /// What is being typed there, and what people look for, see `ui/fields.blood`.
+    pub form: Option<FieldForm> = .None
+    pub find: ui.TextField = ui.TextField {}
+    /// People pressed Preview over its Markdown.
+    pub formatted: bool = false
+    /// Goes up with each new content, and with each line it was asked to show.
+    pub rev: u64 = 0
+    pub line: u64 = 0
+    pub line_rev: u64 = 0
+    pub line_seen: u64 = 0
+    pub scroll: f32 = 0.0
+}
+@derive(Copy, Eq, Show) pub enum OnPage { Nothing, Code, Tree, Fields }
+
+/// Text with colours, as code. What the plugin says of it is in bytes and lines, so it is small on the way.
+@derive(Eq, std.Json)
+pub struct CodeSheet {
+    pub text: str = ""
+    /// How many bytes, and which colour, one pair after the other. The colours are those of `sheet.blood`.
+    pub colors: Vec<u32> = []
+    /// From which line, counted from 0, how many, and what they are: 1 is new, 2 is gone. Three numbers each.
+    /// None that are gone marks the place before that line, where some were.
+    pub lines: Vec<u32> = []
+    /// What the head says of the changes, and whether they show.
+    pub plus: u64 = 0
+    pub minus: u64 = 0
+    pub shows: bool = true
+    pub wraps: bool = false
+    /// The text is Markdown, so a button over it shows it formatted.
+    pub markdown: bool = false
+    /// Words under the last line, such as that there is more.
+    pub note: str = ""
+}
+/// Rows with a name, one in the other, as the files of a project.
+@derive(Eq, std.Json)
+pub struct TreeSheet {
+    /// Over the rows: where people are, and a few words on it.
+    pub title: str = ""
+    pub note: str = ""
+    pub rows: Vec<TreeLine> = []
+}
+@derive(Eq, std.Json)
+pub struct TreeLine {
+    pub id: str
+    pub title: str
+    /// What stands behind the name, smaller, such as its folder.
+    pub note: str = ""
+    pub depth: u64 = 0
+    /// Names a group. It cannot be pressed.
+    pub head: bool = false
+    /// The file whose icon it has.
+    pub path: str = ""
+    /// A letter at the end, and its colour, see `tone_of`.
+    pub mark: str = ""
+    pub tone: str = ""
+    pub plus: u64 = 0
+    pub minus: u64 = 0
+}
+
+/// Names with a value each, which people add, change and take away. Strays has the form, and the plugin does what was asked.
+@derive(Eq, std.Json)
+pub struct FieldSheet {
+    pub title: str = ""
+    pub note: str = ""
+    /// The button that adds one. Without it nothing can be added.
+    pub add: str = ""
+    /// What a name looks like, in the empty field.
+    pub hint: str = ""
+    /// Says that a whole text can be pasted as a name. The plugin then reads it, and fills the form with `page.fill`.
+    pub paste: str = ""
+    pub rows: Vec<FieldRow> = []
+}
+/// `id` is what the plugin calls it, or "" for one that is not there yet. `warn` says that something is wrong with it.
+@derive(Eq, std.Json)
+pub struct FieldRow { pub id: str = "", pub name: str = "", pub value: str = "", pub note: str = "", pub warn: str = "" }
+
+pub const LINE_NEW: u32 = 1
+pub const LINE_GONE: u32 = 2
+/// More rows than this nobody reads.
+pub const ROWS_MOST: u64 = 20_000
+
+/// Whether the numbers fit the text. Drawing trusts them.
+pub fn CodeSheet.is_whole(c: CodeSheet) -> bool {
+    if c.colors.len() % 2 != 0 || c.lines.len() % 3 != 0 { return false }
+    let sum: u64 = 0
+    let i: u64 = 0
+    while i < c.colors.len() { sum += c.colors[i].to_u64(); if c.colors[i + 1] > CODE_OUT { return false }; i += 2 }
+    if sum > c.text.len() { return false }
+    let end: u64 = 0
+    i = 0
+    while i < c.lines.len() {
+        let kind = c.lines[i + 2]
+        if c.lines[i].to_u64() < end || (kind != LINE_NEW && kind != LINE_GONE) { return false }
+        end = c.lines[i].to_u64() + c.lines[i + 1].to_u64()
+        i += 3
+    }
+    true
+}
+
+/// The text without the lines that are gone, as the file is now.
+pub fn CodeSheet.as_now(c: CodeSheet) -> str {
+    let out = ""
+    let line: u64 = 0
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < c.lines.len() {
+        if c.lines[i + 2] == LINE_GONE {
+            let start = c.line_from(line, from, c.lines[i].to_u64())
+            out.push(c.text[from..start])
+            line = c.lines[i].to_u64() + c.lines[i + 1].to_u64()
+            from = c.line_from(c.lines[i].to_u64(), start, line)
+        }
+        i += 3
+    }
+    out.push(c.text[from..])
+    out
+}
+/// Where line `to` starts, counted on from `line`, which starts at `at`.
+priv fn CodeSheet.line_from(c: CodeSheet, line: u64, at: u64, to: u64) -> u64 {
+    let start = at
+    for _ in line..to { start = (c.text.find_from("\n", start) ?? return c.text.len()) + 1 }
+    start
+}
+
+/// A question to a plugin whether it opens a file. The others that could are asked after it, and Preview is last.
+pub struct Asked {
+    pub no: i64
+    pub plugin: str
+    pub path: str
+    pub line: u64
+    pub glance: bool
+    pub rest: Vec<str>
+    pub until: u64
+}

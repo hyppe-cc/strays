@@ -4,8 +4,8 @@ Run `blood check` and `blood test` after edits (both auto-sync disk).
 
 ## Layout
 
-One folder per domain (`rules/`, `library/`, `ui/`, `bridge/`, `dev/`), tests beside their code, all in the
-`strays` namespace. Only `main.blood` and `package.blood` live in the root. See `docs/ARCHITECTURE.md`.
+One folder per domain (`rules/`, `library/`, `host/`, `ui/`, `bridge/`, `helper/`, `dev/`), tests beside their code, all in the
+`strays` namespace. `plugins/` is not part of Strays: a workspace of its own with the plugins that come with it, checked with `cd plugins && blood check`. Only `main.blood` and `package.blood` live in the root. See `docs/ARCHITECTURE.md`.
 
 ## Project docs
 

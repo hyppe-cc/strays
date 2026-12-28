@@ -1,0 +1,604 @@
+/// Where the panels lie. The files always have theirs, and beside them there can be one at the right and one at the
+/// bottom, each with tabs: Preview, and the plugins that run in this folder. Between two panels the shell shows, and
+/// that gap is what they are dragged by, see `drag.blood`. Drawing, clicks and native views all take their places from here.
+namespace strays
+
+@derive(Copy, Eq, Show) pub enum Side { Right, Bottom }
+pub fn Side.other(side: Side) -> Side { if side is .Right { .Bottom } else { .Right } }
+
+/// What a panel can show.
+@derive(Copy, Eq, Show) pub enum Tab { Preview, Run { no: u64 }, Page { no: u64 } }
+
+/// What Preview is called among the plugins. No folder can have this name.
+pub const PREVIEW: str = "/preview"
+
+/// The tabs of a panel, over what the one in front shows.
+pub const PANEL_HEAD: f32 = 37.0
+/// How much of the room a panel takes until people make it larger or smaller.
+pub const PANEL_PART: f32 = 0.4
+/// What the files always keep, without what lies over and under them, and the least a panel can be.
+pub const FILES_W: f32 = 400.0
+pub const FILES_LEAST: f32 = 160.0
+pub const RIGHT_LEAST: f32 = 240.0
+pub const BOTTOM_LEAST: f32 = 120.0
+/// A tab, and what lies in the head beside them.
+pub const TAB_H: f32 = 26.0
+pub const TAB_TOP: f32 = 6.0
+pub const TAB_GAP: f32 = 4.0
+pub const HEAD_PAD: f32 = 8.0
+pub const HEAD_ICON: f32 = 24.0
+/// What a tab has around its name, and how long that can be.
+pub const TAB_AROUND: f32 = 60.0
+/// The part of it that is the X.
+pub const TAB_SHUT: f32 = 22.0
+/// How narrow one behind gets before the one in front gives way too.
+priv const TAB_BEHIND: f32 = 72.0
+priv const TAB_FRONT: f32 = 120.0
+priv const TAB_NAME_MOST: f32 = 150.0
+/// How long panels take to glide to another place, and a tab that was let go.
+const GLIDE_NS: u64 = 250_000_000
+
+/// No place at all.
+const NOWHERE: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+
+pub struct Panels {
+    /// How wide and how high people made them, or 0.
+    pub right: f32 = 0.0
+    pub bottom: f32 = 0.0
+    /// How wide people made the one at the right while the files are thin, or 0, and how wide it is since they made the
+    /// files large again beside a page that wants them thin. 0 is not at all.
+    pub large: f32 = 0.0
+    pub broad: f32 = 0.0
+    /// Whether the files were thin when that was last looked at.
+    pub was_thin: bool = false
+    /// The first tab that a row with too many shows, at the right and at the bottom, and which one was in front then.
+    pub first: [u64; 2] = [0, 0]
+    pub fronts: [u64; 2] = [0, 0]
+    /// How wide those rows were.
+    pub rooms: [f32; 2] = [0.0, 0.0]
+    /// The one at the bottom goes under the one at the right, which otherwise takes the whole height.
+    pub wide: bool = false
+    /// The plugins that people put at another side than their own, and the tabs in the order people gave them.
+    pub homes: Map<str, Side> = Map.new()
+    pub order: Vec<str> = []
+    /// Where a panel is put away, see `shut_key`. What runs there goes on.
+    pub shut: Set<str> = Set.new()
+    /// When Preview last came to the front, counted as for a session.
+    pub used: u64 = 0
+    /// What the hand is on, and what it holds.
+    pub over: Option<Handle> = .None
+    pub held: Option<Grab> = .None
+    /// The panels on their way to another place, and a tab on its way back to its row.
+    pub glide: Option<Glide> = .None
+    pub landing: Option<Landing> = .None
+    /// Where they came to rest when that was last looked at, and how large the window was.
+    pub rest: Lay = Lay { main: NOWHERE, right: NOWHERE, bottom: NOWHERE }
+    pub window: [f32; 2] = [0.0, 0.0]
+    /// What was on them there: the tab in front, and the row of tabs from the edge of the panel. One that slides out still shows it.
+    pub led: [Option<Tab>; 2] = [.None, .None]
+    pub rows: [Vec<TabSpot>; 2] = [[], []]
+    /// The canvas shows the new layout only in the next turn, and what lies over it waits for that.
+    pub starts: bool = false
+    /// The files become thin, or large again, while they glide.
+    pub turns: bool = false
+    /// How wide each name is, once a window could say.
+    pub names: Map<str, f32> = Map.new()
+}
+
+/// Every panel of a window, in its points. One that is not there has no width.
+@derive(Copy, Eq) pub struct Lay { pub main: ui.Rect, pub right: ui.Rect, pub bottom: ui.Rect }
+pub fn Lay.at(l: Lay, side: Side) -> ui.Rect { if side is .Right { l.right } else { l.bottom } }
+
+/// Until the next turn nobody knows what time it is: the last one may be long ago.
+@derive(Copy) pub struct Glide { pub from: Lay, pub since: u64, pub fresh: bool = true }
+
+// ---- What is in them ----------------------------------------------------------------------
+
+pub fn State.tab_id(s: State, tab: Tab) -> str {
+    match tab {
+        .Preview => PREVIEW
+        .Run { no } => if s.session(no) is .Some(i) { s.sessions[i].plugin.id.clone() } else { "" }
+        .Page { no } => if s.page_no(no) is .Some(i) { "${s.pages[i].plugin}/${s.pages[i].id}" } else { "" }
+    }
+}
+pub fn State.tab_name(s: State, tab: Tab) -> str {
+    match tab {
+        .Preview => tr(s.lang, .Preview)
+        .Run { no } => if s.session(no) is .Some(i) { s.sessions[i].plugin.name.clone() } else { "" }
+        .Page { no } => if s.page_no(no) is .Some(i) { s.page_name(i) } else { "" }
+    }
+}
+pub fn State.tab_icon(s: State, tab: Tab) -> str {
+    match tab {
+        .Preview => "eye"
+        .Run { no } => if s.session(no) is .Some(i) { s.sessions[i].plugin.icon.clone() } else { "" }
+        .Page { no } => if s.page_no(no) is .Some(i) { s.pages[i].icon.clone() } else { "" }
+    }
+}
+
+/// Where a plugin opens: where people put it, or else where its file says.
+pub fn State.home_side(s: State, p: Plugin) -> Side {
+    let to = s.option_of(p, "panel")
+    s.panels.homes.lookup(p.id) ?? if to == "right" { .Right } else if to == "bottom" { .Bottom } else { p.panel }
+}
+pub fn State.side_of(s: State, tab: Tab) -> Side {
+    match tab {
+        .Preview => s.panels.homes.lookup(PREVIEW) ?? .Right
+        .Run { no } => if s.session(no) is .Some(i) { s.home_side(s.sessions[i].plugin) } else { .Bottom }
+        .Page { no } => if s.page_no(no) is .Some(i) { s.page_side(i) } else { .Right }
+    }
+}
+
+priv fn shut_key(side: Side, dir: str) -> str { "${if side is .Right { "right" } else { "bottom" }} $dir" }
+fn State.open_shut(mut s: State, side: Side, dir: str) { let _ = s.panels.shut.remove(shut_key(side, dir)) }
+pub fn State.is_shut(s: State, side: Side) -> bool { s.panels.shut.contains(shut_key(side, s.pane_dir())) }
+
+/// The tabs at a side, from left to right. Those of a panel that is put away too.
+pub fn State.tabs_in(s: State, side: Side) -> Vec<Tab> {
+    let all: Vec<Tab> = []
+    if s.reading && !s.alone && s.side_of(.Preview) == side { all.push(.Preview) }
+    for i in s.tabs() { if s.home_side(s.sessions[i].plugin) == side { all.push(.Run { no: s.sessions[i].no }) } }
+    for i in s.pages_here() { if s.page_side(i) == side && !s.is_inside(i) { all.push(.Page { no: s.pages[i].no }) } }
+    if s.panels.order.is_empty() || all.len() < 2 { return all }
+    // First those with a place, and the rest after them, but Preview before all when it has none.
+    let out: Vec<Tab> = []
+    if all[0] is .Preview { if !s.panels.order.contains(PREVIEW) { out.push(.Preview) } }
+    for id in s.panels.order { for t in all { if s.tab_id(t) == id { out.push(t) } } }
+    for t in all { if !out.contains(t) { out.push(t) } }
+    out
+}
+priv fn State.last_shown(s: State, tab: Tab) -> u64 {
+    match tab { .Preview => s.panels.used, .Run { no } => if s.session(no) is .Some(i) { s.sessions[i].used } else { 0 }, .Page { no } => if s.page_no(no) is .Some(i) { s.pages[i].used } else { 0 } }
+}
+/// The one people used last at a side, whether the panel is put away or not.
+pub fn State.last_in(s: State, side: Side) -> Option<Tab> {
+    let best: Option<Tab> = .None
+    for t in s.tabs_in(side) { if best is .Some(b) { if s.last_shown(t) > s.last_shown(b) { best = .Some(t) } } else { best = .Some(t) } }
+    best
+}
+/// What a panel shows. Without anything to show it is not there.
+/// Preview comes also where the rest is put away, as a click on a file asked for it.
+pub fn State.front(s: State, side: Side) -> Option<Tab> {
+    if s.alone || (!s.reading && s.sessions.is_empty() && s.pages.is_empty()) { return .None }
+    if !s.is_shut(side) { return s.last_in(side) }
+    if s.reading && s.side_of(.Preview) == side { .Some(.Preview) } else { .None }
+}
+/// The panel is there: it shows something, or it belongs to a plugin that wants it open all the time.
+pub fn State.stands(s: State, side: Side) -> bool { s.front(side).is_some() || (side is .Right && s.keeper().is_some() && !s.is_shut(.Right)) }
+/// The session in front at a side, if it is one.
+pub fn State.run_in(s: State, side: Side) -> Option<u64> { if s.front(side) is .Some(.Run { no }) { s.session(no) } else { .None } }
+/// Preview is what people see in its panel.
+pub fn State.previews(s: State) -> bool { s.reading && s.front(s.side_of(.Preview)) == .Some(.Preview) }
+
+/// Between two panels, where the shell shows, and how wide the place is by which it is taken.
+pub const PANEL_GAP: f32 = 4.0
+pub const GRIP: f32 = 8.0
+/// The same where both gaps meet.
+pub const CORNER_GRIP: f32 = 16.0
+
+// ---- Where they lie -----------------------------------------------------------------------
+
+/// What the files keep while they are thin: a tree with names, as beside the text in an editor.
+pub const THIN_W: f32 = 240.0
+pub const THIN_LEAST: f32 = 160.0
+/// How much of the window a page can ask for when it does not say.
+pub const LARGE_PART: f32 = 0.9
+
+/// Whether something is there that wants the files thin beside it.
+pub fn State.wants_thin(s: State) -> bool {
+    if s.alone { return false }
+    if s.keeper() is .Some(p) { if s.plugins[p].thin { return true } }
+    for i in s.pages_here() { if s.pages[i].thin && !s.is_inside(i) && s.page_side(i) is .Right { return true } }
+    false
+}
+/// The files are a thin tree. This is the one place that decides it. The sidebar has nothing to do with it.
+pub fn State.thin(s: State) -> bool { s.panels.broad <= 0.0 && s.wants_thin() && !s.is_shut(.Right) }
+
+/// What thin files have over them, besides the bar: the search when the window buttons lie there, and the switch.
+pub fn State.thin_bar(s: State) -> f32 { (if s.sidebar.floats { THIN_FIND } else { 0.0 }) + if s.has_switch() || !s.bar_items().is_empty() { THIN_SWITCH } else { 0.0 } }
+
+/// The room for all of them.
+priv fn State.inner(s: State, w: f32, h: f32) -> ui.Rect { let x = s.side_x(); ui.Rect { x, y: EDGE, w: std.num.max<f32>(w - x - EDGE, 0.0), h: std.num.max<f32>(h - 2.0 * EDGE, 0.0) } }
+
+/// The room that files and panel share at a side, and the least and the most that the panel can have of it.
+priv fn State.shared(s: State, side: Side, w: f32, h: f32) -> (f32, f32, f32) {
+    let thin = s.thin()
+    let all = s.inner(w, h)
+    // Thin files are never as wide as large ones, so there is always one or the other.
+    if side is .Right && thin { return (all.w, std.num.max<f32>(all.w - PANEL_GAP - FILES_W, RIGHT_LEAST), std.num.max<f32>(all.w - PANEL_GAP - THIN_LEAST, RIGHT_LEAST)) }
+    if side is .Right { return (all.w, RIGHT_LEAST, std.num.max<f32>(all.w - PANEL_GAP - FILES_W, RIGHT_LEAST)) }
+    let room = all.h - BAR_H - TRAIL_H - if s.has_notice() { NOTICE_H } else { 0.0 } - if s.has_foot() { FOOT_H } else { 0.0 }
+    (room, BOTTOM_LEAST, std.num.max<f32>(room - PANEL_GAP - FILES_LEAST, BOTTOM_LEAST))
+}
+pub fn least_of(side: Side) -> f32 { if side is .Right { RIGHT_LEAST } else { BOTTOM_LEAST } }
+priv fn whole(x: f32) -> f32 { x.to_u64().to_f32() }
+
+/// What a panel has until people choose: what those in it ask for, and the one that asks for most gets it.
+priv fn State.start_size(s: State, side: Side, w: f32, h: f32) -> f32 {
+    let (room, _, _) = s.shared(side, w, h)
+    let thin = s.thin() && side is .Right
+    let best: f32 = 0.0
+    for t in s.tabs_in(side) {
+        let size: f32 = 0.0
+        if t is .Page { no } { if s.page_no(no) is .Some(i) { if thin || !s.pages[i].thin { size = s.pages[i].size } else { size = 0.5 } } }
+        best = std.num.max<f32>(best, if size <= 0.0 { room * PANEL_PART } else if size > 1.0 { size } else if side is .Right { w * size } else { h * size })
+    }
+    if side is .Right { if s.keeper() is .Some(p) { let size = s.plugins[p].size; if thin || !s.plugins[p].thin { best = std.num.max<f32>(best, if size > 1.0 { size } else { w * size }) } else { best = std.num.max<f32>(best, w * 0.5) } } }
+    if best <= 0.0 { best = room * PANEL_PART }
+    // What is left beside the thin tree, when that is less.
+    if thin { std.num.min<f32>(best, room - PANEL_GAP - THIN_W) } else { best }
+}
+/// How large people made it, or 0.
+fn State.chosen_size(s: State, side: Side) -> f32 { if side is .Bottom { s.panels.bottom } else if s.thin() { s.panels.large } else if s.panels.broad > 0.0 && s.wants_thin() { s.panels.broad } else { s.panels.right } }
+
+/// The least and the most a panel can be in this window, and what it starts with.
+pub fn State.sizes(s: State, side: Side) -> (f32, f32, f32) {
+    let (_, least, most) = s.shared(side, s.win_w, s.win_h)
+    (whole(least), whole(most), whole(std.num.clamp<f32>(s.start_size(side, s.win_w, s.win_h), least, most)))
+}
+/// Half of the room, where a panel holds on too.
+pub fn State.half(s: State, side: Side) -> f32 { let (room, _, _) = s.shared(side, s.win_w, s.win_h); whole((room - PANEL_GAP) / 2.0) }
+
+/// How large the panel at a side is. What people chose is kept while the window has no room for it.
+priv fn State.size_in(s: State, side: Side, w: f32, h: f32) -> f32 {
+    let want = s.chosen_size(side)
+    let (_, least, most) = s.shared(side, w, h)
+    whole(std.num.clamp<f32>(if want > 0.0 { want } else { s.start_size(side, w, h) }, least, most))
+}
+
+/// The panels of a window of this size, if these were there.
+pub fn State.lay_of(s: State, w: f32, h: f32, right: bool, bottom: bool, wide: bool) -> Lay {
+    let thin = right && s.thin()
+    let all = s.inner(w, h)
+    let (rw, bh): (f32, f32) = (if right { s.size_in(.Right, w, h) } else { 0.0 }, if bottom { s.size_in(.Bottom, w, h) } else { 0.0 })
+    let main = ui.Rect { x: all.x, y: all.y, w: std.num.max<f32>(all.w - if right { rw + PANEL_GAP } else { 0.0 }, 0.0), h: std.num.max<f32>(all.h - if bottom { bh + PANEL_GAP } else { 0.0 }, 0.0) }
+    // Under thin files there is no room for a terminal, so it goes under the page beside them.
+    if thin && bottom {
+        let x = all.x + all.w - rw
+        return Lay { main: ui.Rect { h: all.h, ..main }, right: ui.Rect { x, y: all.y, w: rw, h: main.h }, bottom: ui.Rect { x, y: all.y + all.h - bh, w: rw, h: bh } }
+    }
+    let under = bottom && wide
+    Lay {
+        main
+        right: ui.Rect { x: all.x + all.w - rw, y: all.y, w: rw, h: if under { main.h } else { all.h } }
+        bottom: ui.Rect { x: all.x, y: all.y + all.h - bh, w: if !bottom { 0.0 } else if under { all.w } else { main.w }, h: bh }
+    }
+}
+/// Where the panel at the right goes when the files get thin, or large again.
+pub fn State.thin_place(s: State, on: bool) -> ui.Rect {
+    let all = s.inner(s.win_w, s.win_h)
+    let w = whole(std.num.max<f32>(all.w - PANEL_GAP - if on { THIN_W } else { FILES_W }, RIGHT_LEAST))
+    ui.Rect { x: all.x + all.w - w, y: all.y, w, h: all.h }
+}
+/// Where they come to rest.
+pub fn State.rest_in(s: State, w: f32, h: f32) -> Lay { s.lay_of(w, h, s.stands(.Right), s.stands(.Bottom), s.panels.wide) }
+/// Where they are now, which is on the way while they glide.
+pub fn State.lay_in(s: State, w: f32, h: f32) -> Lay {
+    let to = s.rest_in(w, h)
+    let .Some(g) = s.panels.glide else { return to }
+    let t = s.way_of(g)
+    if t >= 1.0 { return to }
+    on_way(g.from, to, t)
+}
+priv fn State.way_of(s: State, g: Glide) -> f32 { if g.fresh { 0.0 } else { way(g.since, s.pane.now) } }
+priv fn on_way(from: Lay, to: Lay, t: f32) -> Lay {
+    let g = Glide { from, since: 0 }
+    Lay { main: between(g.from.main, to.main, t), right: if to.right.w > 0.0 { between(g.from.right, to.right, t) } else { to.right }, bottom: if to.bottom.w > 0.0 { between(g.from.bottom, to.bottom, t) } else { to.bottom } }
+}
+pub fn State.lay(s: State) -> Lay { s.lay_in(s.win_w, s.win_h) }
+/// How wide the files will be. What lies on them is laid out for that at once, and only the panel around it moves.
+pub fn State.files_w(s: State, w: f32, h: f32) -> f32 { if s.panels.glide.is_some() { s.rest_in(w, h).main.w } else { s.lay_in(w, h).main.w } }
+
+/// How far a panel that leaves goes until it is out of sight: as far as the files get larger. (0, 0) when none does.
+pub fn State.leaves_by(s: State, side: Side) -> (f32, f32) {
+    let .Some(g) = s.panels.glide else { return (0.0, 0.0) }
+    let to = s.rest_in(s.win_w, s.win_h)
+    if to.at(side).w > 0.0 || g.from.at(side).w <= 0.0 { return (0.0, 0.0) }
+    if side is .Right { (std.num.max<f32>(to.main.x + to.main.w - g.from.main.x - g.from.main.w, 0.0), 0.0) } else { (0.0, std.num.max<f32>(to.main.y + to.main.h - g.from.main.y - g.from.main.h, 0.0)) }
+}
+/// How far one that leaves has gone, or nothing when none does.
+pub fn State.slid(s: State, side: Side) -> Option<(f32, f32)> {
+    let (dx, dy) = s.leaves_by(side)
+    if dx + dy <= 0.0 { return .None }
+    let .Some(g) = s.panels.glide else { return .None }
+    let t = s.way_of(g)
+    .Some((whole(dx * t), whole(dy * t)))
+}
+/// Where it is now, with what was on it.
+pub fn State.leaving(s: State, side: Side) -> ui.Rect {
+    let .Some((x, y)) = s.slid(side) else { return NOWHERE }
+    let .Some(g) = s.panels.glide else { return NOWHERE }
+    let at = g.from.at(side)
+    ui.Rect { x: at.x + x, y: at.y + y, ..at }
+}
+
+/// How far something is that started then: fast at first, and calm at the end.
+fn way(since: u64, now: u64, long: u64 = GLIDE_NS) -> f32 {
+    if now >= since + long { return 1.0 }
+    let left = 1.0 - (now - std.num.min<u64>(since, now)).to_f32() / long.to_f32()
+    1.0 - left * left * left
+}
+fn between(a: ui.Rect, b: ui.Rect, t: f32) -> ui.Rect {
+    ui.Rect { x: part_way(a.x, b.x, t), y: part_way(a.y, b.y, t), w: part_way(a.w, b.w, t), h: part_way(a.h, b.h, t) }
+}
+priv fn part_way(a: f32, b: f32, t: f32) -> f32 { whole(std.num.max<f32>(a + (b - a) * t + 0.5, 0.0)) }
+fn covers(r: ui.Rect, x: f32, y: f32, more: f32 = 0.0) -> bool { r.w > 0.0 && x >= r.x - more && x < r.x + r.w + more && y >= r.y - more && y < r.y + r.h + more }
+
+/// Where the files end, in points of the window.
+pub fn State.files_end(s: State) -> f32 { let at = s.lay().main; at.x + at.w }
+
+/// The shell between the files and a panel. That of a panel which is not there has no width.
+pub fn Lay.gap(l: Lay, side: Side) -> ui.Rect {
+    let at = l.at(side)
+    if at.w <= 0.0 { return ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+    if side is .Right { ui.Rect { x: at.x - PANEL_GAP, y: at.y, w: PANEL_GAP, h: at.h } } else { ui.Rect { x: at.x, y: at.y - PANEL_GAP, w: at.w, h: PANEL_GAP } }
+}
+/// Where a gap is taken: a little wider than it looks, over the rims beside it, where nothing else listens.
+pub fn Lay.grip(l: Lay, side: Side) -> ui.Rect {
+    let at = l.gap(side)
+    let more = (GRIP - PANEL_GAP) / 2.0
+    if at.w <= 0.0 { at } else if side is .Right { ui.Rect { x: at.x - more, y: at.y, w: GRIP, h: at.h } } else { ui.Rect { x: at.x, y: at.y - more, w: at.w, h: GRIP } }
+}
+/// Where both gaps meet. The panels are round there, so there is more shell than elsewhere.
+pub fn Lay.corner(l: Lay) -> Option<ui.Rect> {
+    // One right under the other meets no gap at a corner.
+    if l.right.w <= 0.0 || l.bottom.w <= 0.0 || l.bottom.x >= l.right.x { return .None }
+    let more = (CORNER_GRIP - PANEL_GAP) / 2.0
+    .Some(ui.Rect { x: l.gap(.Right).x - more, y: l.gap(.Bottom).y - more, w: CORNER_GRIP, h: CORNER_GRIP })
+}
+
+/// The part of a panel under its tabs.
+pub fn State.page_in(s: State, side: Side) -> ui.Rect {
+    let at = s.lay().at(side)
+    ui.Rect { x: at.x, y: at.y + PANEL_HEAD, w: at.w, h: std.num.max<f32>(at.h - PANEL_HEAD, 0.0) }
+}
+
+// ---- Their tabs ---------------------------------------------------------------------------
+
+/// A tab in its row. `hole` is the place that opens for the one in the hand, and `shuts` whether it has its X.
+@derive(Copy, Eq, Show) pub struct TabSpot { pub tab: Tab, pub x: f32, pub w: f32, pub hole: bool = false, pub shuts: bool = true }
+
+/// How wide a name is. Before a window could say, about as wide.
+priv fn State.name_w(s: State, name: str) -> f32 { std.num.min<f32>(s.panels.names.lookup(name) ?? (name.len().to_f32() * 7.5), TAB_NAME_MOST) }
+
+/// The tabs that a row shows: while one is in the hand, with a place for it where it would go.
+priv fn State.shown_tabs(s: State, side: Side) -> Vec<(Tab, bool)> {
+    let all = s.tabs_in(side)
+    let .Some(tab) = s.held_tab() else { return [(t, false) for t in all] }
+    let own = s.side_of(tab) == side
+    let at: Option<u64> = .None
+    if own { for i in 0..all.len() { if all[i] == tab { at = .Some(i) } } }
+    if s.panels.held is .Some(g) { if g.put is .Into { side: to, at: n } { if to == side { at = .Some(n) } } }
+    let rest: Vec<Tab> = [t for t in all if t != tab]
+    let out: Vec<(Tab, bool)> = []
+    for i in 0..=rest.len() {
+        if at == .Some(i) { out.push((tab, true)) }
+        if i < rest.len() { out.push((rest[i], false)) }
+    }
+    out
+}
+
+/// Where the tabs of a panel lie, in points of the window. When there are too many, those behind give way first.
+pub fn State.tab_row(s: State, side: Side, rect: ui.Rect) -> Vec<TabSpot> {
+    let all = s.shown_tabs(side)
+    if all.is_empty() || rect.w <= 0.0 { return [] }
+    let n = all.len().to_f32()
+    let whole_room = s.tabs_room(rect)
+    let room = whole_room - TAB_GAP * (n - 1.0)
+    let wide: Vec<f32> = [s.name_w(s.tab_name(t.0)) + TAB_AROUND for t in all]
+    // As in a browser, only the one in front keeps its way out when there is little room.
+    let front = s.front(side)
+    let full: f32 = 0.0
+    for w in wide { full += w }
+    let tight = full > room
+    if tight { for i in 0..all.len() { if front != .Some(all[i].0) { wide[i] -= TAB_SHUT } } }
+    // Those behind give way first, down to their icon and a few letters, and then all of them.
+    let (most, behind) = (TAB_AROUND + TAB_NAME_MOST, TAB_AROUND + TAB_NAME_MOST)
+    while tab_sum(all, wide, front, most, behind) > room && (behind > TAB_BEHIND || most > TAB_FRONT) {
+        if behind > TAB_BEHIND { behind -= 1.0 } else { most -= 1.0 }
+    }
+    let out: Vec<TabSpot> = []
+    let x = rect.x + HEAD_PAD
+    // With still too many the row starts further on, and what does not fit is in the menu at its end.
+    let spill = tab_sum(all, wide, front, most, behind) > room
+    let start = if spill { std.num.min<u64>(s.panels.first[side_no(side)], all.len() - 1) } else { 0 }
+    if spill { whole_room -= HEAD_ICON + TAB_GAP }
+    for i in start..all.len() {
+        let w = whole(std.num.max<f32>(tab_width(wide[i], front == .Some(all[i].0), most, behind), HEAD_ICON))
+        if spill && !out.is_empty() && x + w > rect.x + HEAD_PAD + whole_room { break }
+        out.push(TabSpot { tab: all[i].0, x, w, hole: all[i].1, shuts: !tight || front == .Some(all[i].0) })
+        x += w + TAB_GAP
+    }
+    out
+}
+fn side_no(side: Side) -> u64 { if side is .Right { 0 } else { 1 } }
+/// What the tabs have of the head: the rest is for the `+` and the way to put the panel away.
+priv fn State.tabs_room(s: State, rect: ui.Rect) -> f32 { rect.w - 2.0 * HEAD_PAD - (if s.more_plugins().is_empty() { 1.0 } else { 2.0 }) * (HEAD_ICON + TAB_GAP) }
+/// How many tabs of a panel its row has no room for.
+pub fn State.tabs_hidden(s: State, side: Side, rect: ui.Rect) -> u64 { let all = s.shown_tabs(side).len(); let row = s.tab_row(side, rect).len(); all - std.num.min<u64>(row, all) }
+/// Moves a row with too many tabs by so many, or as far as it needs for the one in front.
+fn State.slide_tabs(mut s: State, side: Side, by: i64) {
+    let all = s.tabs_in(side).len()
+    let at = s.panels.first[side_no(side)].to_i64() + by
+    let rect = s.lay().at(side)
+    s.panels.first[side_no(side)] = std.num.clamp<i64>(at, 0, std.num.max<i64>(all.to_i64() - 1, 0)).to_u64()
+    // Never further than until the last one shows.
+    while s.panels.first[side_no(side)] > 0 {
+        let row = s.tab_row(side, rect)
+        if row.is_empty() { break }
+        s.panels.first[side_no(side)] -= 1
+        let more = s.tab_row(side, rect)
+        if more[more.len() - 1].tab == row[row.len() - 1].tab && more.len() > row.len() { continue }
+        s.panels.first[side_no(side)] += 1
+        break
+    }
+}
+/// The one in front is in sight each time it changed, or the room for its row did. In between people can look at the others.
+fn State.tend_tabs(mut s: State) {
+    for side in [Side.Right, Side.Bottom] {
+        let at = side_no(side)
+        let front = s.front(side)
+        let no: u64 = match front { .Some(.Run { no }) => no, .Some(.Page { no }) => no, .Some(.Preview) => std.u64.MAX, .None => 0 }
+        let rect = s.lay().at(side)
+        if s.panels.fronts[at] == no && s.panels.rooms[at] == rect.w {
+            // Others may have closed, and then there is room for more of them.
+            if s.panels.first[at] > 0 { s.slide_tabs(side, 0) }
+            continue
+        }
+        s.panels.fronts[at] = no
+        s.panels.rooms[at] = rect.w
+        let .Some(tab) = front else { s.panels.first[at] = 0; continue }
+        let all = s.tabs_in(side)
+        let place: u64 = 0
+        for i in 0..all.len() { if all[i] == tab { place = i } }
+        if place < s.panels.first[at] { s.panels.first[at] = place }
+        while s.panels.first[at] < place {
+            let seen = false
+            for t in s.tab_row(side, rect) { if t.tab == tab { seen = true } }
+            if seen { break }
+            s.panels.first[at] += 1
+        }
+        s.slide_tabs(side, 0)
+    }
+}
+priv fn tab_width(wide: f32, front: bool, most: f32, behind: f32) -> f32 { std.num.min<f32>(wide, if front { most } else { std.num.min<f32>(most, behind) }) }
+priv fn tab_sum(all: [(Tab, bool)], wide: [f32], front: Option<Tab>, most: f32, behind: f32) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0..all.len() { sum += tab_width(wide[i], front == .Some(all[i].0), most, behind) }
+    sum
+}
+pub fn tab_rect(at: ui.Rect, t: TabSpot) -> ui.Rect { ui.Rect { x: t.x, y: at.y + TAB_TOP, w: t.w, h: TAB_H } }
+
+/// The tab at a point of the window.
+pub fn State.tab_at(s: State, x: f32, y: f32) -> Option<Tab> {
+    if s.viewing || s.alone { return .None }
+    let lay = s.lay()
+    for side in [Side.Right, Side.Bottom] {
+        let at = lay.at(side)
+        for t in s.tab_row(side, at) { if covers(tab_rect(at, t), x, y) { return .Some(t.tab) } }
+    }
+    .None
+}
+
+/// The names in the tabs whose width nobody asked for yet.
+pub fn State.unmeasured(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    let look: Vec<Tab> = s.tabs_in(.Right)
+    for t in s.tabs_in(.Bottom) { look.push(t) }
+    for t in look { let name = s.tab_name(t); if !s.panels.names.contains(name) && !out.contains(name) { out.push(name) } }
+    out
+}
+
+// ---- Opening, closing and moving ----------------------------------------------------------
+
+/// The files got more room or less, and the one under the cursor stays in sight.
+fn State.settle_files(mut s: State) { s.scroll = if s.cursor.is_empty() { s.grid().clamp(s.scroll) } else { s.reveal(s.cursor_at, s.scroll) } }
+
+/// The panels go from where they were to where they belong now.
+fn State.glide_from(mut s: State, from: Lay) {
+    let to = s.rest_in(s.win_w, s.win_h)
+    if s.calm || from == to { s.panels.glide = .None; s.settle_files(); return }
+    let from = from
+    // One that comes slides in beside the files, as large as it will be: what is on it is laid out only once.
+    if from.right.w <= 0.0 { from.right = ui.Rect { x: from.main.x + from.main.w + PANEL_GAP, ..to.right } }
+    if from.bottom.w <= 0.0 { from.bottom = ui.Rect { y: from.main.y + from.main.h + PANEL_GAP, ..to.bottom } }
+    s.panels.glide = .Some(Glide { from, since: 0 })
+}
+/// Whatever made the panels lie elsewhere, such as another folder, they glide there. Not while a hand or the sidebar moves them.
+fn State.tend_lay(mut s: State) {
+    let (rest, window) = (s.rest_in(s.win_w, s.win_h), [s.win_w, s.win_h])
+    let was = s.panels.rest
+    let still = window == s.panels.window && was.main.w > 0.0 && !s.viewing && !s.alone && s.panels.held.is_none() && !s.sidebar.moving
+    if still && rest != was {
+        if s.panels.glide is .Some(g) {
+            // It was on its way elsewhere, and goes on from there.
+            if !g.fresh { s.glide_from(on_way(g.from, was, s.way_of(g))) }
+        } else { s.glide_from(was) }
+    }
+    s.panels.starts = still && rest != was
+    if s.panels.glide is .Some(g) {
+        if g.fresh { s.panels.starts = true; s.panels.glide = .Some(Glide { since: s.pane.now, fresh: false, ..g }) }
+    } else {
+        s.panels.turns = false
+        if rest == was {
+            for (n, side) in [(0u64, Side.Right), (1, .Bottom)] {
+                let at = rest.at(side)
+                s.panels.led[n] = s.front(side)
+                s.panels.rows[n] = [TabSpot { x: t.x - at.x, ..t } for t in s.tab_row(side, at)]
+            }
+        }
+    }
+    // With less motion nothing else would bring that turn.
+    if s.panels.starts { s.wake_at(s.pane.now + 1) }
+    s.panels.rest = rest
+    s.panels.window = window
+}
+/// Something is on its way, so the window needs every frame.
+pub fn State.gliding(s: State) -> bool { s.sidebar.moving || s.panels.glide.is_some() || s.panels.landing.is_some() || s.flight.is_some() }
+
+/// Brings one to the front, and a terminal gets the keyboard.
+fn State.show_tab(mut s: State, tab: Tab, typing: bool = true) {
+    s.pane.turns += 1
+    match tab {
+        .Preview => s.panels.used = s.pane.turns
+        .Page { no } => s.show_page(no)
+        .Run { no } => {
+            let .Some(i) = s.session(no) else { return }
+            s.sessions[i].used = s.pane.turns
+            let side = s.side_of(tab)
+            let _ = s.panels.shut.remove(shut_key(side, s.sessions[i].dir))
+            // Where another one had it already it stays, and nothing would tell that it came.
+            if typing && s.pane.keys != .Some(side) { s.pane.keys = .None; s.todo.push(.FocusPane { side }) }
+        }
+    }
+    s.settle_files()
+}
+
+/// Puts a panel away. What runs in it goes on, and Preview closes.
+fn State.hide_panel(mut s: State, side: Side) {
+    if s.reading && s.side_of(.Preview) == side { close_reader(mut s) }
+    if !s.pane_dir().is_empty() { let _ = s.panels.shut.insert(shut_key(side, s.pane_dir())) }
+    if s.pane.keys == .Some(side) { s.pane.keys = .None }
+    s.settle_files()
+}
+
+/// Whether there is, or could be, something at a side here. The button for it shows then.
+pub fn State.can_turn(s: State, side: Side) -> bool {
+    if !s.tabs_in(side).is_empty() { return true }
+    if side is .Right { return s.keeper().is_some() }
+    for n in s.plugins_for(s.pane_dir()) { if s.home_side(s.plugins[n]) == side && !s.is_among(s.plugins[n]) { return true } }
+    false
+}
+/// The buttons at the end of the path, and the keys. These first take the keyboard to the panel, when it is elsewhere.
+fn State.turn_panel(mut s: State, side: Side, by_key: bool) {
+    if s.viewing || s.alone { return }
+    if s.front(side) is .Some(t) { if by_key && t is .Run { .. } && s.pane.keys != .Some(side) { s.show_tab(t) } else { s.hide_panel(side) }; return }
+    if s.stands(side) { s.hide_panel(side); return }
+    if s.last_in(side) is .Some(t) { s.show_tab(t); return }
+    if side is .Right && s.keeper().is_some() { let dir = s.pane_dir(); s.open_shut(.Right, dir); s.settle_files(); return }
+    for n in s.plugins_for(s.pane_dir()) { if s.home_side(s.plugins[n]) == side && !s.is_among(s.plugins[n]) { let id = s.plugins[n].id.clone(); s.run_plugin(id, ""); return } }
+}
+/// The keys are for the bottom, or for the right when all that can run was put there.
+pub fn State.key_side(s: State) -> Side { if s.can_turn(.Bottom) { .Bottom } else { .Right } }
+
+/// Puts a tab at a side, as the one with this number there. What runs in it goes on.
+fn State.move_tab(mut s: State, tab: Tab, side: Side, at: u64, typing: bool = false) {
+    let from = s.lay()
+    let id = s.tab_id(tab)
+    if id.is_empty() { return }
+    let away = s.side_of(tab) != side
+    let rest: Vec<str> = [s.tab_id(t) for t in s.tabs_in(side) if t != tab]
+    let row: Vec<str> = []
+    for i in 0..=rest.len() {
+        if i == std.num.min<u64>(at, rest.len()) { row.push(id.clone()) }
+        if i < rest.len() { row.push(rest[i].clone()) }
+    }
+    for o in s.panels.order { if !row.contains(o) { row.push(o.clone()) } }
+    s.panels.order = move row
+    if away {
+        s.panels.homes.insert(id, side)
+        s.show_tab(tab, typing)
+        s.glide_from(from)
+    }
+    s.todo.push(.Keep)
+}

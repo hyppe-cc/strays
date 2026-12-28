@@ -1,29 +1,16 @@
-/// The reader: what a file says, at the right of the files. It is for everything but media, which has the viewer,
-/// though the arrow keys show media in it too. Where it lies is worked out here, and `view_reader.blood` draws it.
+/// The reader: what a file says. It is the Preview tab of a panel, at first of the one at the right. It is for everything
+/// but media, which has the viewer, though the arrow keys show media in it too. `view_reader.blood` draws it.
 namespace strays
 
-/// How much of the panel it takes.
-pub const READER: f32 = 0.4
 /// The name of the file and what can be done with it, with the line under them.
 pub const READER_HEAD: f32 = 60.0
 
-/// How wide it is in a window of this width. Nothing while it is closed.
-pub fn State.reader_in(s: State, w: f32) -> f32 {
-    if !s.reading || s.alone { return 0.0 }
-    (std.num.max<f32>(w - SIDE_W - EDGE, 0.0) * READER).to_u64().to_f32()
-}
-/// Where the files end, in points of the window.
-pub fn State.files_end(s: State) -> f32 { s.win_w - EDGE - s.reader_in(s.win_w) }
-
-/// Under the bar and over the path, beside the files.
-pub fn State.reader(s: State) -> ui.Rect {
-    let g = s.grid()
-    ui.Rect { x: s.files_end(), y: g.top - g.head, w: s.reader_in(s.win_w), h: g.view_h + g.head }
-}
-/// The part under its name. The line at its left stays free.
+/// Under the tabs of its panel.
+pub fn State.reader(s: State) -> ui.Rect { s.page_in(s.side_of(.Preview)) }
+/// The part under its name, within the rim of the panel.
 pub fn State.reader_page(s: State) -> ui.Rect {
     let at = s.reader()
-    ui.Rect { x: at.x + 1.0, y: at.y + READER_HEAD, w: std.num.max<f32>(at.w - 1.0, 0.0), h: std.num.max<f32>(at.h - READER_HEAD, 0.0) }
+    ui.Rect { x: at.x + 1.0, y: at.y + READER_HEAD, w: std.num.max<f32>(at.w - 2.0, 0.0), h: std.num.max<f32>(at.h - READER_HEAD - 1.0, 0.0) }
 }
 
 /// The file in it, by its place in the library.
@@ -61,10 +48,14 @@ fn open_reader(mut s: State) {
     s.read = s.cursor.clone()
     set_reading(mut s, true)
 }
+/// Shows the file named in `read`, wherever the cursor is.
+fn open_read(mut s: State) { set_reading(mut s, true) }
 fn close_reader(mut s: State) { set_reading(mut s, false) }
 
 /// The files get other columns, but the one people look at keeps its height in the window.
 priv fn set_reading(mut s: State, on: bool) {
+    // The arrow keys only change what it shows. This was asked for, so it comes to the front.
+    if on && !s.previews() { s.pane.turns += 1; s.panels.used = s.pane.turns }
     if s.reading == on { return }
     let g = s.grid()
     let picked = !s.cursor.is_empty() && s.cursor_at < s.shown.len()

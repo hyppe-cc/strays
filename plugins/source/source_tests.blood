@@ -1,0 +1,166 @@
+namespace strays_source
+
+/// Real git in a temporary folder, with none of the settings of this Mac.
+priv fn git_in(dir: str, words: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let c = std.sys.command("/usr/bin/git")
+    for a in ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "--no-optional-locks", "-C"] { c.args.push(a.clone()) }
+    c.args.push(dir.clone())
+    for a in words.split(" ") { c.args.push(a.clone()) }
+    c.env = .Some(["GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "PATH=/usr/bin:/bin"])
+    std.sys.Process.run(c)?.stdout
+}
+priv fn put(dir: str, name: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at = std.path.join(dir, name)
+    std.sys.Fs.make_dir_all(std.path.parent(at) ?? dir)?
+    std.sys.write_text(at, text)?
+}
+/// What both say, one line for each file, in one order.
+priv fn theirs(dir: str) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let out: Vec<str> = [x.clone() for x in git_in(dir, "status --porcelain=v1 -uall -z --no-renames")?.split("\0") if !x.is_empty()]
+    out.sort()
+    out
+}
+priv fn ours(dir: str) -> Vec<str> needs { std.sys.Fs } fails { git.Error, git.index.Error, std.sys.IoError } {
+    let out: Vec<str> = ["${e.xy()} ${e.path}" for e in git.status.status(git.open(dir)?, git.status.Options.default())?]
+    out.sort()
+    out
+}
+priv fn start(dir: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = git_in(dir, "init -q")?
+    put(dir, ".gitignore", "node_modules/\n*.log\n!keep.log\n/build\n")?
+    put(dir, "a.txt", "one\ntwo\nthree\n")?
+    put(dir, "b.txt", "same\n")?
+    put(dir, "src/deep/c.php", "<?php\n")?
+    put(dir, "gone.txt", "was\nhere\n")?
+    put(dir, "old name.txt", "moved\nwhole\n")?
+    let _ = git_in(dir, "add -A")?
+    let _ = git_in(dir, "commit -q -m first")?
+}
+
+test "what changed is what git says, for everything that can happen to a file" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("strays-source")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path()
+        let _ = git_in(dir, "init -q")?
+        put(dir, "first.txt", "a\n")?
+        // Before the first commit.
+        assert ours(dir)? == theirs(dir)?
+        let _ = git_in(dir, "add -A")?
+        assert ours(dir)? == theirs(dir)?
+        start(dir)?
+        assert ours(dir)?.is_empty() && theirs(dir)?.is_empty()
+
+        put(dir, "a.txt", "one\n2\nthree\nfour\n")?
+        put(dir, "src/new ñ.php", "<?php\n")?
+        put(dir, "node_modules/x/index.js", "1\n")?
+        put(dir, "x.log", "1\n")?
+        put(dir, "keep.log", "1\n")?
+        put(dir, "build/out", "1\n")?
+        std.sys.Fs.remove(std.path.join(dir, "gone.txt"))?
+        let _ = git_in(dir, "mv b.txt c.txt")?
+        assert ours(dir)? == theirs(dir)?
+        // Staged, and changed again after that.
+        let _ = git_in(dir, "add a.txt src")?
+        put(dir, "a.txt", "one\n2\nthree\nfour\nfive\n")?
+        let _ = git_in(dir, "rm -q --cached src/deep/c.php")?
+        assert ours(dir)? == theirs(dir)?
+        // Written again with the same words.
+        put(dir, "first.txt", "a\n")?
+        assert ours(dir)? == theirs(dir)?
+        let _ = git_in(dir, "commit -q -a -m second")?
+        assert ours(dir)? == theirs(dir)?
+        // Many commits in one file, and refs in another.
+        let _ = git_in(dir, "gc -q")?
+        put(dir, "a.txt", "x\n")?
+        assert ours(dir)? == theirs(dir)?
+        assert (look(dir) ?? Look {}).branch == "main"
+    }
+}
+
+test "a merge that stopped, another worktree and a repository inside are told as git tells them" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("strays-source")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = std.path.join(t.path(), "main")
+        std.sys.Fs.make_dir_all(dir)?
+        start(dir)?
+        let _ = git_in(dir, "checkout -q -b other")?
+        put(dir, "a.txt", "theirs\n")?
+        let _ = git_in(dir, "commit -q -a -m theirs")?
+        let _ = git_in(dir, "checkout -q main")?
+        put(dir, "a.txt", "ours\n")?
+        let _ = git_in(dir, "commit -q -a -m ours")?
+        let _: Option<str> = try git_in(dir, "merge -q other")
+        assert ours(dir)? == theirs(dir)? && ours(dir)? == ["UU a.txt"]
+        let l = look(dir) ?? Look {}
+        assert l.items.len() == 1 && l.items[0].part is .Clash
+
+        let side = std.path.join(t.path(), "side")
+        let _ = git_in(dir, "worktree add -q $side other")?
+        put(side, "b.txt", "changed\n")?
+        assert ours(side)? == theirs(side)? && ours(side)? == [" M b.txt"]
+        assert (look(side) ?? Look {}).branch == "other"
+
+        // One that lies inside and is not part of it.
+        let inner = std.path.join(side, "inner")
+        std.sys.Fs.make_dir_all(inner)?
+        start(inner)?
+        assert ours(side)? == theirs(side)?
+        // On a commit instead of a branch.
+        let _ = git_in(side, "checkout -q --detach")?
+        assert (look(side) ?? Look {}).branch.len() == 7
+    }
+}
+
+test "from a folder inside, the paths are those of the folder people see" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("strays-source")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path()
+        start(dir)?
+        put(dir, "src/deep/c.php", "<?php\n\necho 1;\n")?
+        let inner = std.path.join(dir, "src/deep")
+        let l = look(inner) ?? Look {}
+        assert l.root == dir && l.items.len() == 1
+        assert l.items[0].path == std.path.join(inner, "c.php") && l.items[0].plus == 2 && l.items[0].minus == 0
+        let d = Desk { project: inner.clone(), now: .Some(l) }
+        assert before(d, std.path.join(inner, "c.php")).text == .Some("<?php\n")
+        assert !before(d, std.path.join(dir, "a.txt")).changed
+    }
+}
+
+test "the rows say what is staged, changed and new, and numbers stand once for each file" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("strays-source")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path()
+        start(dir)?
+        put(dir, "a.txt", "one\n2\nthree\n")?
+        let _ = git_in(dir, "add a.txt")?
+        put(dir, "a.txt", "one\n2\nthree\nfour\n")?
+        put(dir, "n.txt", "1\n2\n")?
+        std.sys.Fs.remove(std.path.join(dir, "gone.txt"))?
+        let l = look(dir)
+        let tree = tree_of(l, false)
+        assert tree.title == "main" && tree.note == "3 files changed"
+        assert [r.title.clone() for r in tree.rows] == ["Staged", "a.txt", "Changed", "a.txt", "gone.txt", "New", "n.txt"]
+        assert [r.mark.clone() for r in tree.rows] == ["", "M", "", "M", "D", "", "U"]
+        assert tree.rows[1].plus == 0 && tree.rows[3].plus == 2 && tree.rows[3].minus == 1
+        assert tree.rows[4].minus == 2 && tree.rows[6].plus == 2
+        assert tree_of(l, true).note == "3 archivos cambiaron"
+        let d = Desk { project: dir.clone(), now: l }
+        assert before(d, std.path.join(dir, "n.txt")).text == .Some("")
+        assert before(d, std.path.join(dir, "gone.txt")).text == .Some("was\nhere\n")
+        assert before(d, std.path.join(dir, "a.txt")).text == .Some("one\ntwo\nthree\n")
+    }
+}
+
+test "without a repository there is nothing to say" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("strays-source")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        assert look(t.path()).is_none()
+        assert tree_of(.None, false).rows.is_empty()
+    }
+}

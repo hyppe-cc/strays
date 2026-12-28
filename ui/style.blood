@@ -71,12 +71,44 @@ pub fn Tone.code(k: Tone, part: u32) -> u32 {
     }
 }
 
+/// What became of a file or a line, in the colours of code.
+pub fn Tone.tone_of(k: Tone, tone: str) -> u32 {
+    if tone == "new" { k.code(CODE_IN) } else if tone == "changed" { k.code(CODE_NUMBER) } else if tone == "moved" { k.code(CODE_NAME) } else if tone == "gone" || tone == "clash" { k.red } else { k.dim }
+}
+/// The grounds of lines that are new and of those that are gone. The words on them keep their colours.
+pub fn Tone.new_line(k: Tone) -> u32 { blend(k.ground, k.code(CODE_IN), if k.light { 0.16 } else { 0.18 }) }
+pub fn Tone.gone_line(k: Tone) -> u32 { blend(k.ground, k.red, if k.light { 0.13 } else { 0.2 }) }
+
 /// The colour of a folder says what it holds. The bridge paints it, in this order, see `bridge/strays_folder.m`.
 @derive(Copy, Eq, Show) pub enum FoldHue { Any, Dev, Media, Docs }
 pub fn FoldHue.at(h: FoldHue) -> u64 { match h { .Any => 0, .Dev => 1, .Media => 2, .Docs => 3 } }
 pub const FOLD_HUES: u64 = 4
 /// The words on it: its own colour, as dark as they need. White is lost on fronts as pale as these.
 pub fn FoldHue.ink(h: FoldHue) -> u32 { match h { .Any => 0x0c2a5e, .Dev => 0x24125f, .Media => 0x5a0f33, .Docs => 0x56300a } }
+
+
+/// The letters of a terminal, in its four faces from here on: plain, bold, italic, and both. Their files are in `assets/fonts`.
+const PANE_FACE: u8 = ui.FACE_USER
+const PANE_FONTS: [str; 4] = ["JetBrainsMonoNLNerdFont-Regular", "JetBrainsMonoNLNerdFont-Bold", "JetBrainsMonoNL-Italic", "JetBrainsMonoNL-BoldItalic"]
+/// Between its lines, for what these letters need themselves.
+const PANE_LEADING: f32 = 1.08
+
+/// The colours of a terminal. Programs choose among sixteen, which are those of the package but for their grey steps.
+fn pane_theme(k: Tone) -> ui.terminal.Theme {
+    let t = if k.light { ui.terminal.Theme.light() } else { ui.terminal.Theme.dark() }
+    t.bg = srgb_of(k.ground)
+    t.fg = srgb_of(k.ink)
+    t.cursor = srgb_of(k.ink)
+    t.cursor_text = srgb_of(k.ground)
+    t.selection_bg = srgb_of(BLUE)
+    t.link_color = srgb_of(k.code(CODE_NAME))
+    t
+}
+priv fn srgb_of(c: u32) -> ui.terminal.Srgb { ui.terminal.Srgb { r: (c >> 16 & 0xff).to_u8(), g: (c >> 8 & 0xff).to_u8(), b: (c & 0xff).to_u8() } }
+
+/// The mark in a gap between two panels, in the ink of the shell: under the pointer, and in the hand.
+const MARK_OVER: f32 = 0.35
+const MARK_HELD: f32 = 0.7
 
 // ---- Corners ------------------------------------------------------------------------------
 

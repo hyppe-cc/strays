@@ -20,7 +20,7 @@ priv fn set_up() -> State {
 
 /// As people do: a new row, its name, and then its icon and its real folder from the menu.
 fn add_group(mut s: State, name: str, path: str, dir: str, emoji: str) {
-    send(mut s, .NewGroup { path: path.clone() })
+    send(mut s, .NewGroup { key: path.clone() })
     let id = typed_group(s)
     s.naming.field.set(name)
     send(mut s, .NameDone { what: .Group { id }, keep: true })
@@ -80,12 +80,12 @@ test "folders are dragged into groups, out of them, and into another order" {
     assert side_names(s) == ["p", "Karen", "Desktop", "Downloads", "-", "t"]
     // Onto the group, then back above it.
     drag(mut s, "/u/p", .Group { at: 0 }, 0.6)
-    assert side_names(s) == ["Karen", "p", "Desktop", "Downloads", "-", "t"] && s.folders[0].group == HOME
+    assert side_names(s) == ["Karen", "p", "Desktop", "Downloads", "-", "t"] && s.group_in("/u/p") == HOME
     drag(mut s, "/u/p", .Group { at: 0 }, 0.1)
     assert side_names(s) == ["p", "Karen", "Desktop", "Downloads", "-", "t"]
     // On the line is after everything above it.
     drag(mut s, "/u/Desktop", .Line, 0.5)
-    assert side_names(s) == ["p", "Karen", "Downloads", "Desktop", "-", "t"] && s.folders[2].group == 0
+    assert side_names(s) == ["p", "Karen", "Downloads", "Desktop", "-", "t"] && s.group_in("/u/Desktop") == 0
     assert !s.todo.is_empty()
     for t in s.todo { assert t is .Keep }
 }
@@ -102,6 +102,36 @@ test "crossing the line pins a folder or lets it go, and never drops a guard" {
         drag(mut s, path, .Add, 0.5)
         assert side_names(s) == ["p", "Karen", "Downloads", "Desktop", "-", "t"]
     }
+}
+
+test "a folder dropped on another makes a group of both in its place, and Escape takes it back" {
+    let s = set_up()
+    let before = side_names(s)
+    send(mut s, .Pin { path: "/u/q" })
+    drag(mut s, "/u/q", folder(s, "/u/p"), 0.5)
+    assert side_names(s) == ["New Group", "p", "q", "Karen", "Downloads", "Desktop", "-", "t"] && s.naming.fresh
+    send(mut s, .NameDone { what: .Group { id: typed_group(s) }, keep: false })
+    assert side_names(s) == ["p", "q", "Karen", "Downloads", "Desktop", "-", "t"] || side_names(s) == ["q", "p", "Karen", "Downloads", "Desktop", "-", "t"]
+    // Under the line it is the same, and what is guarded cannot go there.
+    send(mut s, .Peek { path: "/u/r" })
+    drag(mut s, "/u/r", folder(s, "/u/t"), 0.5)
+    let id = typed_group(s)
+    send(mut s, .NameDone { what: .Group { id }, keep: true })
+    assert side_names(s)[5..] == ["-", "New Group", "t", "r"]
+    send(mut s, .Guard { path: "/u/p", what: .Ask })
+    send(mut s, .Take { row: "/u/p" })
+    for r in s.side() { if r.what is .Group { at } { if s.groups[at].id == id { send(mut s, .Drag { y: SIDE_TOP + r.y + 20.0 }) } } }
+    assert s.dragging && s.slot(s.drag_y).is_none()
+    send(mut s, .LetGo)
+    // One in a group makes no group in it: it lands beside.
+    drag(mut s, "/u/q", folder(s, "/u/Downloads"), 0.4)
+    assert s.group_in("/u/q") == HOME && before.len() == 6
+    // A group keeps out of groups, and goes over the line with its folders.
+    drag(mut s, "$id", folder(s, "/u/Desktop"), 0.9)
+    assert side_names(s) == ["p", "Karen", "q", "Downloads", "Desktop", "New Group", "t", "r", "-"]
+    for f in s.folders { assert !f.temp }
+    drag(mut s, "1", .Add, 0.5)
+    assert side_names(s)[1] == "Karen"
 }
 
 test "Escape lets go, and a press that does not move is still a click" {
@@ -142,7 +172,7 @@ test "groups are made, renamed, moved and taken away without losing a folder" {
     let s = set_up()
     add_group(mut s, "Work", "/u/p", "", "")
     assert side_names(s) == ["Work", "p", "Karen", "Downloads", "Desktop", "-", "t"]
-    send(mut s, .Join { path: "/u/t", id: 2 })
+    send(mut s, .Join { key: "/u/t", id: 2 })
     assert side_names(s) == ["Work", "p", "t", "Karen", "Downloads", "Desktop", "-"] && s.folders[1].pinned
     drag(mut s, "1", .Group { at: 1 }, 0.1)
     assert side_names(s) == ["Karen", "Downloads", "Desktop", "Work", "p", "t", "-"]
@@ -298,10 +328,17 @@ test "a double press on a group types its name in the row, and leaves it folded 
         send(mut s, .NameDone { what: .Group { id: 2 }, keep })
         assert s.groups[1].name == "Big jobs"
     }
-    // This Mac has the name that macOS gives it, and the arrow only folds.
+    // So has the one of this Mac, and the home folder goes by it. Its arrow only folds.
+    s.groups[0].name = ""
+    s.name_mac("Karen")
     let mac = group_rect(r, s, HOME)
     press_twice(mut r, mut s, mac.x + 60.0, mac.y + 15.0)
-    assert typed_group(s) == 0
+    assert typed_group(s) == HOME && s.naming.field.value == "Karen"
+    s.naming.field.set("Office")
+    send(mut s, .NameDone { what: .Group { id: HOME }, keep: true })
+    send(mut s, .SetIcon { what: .Group { id: HOME }, emoji: "🏢" })
+    let later = state(6)
+    assert restore_settings(encode_settings(s), mut later) && later.home_name() == "Office" && later.groups[0].emoji == "🏢"
     let t = rig(s)
     let again = group_rect(t, s, 2)
     press_twice(mut t, mut s, again.x + again.w - 14.0, again.y + 15.0)
@@ -311,7 +348,7 @@ test "a double press on a group types its name in the row, and leaves it folded 
 test "a new group comes with its name ready to type over" {
     let s = set_up()
     let before = side_names(s)
-    send(mut s, .NewGroup { path: "/u/p" })
+    send(mut s, .NewGroup { key: "/u/p" })
     assert typed_group(s) == 2 && s.naming.fresh && s.groups[1].name == tr(s.lang, .NewSideGroup)
     assert s.todo[s.todo.len() - 1] is .TypeName
     // Escape leaves nothing behind, and the folder was never moved.
@@ -319,26 +356,26 @@ test "a new group comes with its name ready to type over" {
     input(mut r, mut s, .Key { key: .Escape })
     assert typed_group(s) == 0 && side_names(s) == before
     // Return keeps the name it came with, and the folder goes in.
-    send(mut s, .NewGroup { path: "/u/p" })
+    send(mut s, .NewGroup { key: "/u/p" })
     let t = rig(s)
     input(mut t, mut s, .Key { key: .Enter })
     assert side_names(s) == ["New Group", "p", "Karen", "Downloads", "Desktop", "-", "t"]
     // Another one, or another space, is done with the name.
-    send(mut s, .NewGroup { path: "" })
+    send(mut s, .NewGroup { key: "" })
     s.naming.field.set("One")
-    send(mut s, .NewGroup { path: "" })
+    send(mut s, .NewGroup { key: "" })
     s.naming.field.set("Two")
     send(mut s, .AskSpace)
     assert typed_group(s) == 0 && [g.name.clone() for g in s.spaces[0].groups] == ["Karen", "New Group", "One", "Two"]
     // Where there are no groups there is no new one.
-    send(mut s, .NewGroup { path: "" })
+    send(mut s, .NewGroup { key: "" })
     assert typed_group(s) == 0 && s.groups.is_empty()
 }
 
 test "a press anywhere else is done with the name, and a new row is in sight" {
     let s = set_up()
     for i in 0..30 { send(mut s, .Pin { path: "/u/x$i" }) }
-    send(mut s, .NewGroup { path: "" })
+    send(mut s, .NewGroup { key: "" })
     let id = typed_group(s)
     let r = rig(s)
     let row = group_rect(r, s, id)
@@ -357,7 +394,7 @@ test "a press anywhere else is done with the name, and a new row is in sight" {
 }
 
 test "a folder of the sidebar unfolds to the folders right inside it, and only those" {
-    let s = State.new([Folder { path: "/u/Downloads", name: "Downloads", icon: "folder", group: HOME }, Folder { path: "/u/p", name: "p", icon: "folder", pinned: true }], .En)
+    let s = State.new([Folder { path: "/u/Downloads", name: "Downloads", icon: "folder" }, Folder { path: "/u/p", name: "p", icon: "folder", pinned: true }], .En)
     for path in ["Downloads/a.png", "Downloads/Trip/Day 2/b.png", "Downloads/Bills/c.pdf", "Downloads/site/index.js", "p/d.png"] {
         let _ = s.lib.put(Found { path: "/u/$path", kind: kind_of(path) ?? .Other, size: 5, modified: 1, project: path.contains("site") })
     }
@@ -378,7 +415,7 @@ test "a folder of the sidebar unfolds to the folders right inside it, and only t
     send(mut s, .Go { folder: "/u/Downloads/Trip/Day 2" })
     assert s.on_step(at) == .Some(2) && s.stand() == "/u/Downloads"
     // It is still so after a relaunch.
-    let again = State.new([Folder { path: "/u/Downloads", name: "Downloads", icon: "folder", group: HOME }], .En)
+    let again = State.new([Folder { path: "/u/Downloads", name: "Downloads", icon: "folder" }], .En)
     assert restore_settings(encode_settings(s), mut again)
     for f in again.folders { assert f.open == (f.path == "/u/Downloads") }
     send(mut s, .FoldFolder { path: "/u/Downloads" })
@@ -386,7 +423,7 @@ test "a folder of the sidebar unfolds to the folders right inside it, and only t
 }
 
 test "a press on a group shows its folders and their files, and once there it folds" {
-    let s = State.new([Folder { path: "/u/Downloads", name: "Downloads", icon: "folder", group: HOME }], .En)
+    let s = State.new([Folder { path: "/u/Downloads", name: "Downloads", icon: "folder" }], .En)
     s.home = "/u"
     s.spaces[0].media = false
     for path in ["Downloads/a.png", "p/b.png", "p/in/c.png", "q/d.png"] { let _ = s.lib.put(Found { path: "/u/$path", kind: .Photo, size: 5, modified: 1 }) }
@@ -443,4 +480,45 @@ test "a space comes back to the group it was showing, and an empty group shows n
     assert s.in_group == id
     send(mut s, .Go { folder: s.home.clone() })
     assert group_of("group:12") == .Some(12) && group_of("/u/group:1") is .None && group_of("") is .None
+}
+
+test "what version 2 saved lies where it was" {
+    let s = state(6)
+    let folder = "\"hide\":false,\"ask\":false"
+    assert restore_settings("{\"version\":2,\"folders\":[{\"path\":\"/u/b\",\"pinned\":true,$folder,\"group\":2},{\"path\":\"/u/a\",\"pinned\":true,$folder,\"group\":2},{\"path\":\"/u/Desktop\",\"pinned\":false,$folder},{\"path\":\"/u/Downloads\",\"pinned\":false,$folder,\"group\":1},{\"path\":\"/u/t\",\"pinned\":false,\"temp\":true,$folder}],\"groups\":[{\"id\":1,\"name\":\"Old Mac\",\"shut\":false},{\"id\":2,\"name\":\"Work\",\"shut\":false}],\"tops\":[\"2\",\"/u/Desktop\",\"1\"]}", mut s)
+    assert side_names(s) == ["Work", "b", "a", "Desktop", "", "Downloads", "-", "t"]
+}
+
+test "an older Strays that opens the settings finds every folder in its group" {
+    let s = set_up()
+    // That version named the first one after the Mac each time.
+    s.groups[0].name = ""
+    add_group(mut s, "Work", "/u/p", "", "")
+    let id = s.groups[s.groups.len() - 1].id
+    let text = encode_settings(s)
+    // Up to version 2 there were no rows: only the group of each folder, and what is in none.
+    let read = try std.json.decode<Settings>(text)
+    let .Ok(saved) = read else { assert false; return }
+    let old = std.json.encode(Settings { version: 2, rows: [], ..saved.clone() })
+    let back = set_up()
+    assert restore_settings(old, mut back)
+    assert back.group_in("/u/p") == id
+    assert std.text.join(side_names(back), ",") == std.text.join(side_names(s), ",")
+    for f in s.folders { assert back.group_in(f.path) == s.group_in(f.path) }
+}
+
+test "every group can get another name and icon, and every row can go into one" {
+    let s = set_up()
+    drag(mut s, "/u/t", .Add, 0.5)
+    send(mut s, .NewGroup { key: "/u/t" })
+    send(mut s, .NameDone { what: .Group { id: typed_group(s) }, keep: true })
+    add_group(mut s, "Work", "/u/p", "", "")
+    assert s.groups.len() == 3
+    for i in 0..s.groups.len() {
+        let names: Vec<str> = [m.text.clone() for m in group_menu(s, i)]
+        assert names.contains(".Rename Group") && names.contains(".${tr(s.lang, .ChangeIcon)}")
+        assert names.contains(".Remove Group, Keep What Is in It") == (s.groups[i].id != HOME)
+        assert names.contains(".Pin") == s.groups[i].low
+    }
+    for i in 0..s.folders.len() { assert [m.text.clone() for m in folder_menu(s, i)].contains(">Put in Group") }
 }

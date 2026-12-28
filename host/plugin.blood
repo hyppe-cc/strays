@@ -1,0 +1,218 @@
+/// What a plugin says of itself in its `plugin.json`. Plugins are not part of Strays: those that come with it are packages
+/// of their own in `plugins/`, and the others are in the home folder, see `docs/PLUGINS.md`. They are never read from a
+/// project nor from a `.strays` file: a folder that someone downloaded must not be able to run anything.
+namespace strays
+
+@derive(Eq, Show)
+pub struct Plugin {
+    /// The name of its folder.
+    pub id: str
+    pub name: str
+    /// A symbol of macOS.
+    pub icon: str
+    /// Whether it opens terminals, and what runs in them, or "" for a shell that waits for commands.
+    pub terms: bool = false
+    pub run: str = ""
+    /// The program that speaks the API, inside its folder, or "". `own` when it is one that comes with Strays.
+    pub program: str = ""
+    pub own: bool = false
+    /// What it may ask for, see `need_of`.
+    pub may: Vec<str> = []
+    /// Only in projects, not in any folder.
+    pub projects: bool = false
+    /// The panel it opens in, until people put it at the other side.
+    pub panel: Side = .Bottom
+    /// Its page lies in the place of the files instead, and the switch over them goes there, see `views.blood`.
+    pub among: bool = false
+    /// Its panel is there wherever it can be used, also before a file is open.
+    pub always: bool = false
+    /// What its pages start with, see `OpenPage`.
+    pub size: f32 = 0.0
+    pub thin: bool = false
+    /// The files it can open, and which of several plugins goes first: the one with the highest number.
+    pub opens: Vec<Opens> = []
+    /// It is offered only where one of these lies, such as `.git`.
+    pub marks: Vec<str> = []
+    /// What people can choose about it in Settings.
+    pub options: Vec<PlugOption> = []
+    /// Its place in menus, small ones first.
+    pub order: u64 = 100
+    /// It has a folder in the home folder, alone or over one that comes with Strays, and what that says makes something run.
+    pub added: bool = false
+    pub brings: bool = false
+    /// Its file says that it is off, until people turn it on.
+    pub off: bool = false
+    /// All its files as one number, "" when they cannot be read, and the Git address and the commit it came from.
+    pub print: str = ""
+    pub from: str = ""
+    pub commit: str = ""
+}
+/// `code`, `text`, `markdown` and `pdf`, or an ending such as `.svg`. Preview has the number 0.
+@derive(Eq, Show, std.Json) pub struct Opens { pub types: Vec<str>, pub priority: i64 = 1 }
+
+/// One thing people can choose. `panel` and `open` say how Strays shows the plugin, any other is only for its program.
+@derive(Eq, Show, std.Json) pub struct PlugOption { pub id: str, pub title: str, pub es: str = "", pub choices: Vec<PlugChoice> }
+@derive(Eq, Show, std.Json) pub struct PlugChoice { pub id: str, pub title: str, pub es: str = "" }
+/// What people chose. Without that it is the first choice.
+@derive(Eq, Show, std.Json) pub struct Chosen { pub plugin: str, pub id: str, pub to: str }
+
+/// Whether a page of its own can be opened from a menu. One that opens files waits for one.
+pub fn Plugin.starts(p: Plugin) -> bool { p.terms || (!p.program.is_empty() && p.opens.is_empty() && p.may.contains("pages")) }
+
+/// What was found, and the folders whose file says nothing that can be used.
+pub struct Plugins {
+    pub all: Vec<Plugin> = []
+    pub broken: Vec<str> = []
+    /// Those that come with Strays, as they are without the home folder.
+    pub ours: Vec<Plugin> = []
+}
+
+/// A `plugin.json`.
+@derive(std.Json)
+priv struct PluginFile {
+    name: str = ""
+    icon: str = ""
+    run: Option<str> = .None
+    program: str = ""
+    may: Option<Vec<str>> = .None
+    @std.Json(rename: "for") place: str = ""
+    panel: str = ""
+    size: Option<f64> = .None
+    files: str = ""
+    open: str = ""
+    options: Option<Vec<PlugOption>> = .None
+    opens: Option<Vec<Opens>> = .None
+    needs: Option<Vec<str>> = .None
+    order: Option<u64> = .None
+    api: u64 = 1
+    off: Option<bool> = .None
+    /// The name for its folder, for one that is added from a folder or from Git.
+    id: str = ""
+}
+
+/// The version of the API that this Strays speaks.
+pub const API: u64 = 1
+/// The names of what comes with Strays start with this in what the helper answers. No folder can have such a name.
+pub const OURS: str = "/"
+priv const PLAIN_ICON: str = "puzzlepiece.extension"
+priv const NAME_MOST: u64 = 40
+priv const RUN_MOST: u64 = 400
+
+/// Reads them all. `texts` has the name of each folder and after it what its file says, those that come with Strays first.
+/// One in the home folder with the same name changes only what it says.
+pub fn read_plugins(texts: Vec<str>) -> Plugins {
+    let out = Plugins {}
+    let i: u64 = 0
+    while i + 1 < texts.len() {
+        let own = texts[i].starts_with(OURS)
+        let id = if own { texts[i][OURS.len()..].clone() } else { texts[i].clone() }
+        let read = try std.json.decode<PluginFile>(texts[i + 1])
+        i += 2
+        let at: Option<u64> = .None
+        for n in 0..out.all.len() { if out.all[n].id == id { at = .Some(n) } }
+        let .Ok(f) = read else { out.broken.push(id); continue }
+        // What a file leaves out stays as it was, for one that is there already.
+        let was = if at is .Some(n) { out.all[n].clone() } else { Plugin { id: id.clone(), name: id.clone(), icon: PLAIN_ICON } }
+        let p = Plugin {
+            id: id.clone()
+            name: if plain(f.name).is_empty() { was.name.clone() } else { plain(f.name) }
+            icon: if plain(f.icon).is_empty() { was.icon.clone() } else { plain(f.icon) }
+            terms: was.terms || f.run.is_some()
+            run: if f.run is .Some(run) { run.trim() } else { was.run.clone() }
+            program: if f.program.is_empty() { was.program.clone() } else { f.program.clone() }
+            own: if f.program.is_empty() { was.own } else { own }
+            // Whoever brings another program says what that may do.
+            may: if f.may is .Some(may) { may.clone() } else if f.program.is_empty() { was.may.clone() } else { [] }
+            projects: if f.place.is_empty() { was.projects } else { f.place == "projects" }
+            panel: if f.panel.is_empty() { was.panel } else if f.panel == "right" || f.panel == "files" { .Right } else { .Bottom }
+            among: if f.panel.is_empty() { was.among } else { f.panel == "files" }
+            always: if f.open.is_empty() { was.always } else { f.open == "always" }
+            options: if f.options is .Some(options) { options.clone() } else { was.options.clone() }
+            size: if f.size is .Some(size) { size.to_f32() } else { was.size }
+            thin: if f.files.is_empty() { was.thin } else { f.files == "thin" }
+            opens: if f.opens is .Some(opens) { opens.clone() } else { was.opens.clone() }
+            marks: if f.needs is .Some(marks) { marks.clone() } else { was.marks.clone() }
+            order: f.order ?? was.order
+            added: !own
+            brings: !own && (f.run.is_some() || !f.program.is_empty() || f.may.is_some())
+            off: f.off ?? was.off
+        }
+        let known = f.place.is_empty() || f.place == "projects" || f.place == "folders"
+        let placed = (f.panel.is_empty() || one_of(PLACES, f.panel)) && (f.open.is_empty() || one_of(OPENINGS, f.open))
+        if !known || !placed || !can_choose(p.options) || !(p.size >= 0.0 && p.size <= 4000.0) || f.api > API || !(p.terms || !p.program.is_empty()) || !stays_inside(p.program) || !is_open(p.run) { out.broken.push(id); continue }
+        if own { out.ours.push(p.clone()) }
+        if at is .Some(n) { out.all[n] = move p } else { out.all.push(move p) }
+    }
+    out.all.sort_by { a, b => a.order.cmp(b.order) }
+    out
+}
+
+/// What the file of one plugin says that nobody agreed to yet. `folder` is what its folder or its address is called.
+pub fn read_one(text: str, folder: str) -> Option<Plugin> {
+    let id = folder.clone()
+    let read = try std.json.decode<PluginFile>(text)
+    if read is .Ok(f) { if !f.id.is_empty() { id = f.id.clone() } }
+    if !is_folder_name(id) { return .None }
+    let found = read_plugins([id.clone(), text.clone()])
+    if found.all.is_empty() { .None } else { .Some(found.all[0].clone()) }
+}
+/// What a plugin can be called on disk. The helper refuses anything else, see `is_name` there.
+pub fn is_folder_name(id: str) -> bool {
+    if id.is_empty() || id.len() > 80 || id.starts_with(".") { return false }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.') { return false }
+    }
+    true
+}
+
+/// Where a plugin can be, and when its panel is there.
+const PLACES: [str; 3] = ["files", "right", "bottom"]
+const OPENINGS: [str; 2] = ["always", "asked"]
+/// More than fit in Settings.
+priv const OPTIONS_MOST: u64 = 8
+priv const CHOICES_MOST: u64 = 3
+
+fn one_of(all: [str], x: str) -> bool { for a in all { if a == x { return true } }; false }
+
+/// Each option has something to choose from, and those that Strays goes by have only what it knows.
+priv fn can_choose(options: [PlugOption]) -> bool {
+    if options.len() > OPTIONS_MOST { return false }
+    for o in options {
+        if o.id.is_empty() || plain(o.title).is_empty() || o.choices.len() < 2 || o.choices.len() > CHOICES_MOST { return false }
+        for c in o.choices {
+            if c.id.is_empty() || plain(c.title).is_empty() { return false }
+            if o.id == "panel" && !one_of(PLACES, c.id) || o.id == "open" && !one_of(OPENINGS, c.id) { return false }
+        }
+    }
+    true
+}
+
+/// A program of a plugin lies in its folder.
+priv fn stays_inside(program: str) -> bool {
+    if program.starts_with("/") { return false }
+    for part in program.split("/") { if part == ".." { return false } }
+    true
+}
+
+/// A command is shown whole before anyone agrees to it, so it is one line that reads as what it does.
+priv fn is_open(run: str) -> bool {
+    if run.len() > RUN_MOST { return false }
+    for c in run.chars() { if c < 32 || c == 127 || hides(c) { return false } }
+    true
+}
+/// What nobody sees, or what turns the direction of the text around it.
+priv fn hides(c: u32) -> bool { c >= 0x80 && c < 0xa0 || c >= 0x200b && c <= 0x200f || c >= 0x2028 && c <= 0x202e || c >= 0x2060 && c <= 0x206f || c == 0xfeff }
+
+/// A name as it can stand in a menu: one line, and not too long.
+fn plain(text: str) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in text.trim().chars() {
+        if c < 32 || c == 127 || hides(c) { continue }
+        if n == NAME_MOST { break }
+        out.push(std.text.from_scalar(c))
+        n += 1
+    }
+    out
+}

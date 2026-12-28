@@ -1,0 +1,121 @@
+namespace strays_code
+
+/// The colour of the first place where a word stands, or 99.
+priv fn at_word(text: str, runs: Vec<u32>, word: str) -> u32 {
+    let at = text.find(word) ?? return 99
+    let end: u64 = 0
+    let i: u64 = 0
+    while i + 1 < runs.len() { end += runs[i].to_u64(); if at < end { return runs[i + 1] }; i += 2 }
+    0
+}
+priv fn total(runs: Vec<u32>) -> u64 { let n: u64 = 0; let i: u64 = 0; while i < runs.len() { n += runs[i].to_u64(); i += 2 }; n }
+
+test "PHP has its words, names, quotes and notes, and what follows an arrow is a name" {
+    let t = "<?php\n// a note\nclass User extends Model {\n  public function find($$id) { return $$this->list('it', 42) ?? null; }\n}\n"
+    let c = colour("User.php", t)
+    assert total(c) == t.len()
+    assert at_word(t, c, "// a note") == NOTE
+    assert at_word(t, c, "class") == WORD && at_word(t, c, "User") == NAME
+    assert at_word(t, c, "$$id") == PLAIN && at_word(t, c, "'it'") == QUOTE && at_word(t, c, "42") == NUMBER
+    assert at_word(t, c, "list(") == NAME && at_word(t, c, "null") == NUMBER
+}
+
+test "Blade, HTML and CSS are coloured, each in its place" {
+    let t = "<div class=\"a\">\n@if ($$user->can('x'))\n  {{ $$name }} {{-- hidden --}}\n@endif\n</div>\n<style>.box { color: #ff0; margin: 2px }</style>\n<script>const a = 1</script>\n"
+    let c = colour("show.blade.php", t)
+    assert total(c) == t.len()
+    assert at_word(t, c, "div") == NAME && at_word(t, c, "\"a\"") == QUOTE
+    assert at_word(t, c, "@if") == WORD && at_word(t, c, "@endif") == WORD
+    assert at_word(t, c, "{{-- hidden") == NOTE
+    assert at_word(t, c, "color") == WORD && at_word(t, c, "#ff0") == NUMBER
+    assert at_word(t, c, "const") == WORD
+}
+
+test "whatever is cut off or broken still ends, and every byte has a colour" {
+    let whole = "<?php /* a */ $$x = \"é ñ\"; <<<EOT\nhi\nEOT; ?><a href='b'>{{ c }}@if(d)<style>a{b:c}/* d */</style><!-- e --><script>f('g')</script>"
+    for end in 0..=whole.len() {
+        if !whole.is_char_boundary(end) { continue }
+        let t: str = whole[..end].clone()
+        for name in ["a.php", "a.blade.php", "a.html", "a.css", "a.ts", "a.py", "a.rs"] {
+            let n = total(colour(name, t))
+            assert n == t.len()
+        }
+    }
+}
+
+test "without a change the page is the text, and nothing is marked" {
+    let s = shown("/w/a.ts", "const a = 1\n", .None, true, false)
+    assert s.text == "const a = 1\n" && s.lines.is_empty() && s.plus == 0 && s.minus == 0
+    let same = shown("/w/a.ts", "const a = 1\n", .Some("const a = 1"), true, false)
+    assert same.lines.is_empty() && same.plus == 0 && same.minus == 0
+}
+
+test "the page is the file as it is now: what is new is marked, and what is gone is not written out" {
+    let old = "one\nconst a = 1\nthree\nfour\n"
+    let new = "one\nlet b = 'x'\nthree\nfour\nfive\n"
+    let s = shown("/w/a.ts", new, .Some(old.clone()), true, false)
+    // The first took the place of another line.
+    assert s.text == new && s.lines == [1, 1, 1, 4, 1, 1]
+    assert s.plus == 2 && s.minus == 1
+    assert total(s.colors) == s.text.len()
+    assert at_word(s.text, s.colors, "let") == WORD && at_word(s.text, s.colors, "'x'") == QUOTE
+    // Hidden, it still says how many.
+    let hid = shown("/w/a.ts", new, .Some(old), false, false)
+    assert hid.text == new && hid.lines.is_empty() && hid.plus == 2 && hid.minus == 1
+}
+
+test "a new file is new from top to bottom, and an empty one was all there" {
+    let s = shown("/w/a.ts", "a\nb\n", .Some(""), true, false)
+    assert s.lines == [0, 2, 1] && s.plus == 2 && s.minus == 0
+    let gone = shown("/w/a.ts", "", .Some("a\nb\n"), true, false)
+    assert gone.text == "" && gone.lines == [0, 0, 2] && gone.minus == 2
+}
+
+test "where lines are gone and none took their place, only the place is marked" {
+    let old = "a\nb\nc\nd\ne\n"
+    let mid = shown("/w/a.ts", "a\nd\ne\n", .Some(old.clone()), true, false)
+    assert mid.text == "a\nd\ne\n" && mid.lines == [1, 0, 2] && mid.plus == 0 && mid.minus == 2
+    assert shown("/w/a.ts", "b\nc\nd\ne\n", .Some(old.clone()), true, false).lines == [0, 0, 2]
+    // At the end it is after the last line.
+    assert shown("/w/a.ts", "a\nb\nc\nd\n", .Some(old.clone()), true, false).lines == [4, 0, 2]
+    assert shown("/w/a.ts", "a\nd\ne\n", .Some(old), false, false).lines.is_empty()
+}
+
+test "line ends of Windows are no change" {
+    let s = shown("/w/a.ts", "a\nb\n", .Some("a\r\nb\r\n"), true, false)
+    assert s.lines.is_empty()
+}
+
+test "text for people wraps, and so does what a tool put in one line" {
+    assert shown("/w/notes.txt", "hi", .None, true, false).wraps
+    assert !shown("/w/a.ts", "hi", .None, true, false).wraps
+    let long = ""
+    for _ in 0..500 { long.push("abcdef") }
+    assert shown("/w/a.min.js", long, .None, true, false).wraps
+}
+
+test "only text is read, and a letter in two parts at the cut is left out" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("strays-code")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let at = std.path.join(dir.path(), "a.txt")
+        std.sys.write_text(at, "é\r\nb")?
+        assert read_text(at) == .Some(("é\nb", false))
+        std.sys.Fs.write(at, [1, 0, 2])?
+        assert read_text(at).is_none()
+        assert read_text(dir.path()).is_none() && read_text(std.path.join(dir.path(), "none")).is_none()
+        let raw: Vec<u8> = ['a']
+        for _ in 0..MOST / 2 + 3 { raw.push(195); raw.push(169) }
+        std.sys.Fs.write(at, raw)?
+        let got = read_text(at)
+        assert got is .Some(_)
+        if got is .Some((text, cut)) { assert cut && text.len() == MOST - 1 }
+    }
+}
+
+test "Markdown says that it is, and keeps its lines and what changed in it" {
+    let s = shown("/w/README.md", "# Hi\nyou\n", .Some("# Hi\n"), true, false)
+    assert s.markdown && s.wraps && s.text == "# Hi\nyou\n" && s.lines == [1, 1, 1]
+    assert shown("/w/a.MARKDOWN", "", .None, true, false).markdown
+    for other in ["/w/a.ts", "/w/notes.txt", "/w/md", "/w/a.mdx"] { assert !shown(other, "x", .None, true, false).markdown }
+}

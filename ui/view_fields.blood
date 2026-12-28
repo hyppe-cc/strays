@@ -1,0 +1,158 @@
+/// How a page of names and values looks: a search and a button over the rows, and in their place the form while one is
+/// added or changed. What happens in it is in `fields.blood`.
+namespace strays
+
+priv const FIELDS_PAD: f32 = 16.0
+/// Wider than this nobody follows a line from the name to its value.
+priv const FIELDS_WIDE: f32 = 900.0
+priv const FORM_WIDE: f32 = 600.0
+priv const FIELD_H: f32 = 34.0
+/// The name of a field, over it.
+priv const OVER_H: f32 = 20.0
+
+/// While the form is open the keys are for it.
+fn fields_keys(mut v: ui.View<Msg>, no: u64) {
+    v.key(.Enter, ui.Mods {}, .SaveFields { no })
+    v.key(.Char { ch: 's' }, ui.Mods { cmd: true }, .SaveFields { no })
+    v.key(.Escape, ui.Mods {}, .ShutFields { no })
+}
+
+fn draw_fields(s: State, mut v: ui.View<Msg>, k: Tone, i: u64, at: ui.Rect) {
+    let no = s.pages[i].no
+    v.stack("fields", ui.Box { w: px(at.w), h: .Fill }) { mut v =>
+        if s.pages[i].form is .Some(f) { draw_form(s, mut v, k, i, f, at.w) } else { draw_field_list(s, mut v, k, i, at.w) }
+        v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.ScrollPage { no, dy }) } else { .Pass } }
+    }
+}
+
+/// A field with a rim, blue while the keyboard is in it.
+priv fn field_look(mut v: ui.View<Msg>, k: Tone, empty: bool) -> ui.FieldSpec {
+    // What it says while it is empty must not look typed.
+    let words = rgb(if empty { k.dim } else { k.ink })
+    let rim = k.mix(k.card, 0.12)
+    ui.FieldSpec { h: px(FIELD_H), font: .Some(BODY), style: v.style(ui.Style { pad: ui.Insets.xy(10.0, 7.0), radius: ROUND_ROW, color: .Some(words), caret_ink: .Some(rgb(k.ink)), font: BODY
+        bg: .Some(rgb(k.card)), hover_bg: .Some(rgb(k.card)), pressed_bg: .Some(rgb(k.card)), border_w: 1.0, border: .Some(rgb(rim)), hover_border: .Some(rgb(k.mix(k.card, 0.2))), pressed_border: .Some(rgb(BLUE)) }) }
+}
+
+// ---- The rows -----------------------------------------------------------------------------
+
+priv fn draw_field_list(s: State, mut v: ui.View<Msg>, k: Tone, i: u64, w: f32) {
+    let no = s.pages[i].no
+    let wide = std.num.min<f32>(w - 2.0 * FIELDS_PAD, FIELDS_WIDE)
+    let shown = s.fields_shown(i)
+    let n = shown.len()
+    let scroll = std.num.min<f32>(s.pages[i].scroll, s.page_most(i))
+    let room = std.num.max<f32>(s.page_room(i) - FIELD_HEAD, 0.0)
+    let first = std.num.min<u64>((scroll / FIELD_ROW).to_u64(), n)
+    let end = std.num.min<u64>(((scroll + room) / FIELD_ROW).to_u64() + 1, n)
+    v.col("list", ui.Box { w: px(w), h: .Fill }) { mut v =>
+        v.col("top", ui.Box { h: px(FIELD_HEAD), justify: .Center, gap: 8.0, pad: ui.Insets.xy(FIELDS_PAD, 0.0) }) { mut v =>
+            v.row("words", ui.Box { w: px(wide), h: px(BUTTON_H), gap: 8.0, align: .Center }) { mut v =>
+                let add = s.pages[i].fields.add.clone()
+                let taken = if add.is_empty() { 0.0 } else { v.measure_text(add, STRONG) + 36.0 }
+                v.col("name", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                    v.text("title", fit_name(mut v, s.pages[i].fields.title, TITLE, wide - taken), v.style(ui.Style { color: .Some(rgb(k.ink)), font: TITLE }))
+                    if !s.pages[i].fields.note.is_empty() { v.text("note", fit_name(mut v, s.pages[i].fields.note, TINY, wide - taken), v.style(ui.Style { color: .Some(rgb(k.dim)), font: TINY })) }
+                }
+                if !add.is_empty() { word_button(mut v, k, "add", add, true, .EditField { no, row: "" }) }
+            }
+            v.row("find", ui.Box { w: px(wide), h: px(FIELD_H) }) { mut v =>
+                v.text_field("field", tr(s.lang, .FindField), s.pages[i].find, field_look(mut v, k, s.pages[i].find.value.is_empty())) { move change => .FindTyped { no, change } }
+                // Else these would act on the files.
+                v.on_key(.Enter, ui.Mods {}, .Wake)
+                v.on_key(.Escape, ui.Mods {}, .FindNothing { no })
+            }
+        }
+        if n == 0 {
+            v.col("none", ui.Box { h: px(FIELD_ROW), justify: .Center, pad: ui.Insets.xy(FIELDS_PAD, 0.0) }) { mut v => v.text("words", tr(s.lang, if s.pages[i].fields.rows.is_empty() { .NoFields } else { .NoFound }), v.style(ui.Style { color: .Some(rgb(k.dim)), font: BODY })) }
+            return
+        }
+        v.list("rows", ui.Box { h: .Fill }, ui.ListAt { first, end, anchor: first, top: first.to_f32() * FIELD_ROW - scroll, sticky: .None, count: n }) { mut v =>
+            for r in first..end { draw_field_row(s, mut v, k, i, shown[r], r, wide) }
+        }
+    }
+}
+priv fn draw_field_row(s: State, mut v: ui.View<Msg>, k: Tone, i: u64, at: u64, r: u64, wide: f32) {
+    let f = s.pages[i].fields.rows[at].clone()
+    let edit: Msg = .EditField { no: s.pages[i].no, row: f.id.clone() }
+    v.row_ix(r, ui.Box { h: px(FIELD_ROW), pad: ui.Insets.xy(FIELDS_PAD - 8.0, 0.0) }) { mut v =>
+        v.stack("row", ui.Box { w: px(wide + 16.0), h: .Fill }) { mut v =>
+            v.button_box("hit", "${tr(s.lang, .EditIt)} ${f.name}", .Fill, .Fill, v.style(ui.Style { font: UNSEEN, radius: ROUND_ROW, bg: .Some(rgb(k.ground)), hover_bg: .Some(rgb(k.lit(k.ground, 0.5))), pressed_bg: .Some(rgb(k.lit(k.ground))) }), edit.clone())
+            v.row("face", ui.Box { h: .Fill, gap: 12.0, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 7.0, bottom: 0.0 } }) { mut v =>
+                let left = std.num.min<f32>(wide * 0.42, 340.0)
+                v.col("name", ui.Box { w: px(left), gap: 1.0 }) { mut v =>
+                    v.text("key", fit_name(mut v, f.name, STRONG, left), v.style(ui.Style { color: .Some(rgb(k.ink)), font: STRONG }))
+                    if !f.warn.is_empty() { v.text("warn", fit_name(mut v, f.warn, TINY, left), v.style(ui.Style { color: .Some(rgb(k.tone_of("changed"))), font: TINY })) } else if !f.note.is_empty() { v.text("note", fit_name(mut v, f.note, TINY, left), v.style(ui.Style { color: .Some(rgb(k.dim)), font: TINY })) }
+                }
+                v.text_box("value", fit_name(mut v, f.value.replace("\n", " ⏎ "), BODY, std.num.max<f32>(wide - left - 56.0, 20.0)), .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(k.dim)), font: BODY }))
+                icon_button(mut v, k, "edit", tr(s.lang, .EditIt), "pencil", k.ground, k.lit(k.ground), edit.clone(), true)
+            }
+        }
+    }
+}
+
+// ---- The form -----------------------------------------------------------------------------
+
+priv fn draw_form(s: State, mut v: ui.View<Msg>, k: Tone, i: u64, f: FieldForm, w: f32) {
+    let no = s.pages[i].no
+    let wide = std.num.min<f32>(w - 2.0 * FIELDS_PAD, if f.lines.len() == 1 { FORM_WIDE } else { FIELDS_WIDE })
+    let fresh = f.lines.len() != 1 || f.lines[0].id.is_empty()
+    let tall = f.line_h()
+    let n = f.lines.len()
+    let room = std.num.max<f32>(s.page_room(i) - FORM_HEAD - FORM_FOOT, 0.0)
+    let first = std.num.min<u64>((f.scroll / tall).to_u64(), n)
+    let end = std.num.min<u64>(((f.scroll + room) / tall).to_u64() + 1, n)
+    v.col("form", ui.Box { w: px(w), h: .Fill }) { mut v =>
+        v.row("top", ui.Box { h: px(FORM_HEAD), align: .Center, pad: ui.Insets.xy(FIELDS_PAD, 0.0) }) { mut v => v.row("in", ui.Box { w: px(wide), gap: 8.0, align: .Center }) { mut v =>
+            v.text_box("title", fit_name(mut v, if fresh { s.pages[i].fields.add } else { "${tr(s.lang, .EditIt)} ${f.lines[0].name.value}" }, TITLE, wide - 40.0), .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(k.ink)), font: TITLE }))
+            icon_button(mut v, k, "close", tr(s.lang, .Cancel), "xmark", k.ground, k.lit(k.ground), .ShutFields { no }, true)
+        } }
+        v.list("lines", ui.Box { h: px(std.num.min<f32>(n.to_f32() * tall, room)) }, ui.ListAt { first, end, anchor: first, top: first.to_f32() * tall - f.scroll, sticky: .None, count: n }) { mut v =>
+            for r in first..end { draw_form_line(s, mut v, k, i, f, r, wide) }
+        }
+        v.row("foot", ui.Box { h: px(FORM_FOOT), align: .Center, pad: ui.Insets.xy(FIELDS_PAD, 0.0) }) { mut v => v.row("in", ui.Box { w: px(wide), gap: 8.0, align: .Center }) { mut v =>
+            let more = tr(s.lang, .AddAnother)
+            let gone = tr(s.lang, if f.sure { .RemoveSure } else { .RemoveIt })
+            let word = if fresh { more } else { gone }
+            if fresh { word_button(mut v, k, "more", more, false, .MoreFields { no }) } else {
+                v.button_box("gone", gone, px(v.measure_text(gone, STRONG) + 28.0), px(BUTTON_H), v.style(ui.Style { radius: ROUND_ROW, text_align: .Some(.Center), font: STRONG, color: .Some(rgb(k.red)), bg: .Some(rgb(k.card)), hover_bg: .Some(rgb(k.lit(k.card))), pressed_bg: .Some(rgb(k.lit(k.card, 1.6))) }), .RemoveField { no })
+            }
+            let save = tr(s.lang, .Save)
+            let left = std.num.max<f32>(wide - v.measure_text(word, STRONG) - v.measure_text(save, STRONG) - 56.0 - 16.0, 0.0)
+            let note: str = if !f.wrong.is_empty() { f.wrong.clone() } else if fresh { s.pages[i].fields.paste.clone() } else { "" }
+            v.text_box("note", if left > 60.0 { fit_name(mut v, note, NOTE, left) } else { "" }, .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(if f.wrong.is_empty() { k.dim } else { k.red })), font: NOTE }))
+            word_button(mut v, k, "save", save, true, .SaveFields { no })
+        } }
+    }
+}
+priv fn draw_form_line(s: State, mut v: ui.View<Msg>, k: Tone, i: u64, f: FieldForm, r: u64, wide: f32) {
+    let no = s.pages[i].no
+    let hint: str = if s.pages[i].fields.hint.is_empty() { tr(s.lang, .FieldName) } else { s.pages[i].fields.hint.clone() }
+    let l = f.lines[r].clone()
+    if f.lines.len() == 1 {
+        v.col_ix(r, ui.Box { h: px(FORM_LINE), gap: 8.0, pad: ui.Insets.xy(FIELDS_PAD, 0.0) }) { mut v =>
+            form_field(mut v, k, no, r, .Name, tr(s.lang, .FieldName), hint, l.name, wide)
+            form_field(mut v, k, no, r, .Value, tr(s.lang, .FieldValue), tr(s.lang, .ValueHint), l.value, wide)
+            form_field(mut v, k, no, r, .Note, tr(s.lang, .FieldNote), tr(s.lang, .NoteHint), l.note, wide)
+        }
+        return
+    }
+    v.row_ix(r, ui.Box { h: px(FORM_SHORT), gap: 8.0, align: .Center, pad: ui.Insets.xy(FIELDS_PAD, 0.0) }) { mut v =>
+        let notes = wide > 520.0
+        let rest = wide - 38.0 - if notes { 16.0 } else { 8.0 }
+        let name = rest * if notes { 0.34 } else { 0.42 }
+        let note: f32 = if notes { rest * 0.24 } else { 0.0 }
+        form_field(mut v, k, no, r, .Name, "", hint, l.name, name)
+        form_field(mut v, k, no, r, .Value, "", tr(s.lang, .FieldValue), l.value, rest - name - note)
+        if notes { form_field(mut v, k, no, r, .Note, "", tr(s.lang, .FieldNote), l.note, note) }
+        icon_button(mut v, k, "less", tr(s.lang, .RemoveIt), "minus", k.ground, k.lit(k.ground), .FewerFields { no, at: r }, true)
+    }
+}
+/// One field, with its name over it when that is given, or only in it while it is empty.
+priv fn form_field(mut v: ui.View<Msg>, k: Tone, no: u64, at: u64, part: FieldPart, name: str, hint: str, field: ui.TextField, w: f32) {
+    v.col(part_key(part), ui.Box { w: px(w), h: px(if name.is_empty() { FIELD_H } else { FIELD_H + OVER_H }) }) { mut v =>
+        if !name.is_empty() { v.row("over", ui.Box { h: px(OVER_H) }) { mut v => v.text("label", name, v.style(ui.Style { color: .Some(rgb(k.dim)), font: NOTE })) } }
+        v.text_field("field", hint, field, field_look(mut v, k, field.value.is_empty())) { move change => .FieldTyped { no, at, part, change } }
+        v.on_key(.Char { ch: 'v' }, ui.Mods { cmd: true }, .PasteField { no, at, part })
+    }
+}

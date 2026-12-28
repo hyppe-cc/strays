@@ -79,6 +79,10 @@ NSColor *strays_shell_color(void) { return g_tone; }
 static BOOL g_light;
 BOOL strays_shell_light(void) { return g_light; }
 
+void strays_window_tone(uint64_t host, uint32_t light) {
+    @autoreleasepool { strays_window(host).appearance = [NSAppearance appearanceNamed:light ? NSAppearanceNameAqua : NSAppearanceNameDarkAqua]; }
+}
+
 void strays_shell(uint64_t host, const uint32_t *colors, uint64_t n, float strength, float noise, uint32_t light) {
     @autoreleasepool {
         static StraysTint *tint;

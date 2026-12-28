@@ -1,0 +1,10 @@
+{
+  "name": "Terminal",
+  "icon": "terminal",
+  "api": 1,
+  "run": "",
+  "program": "terminal",
+  "may": ["navigate", "open"],
+  "panel": "bottom",
+  "order": 1
+}

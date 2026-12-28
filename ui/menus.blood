@@ -25,7 +25,7 @@ pub fn file_menu(s: State) -> Vec<MenuItem> {
     }
     item(mut m, ".${tr(l, .Open)}", .Do { act: .Open }, "arrow.up.forward.app", "⌘O")
     let paths = s.targets()
-    if !s.alone && !paths.is_empty() { open_in(s, mut m, paths) }
+    if !s.alone && !paths.is_empty() { open_in(s, mut m, paths); if paths.len() == 1 { open_with(s, mut m, paths[0]) } }
     item(mut m, ".${tr(l, .Reveal)}", .Do { act: .Reveal }, "magnifyingglass", "⌘R")
     item(mut m, "-", .Wake)
     item(mut m, ".${tr(l, .Copy)}", .Do { act: .Copy }, "doc.on.doc", "⌘C")
@@ -72,7 +72,7 @@ pub fn folder_menu(s: State, i: u64) -> Vec<MenuItem> {
         item(mut m, ".${tr(l, .Pin)}", .Pin { path: path.clone() }, "pin")
         item(mut m, ".${tr(l, .CloseFolder)}", .CloseFolder { path: path.clone() }, "xmark")
         item(mut m, "-", .Wake)
-        group_items(s, mut m, i)
+        group_items(s, mut m, path)
         space_items(s, mut m, i)
         item(mut m, "-", .Wake)
         app_items(s, mut m, path)
@@ -94,13 +94,26 @@ pub fn folder_menu(s: State, i: u64) -> Vec<MenuItem> {
     item(mut m, "${if s.folders[i].hide { "+" } else { "." }}${tr(l, .Hide)}", .Guard { path: path.clone(), what: .Hide }, "eye.slash")
     item(mut m, "${if s.folders[i].ask { "+" } else { "." }}${tr(l, .AskFirst)}", .Guard { path: path.clone(), what: .Ask }, "lock")
     item(mut m, "-", .Wake)
-    group_items(s, mut m, i)
+    group_items(s, mut m, path)
     space_items(s, mut m, i)
     item(mut m, "-", .Wake)
     app_items(s, mut m, path)
     item(mut m, ".${tr(l, .Reveal)}", .Show { path: path.clone() }, "magnifyingglass")
-    if s.folders[i].pinned { item(mut m, ".${tr(l, .Unpin)}", .Unpin { path: path.clone() }, "pin.slash") }
+    if s.folders[i].pinned { item(mut m, ".${tr(l, .Unpin)}", .PinRow { key: path.clone(), on: false }, "pin.slash") }
     trash_item(s, mut m, path)
+    m
+}
+
+/// For a terminal in the sidebar, or a row that a plugin made.
+pub fn run_menu(s: State, at: u64) -> Vec<MenuItem> {
+    let m: Vec<MenuItem> = []
+    let r = s.runs()[at].clone()
+    let pinned = r.pin != 0
+    item(mut m, ".${tr(s.lang, .Open)}", .ToRun { key: r.key.clone() }, r.icon)
+    pin_item(s, mut m, r.key)
+    group_items(s, mut m, r.key)
+    if !r.dir.is_empty() { item(mut m, ".${tr(s.lang, .Reveal)}", .Show { path: r.dir.clone() }, "magnifyingglass") }
+    if r.alive || !pinned { item(mut m, "-", .Wake); item(mut m, ".${tr(s.lang, .Close)}", .EndRun { key: r.key.clone() }, "xmark") }
     m
 }
 
@@ -134,8 +147,65 @@ priv fn open_in(s: State, mut m: Vec<MenuItem>, paths: Vec<str>) {
     let app = s.lib.app_for(paths[0])
     if !app.is_empty() { item(mut m, ".${tr(s.lang, .OpenIn)} $app", .OpenIn { paths: paths.clone(), app: app.clone() }, "chevron.left.forwardslash.chevron.right") }
 }
+/// The plugins that open a file, the first by priority, and Preview.
+priv fn open_with(s: State, mut m: Vec<MenuItem>, path: str) {
+    let who = s.openers(path)
+    if who.is_empty() || s.viewing { return }
+    item(mut m, ">${tr(s.lang, .OpenWith)}", .Wake, "macwindow")
+    for id in who { if s.plugin(id) is .Some(p) { item(mut m, ".${s.plugins[p].name}", .OpenWith { path: path.clone(), id: id.clone() }, s.plugins[p].icon) } }
+    item(mut m, ".${tr(s.lang, .Preview)}", .OpenWith { path: path.clone(), id: "" }, "eye")
+    item(mut m, "<", .Wake)
+}
+/// What can run in a panel, for a folder. With many of them they have a menu of their own.
+priv fn plugin_items(s: State, mut m: Vec<MenuItem>, path: str) {
+    let fit = s.plugins_for(path)
+    let many = fit.len() > PLUGINS_MOST
+    if many { item(mut m, ">${tr(s.lang, .Plugins)}", .Wake, "puzzlepiece.extension") }
+    for i in fit { item(mut m, ".${if many { "" } else { "${tr(s.lang, .Open)} " }}${s.plugins[i].name}", .RunPlugin { id: s.plugins[i].id.clone(), dir: path.clone() }, s.plugins[i].icon) }
+    if many { item(mut m, "<", .Wake) }
+}
+priv const PLUGINS_MOST: u64 = 3
+/// For a tab: what dragging it does, for those who do not drag.
+pub fn tab_menu(s: State, tab: Tab) -> Vec<MenuItem> {
+    let m: Vec<MenuItem> = []
+    let to = s.side_of(tab).other()
+    item(mut m, ".${tr(s.lang, if to is .Right { .MoveRight } else { .MoveBottom })}", .MoveTab { tab, side: to }, if to is .Right { "sidebar.right" } else { "rectangle.bottomthird.inset.filled" })
+    item(mut m, "-", .Wake)
+    item(mut m, ".${tr(s.lang, .Close)}", match tab { .Preview => .CloseReader, .Run { no } => .CloseTab { no }, .Page { no } => .ClosePage { no } }, "xmark")
+    m
+}
+/// All tabs of a panel, when its row has no room for them.
+pub fn tabs_menu(s: State, side: Side) -> Vec<MenuItem> {
+    let m: Vec<MenuItem> = []
+    let front = s.front(side)
+    for t in s.tabs_in(side) { item(mut m, "${mark(front == .Some(t))}${s.tab_name(t)}", .ShowTab { tab: t }, s.tab_icon(t)) }
+    m
+}
+/// For the `+` in a panel. What is chosen there opens there.
+pub fn pane_menu(s: State, side: Side) -> Vec<MenuItem> {
+    let m: Vec<MenuItem> = []
+    for i in s.more_plugins() { item(mut m, ".${s.plugins[i].name}", if s.home_side(s.plugins[i]) == side { .RunPlugin { id: s.plugins[i].id.clone(), dir: "" } } else { .RunAt { id: s.plugins[i].id.clone(), side } }, s.plugins[i].icon) }
+    m
+}
+/// For a plugin in Settings.
+pub fn plugin_menu(s: State, id: str) -> Vec<MenuItem> {
+    let m: Vec<MenuItem> = []
+    let .Some(i) = s.known(id) else { return m }
+    let p = s.roster.known[i].clone()
+    let l = s.lang
+    if !p.options.is_empty() { item(mut m, ".${tr(l, .PluginOptions)}", .ShowOptions { id: id.clone() }, "slider.horizontal.3"); item(mut m, "-", .Wake) }
+    if i > 0 { item(mut m, ".${tr(l, .MoveUp)}", .MovePlugin { id: id.clone(), to: i - 1 }, "arrow.up") }
+    if i + 1 < s.roster.known.len() { item(mut m, ".${tr(l, .MoveDown)}", .MovePlugin { id: id.clone(), to: i + 1 }, "arrow.down") }
+    item(mut m, "-", .Wake)
+    if !p.from.is_empty() { item(mut m, ".${tr(l, .Update)}", .UpdatePlugin { id: id.clone() }, "arrow.triangle.2.circlepath") }
+    item(mut m, ".${tr(l, .ShowInFinder)}", .ShowPlugin { id: id.clone(), log: false }, "magnifyingglass")
+    if !p.program.is_empty() { item(mut m, ".${tr(l, .ShowLog)}", .ShowPlugin { id: id.clone(), log: true }, "text.alignleft") }
+    if p.added { item(mut m, "-", .Wake); item(mut m, ".${tr(l, .RemovePlugin)}", .RemovePlugin { id: id.clone() }, "trash") }
+    m
+}
 /// The same for a folder, and which app that is.
 priv fn app_items(s: State, mut m: Vec<MenuItem>, path: str) {
+    plugin_items(s, mut m, path)
     open_in(s, mut m, [path.clone()])
     let now = s.lib.app_for(path)
     // One that only the file knows is there too.
@@ -149,17 +219,24 @@ priv fn app_items(s: State, mut m: Vec<MenuItem>, path: str) {
     item(mut m, "<", .Wake)
 }
 
-/// The groups a folder can go to, and a new one for it.
-priv fn group_items(s: State, mut m: Vec<MenuItem>, i: u64) {
-    let path = s.folders[i].path.clone()
-    let now = s.folders[i].group
+/// The groups a row can go to, and a new one for it.
+priv fn group_items(s: State, mut m: Vec<MenuItem>, key: str) {
+    let now = s.group_in(key)
     item(mut m, ">${tr(s.lang, .ToGroup)}", .Wake, "tray")
-    for g in s.groups { item(mut m, "${mark(g.id == now)}${if g.id == HOME { s.home_name() } else { g.name.clone() }}", if g.id == now { .Wake } else { .Join { path: path.clone(), id: g.id } }, if !g.emoji.is_empty() { g.emoji.clone() } else { group_icon(g) }) }
-    if now != 0 { item(mut m, ".${tr(s.lang, .NoGroup)}", .Join { path: path.clone(), id: 0 }, "minus") }
+    for i in 0..s.groups.len() {
+        let g = s.groups[i].clone()
+        let fits = !g.low || s.can_low(key)
+        item(mut m, "${if fits { mark(g.id == now) } else { "!" }}${s.group_name(i)}", if g.id == now { .Wake } else { .Join { key: key.clone(), id: g.id } }, if !g.emoji.is_empty() { g.emoji.clone() } else { group_icon(g) })
+    }
+    if now != 0 { item(mut m, ".${tr(s.lang, .NoGroup)}", .Join { key: key.clone(), id: 0 }, "minus") }
     item(mut m, "-", .Wake)
-    item(mut m, ".${tr(s.lang, .NewSideGroup)}", .NewGroup { path }, "plus.rectangle.on.folder")
+    item(mut m, ".${tr(s.lang, .NewSideGroup)}", .NewGroup { key: key.clone() }, "plus.rectangle.on.folder")
     item(mut m, "<", .Wake)
-    item(mut m, ".${tr(s.lang, .NewSideGroup)}", .NewGroup { path: "" }, "plus.rectangle.on.folder")
+}
+/// Has a row stay, or lets it go under the line.
+priv fn pin_item(s: State, mut m: Vec<MenuItem>, key: str) {
+    let low = s.is_low(key)
+    item(mut m, "${if low || s.can_low(key) { "." } else { "!" }}${tr(s.lang, if low { .Pin } else { .Unpin })}", .PinRow { key: key.clone(), on: low }, if low { "pin" } else { "pin.slash" })
 }
 
 /// The other spaces a folder can be in as well. Those that keep it already are checked.
@@ -206,19 +283,21 @@ priv fn space_list(s: State) -> Vec<MenuItem> {
 
 /// For a group in the sidebar.
 pub fn group_menu(s: State, i: u64) -> Vec<MenuItem> {
-    let id = s.groups[i].id
+    let g = s.groups[i].clone()
+    let (id, home) = (g.id, g.id == HOME)
+    let real: str = if home { s.home.clone() } else { g.path.clone() }
     let m: Vec<MenuItem> = []
-    if id != HOME && s.groups[i].path.is_empty() { item(mut m, ".${tr(s.lang, .Open)}", .Go { folder: group_place(id) }, "folder") }
-    item(mut m, ".${tr(s.lang, if s.groups[i].shut { .Unfold } else { .Fold })}", .Fold { id }, if s.groups[i].shut { "chevron.down" } else { "chevron.right" })
-    item(mut m, ".${tr(s.lang, .NewSideGroup)}", .NewGroup { path: "" }, "plus.rectangle.on.folder")
-    item(mut m, "-", .Wake)
-    if id == HOME { item(mut m, ".${tr(s.lang, .Reveal)}", .Show { path: s.home.clone() }, "magnifyingglass"); return m }
-    if !s.groups[i].path.is_empty() { item(mut m, ".${tr(s.lang, .Reveal)}", .Show { path: s.groups[i].path.clone() }, "magnifyingglass") }
+    if real.is_empty() && s.shows_group(id) { item(mut m, ".${tr(s.lang, .Open)}", .Go { folder: group_place(id) }, "folder") }
+    item(mut m, ".${tr(s.lang, if g.shut { .Unfold } else { .Fold })}", .Fold { id }, if g.shut { "chevron.down" } else { "chevron.right" })
     item(mut m, ".${tr(s.lang, .RenameGroup)}", .NameGroup { id, pressed: false }, "pencil")
     item(mut m, ".${tr(s.lang, .ChangeIcon)}", .PickIcon { what: .Group { id } }, "face.smiling")
+    if !home && real.is_empty() { pin_item(s, mut m, "$id") }
+    item(mut m, "-", .Wake)
+    item(mut m, ".${tr(s.lang, .NewSideGroup)}", .NewGroup { key: "" }, "plus.rectangle.on.folder")
+    if !real.is_empty() { item(mut m, ".${tr(s.lang, .Reveal)}", .Show { path: real.clone() }, "magnifyingglass") }
     let dir = s.new_place([])
-    if s.groups[i].path.is_empty() && !dir.is_empty() { item(mut m, ".${tr(s.lang, .RealFolder)} ${s.place_name(dir)}", .BackGroup { id, dir }, "folder.badge.plus") }
-    item(mut m, ".${tr(s.lang, .RemoveGroup)}", .DropGroup { id }, "minus.circle")
+    if real.is_empty() && !g.low && !dir.is_empty() { item(mut m, ".${tr(s.lang, .RealFolder)} ${s.place_name(dir)}", .BackGroup { id, dir }, "folder.badge.plus") }
+    if !home { item(mut m, ".${tr(s.lang, .RemoveGroup)}", .DropGroup { id }, "minus.circle") }
     m
 }
 
@@ -228,6 +307,7 @@ pub fn side_menu(s: State) -> Vec<MenuItem> {
     item(mut m, "-", .Wake)
     item(mut m, ".${tr(s.lang, .EditTheme)}", .PickTheme { id: s.spaces[s.space].id }, "paintbrush")
     media_item(s, mut m, s.space)
+    item(mut m, ".${tr(s.lang, if s.sidebar.floats { .KeepSide } else { .FloatSide })}", .FloatSide { on: !s.sidebar.floats }, "sidebar.left")
     m
 }
 
@@ -235,7 +315,7 @@ pub fn side_menu(s: State) -> Vec<MenuItem> {
 pub fn new_menu(s: State) -> Vec<MenuItem> {
     let m: Vec<MenuItem> = []
     item(mut m, ".${tr(s.lang, .NewSpace)}", .AskSpace, "plus.square.on.square")
-    item(mut m, "${if s.drafting() || s.in_trash() { "!" } else { "." }}${tr(s.lang, .NewSideGroup)}", .NewGroup { path: "" }, "plus.rectangle.on.folder")
+    item(mut m, "${if s.drafting() || s.in_trash() { "!" } else { "." }}${tr(s.lang, .NewSideGroup)}", .NewGroup { key: "" }, "plus.rectangle.on.folder")
     m
 }
 

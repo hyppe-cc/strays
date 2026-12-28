@@ -1,0 +1,20 @@
+{
+  "name": "Code",
+  "icon": "chevron.left.forwardslash.chevron.right",
+  "api": 1,
+  "program": "code",
+  "for": "projects",
+  "panel": "right",
+  "size": 0.9,
+  "files": "thin",
+  "open": "always",
+  "options": [
+    { "id": "open", "title": "Code view", "es": "Vista de código", "choices": [
+      { "id": "always", "title": "Always in projects", "es": "Siempre en proyectos" },
+      { "id": "asked", "title": "When a file opens", "es": "Al abrir un archivo" }
+    ] }
+  ],
+  "opens": [{ "types": ["code", "text", "markdown"], "priority": 100 }],
+  "may": ["pages", "changes.read"],
+  "order": 10
+}

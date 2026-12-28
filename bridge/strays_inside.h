@@ -10,7 +10,19 @@ BOOL strays_over_native(NSWindow *win, NSPoint p);  // a control or the PDF lies
 NSWindow *strays_shelf_window(void);  // the live panel, while it shows
 NSWindow *strays_intro_window(void);  // the welcome, while it shows
 BOOL strays_less_motion(void);  // macOS asks for less movement
+void strays_pdf_dim(BOOL on);
+void strays_code_dim(BOOL on);
 void strays_fade(NSView *v, BOOL in);  // shows or hides it softly
+void strays_at_once(NSView *v, BOOL in);  // the same without fading, also when it is just doing that
+void strays_leave(NSView *v, uint32_t side);  // it goes along with its panel, 0 at the right and 1 at the bottom, or fades
+// The part of a view that a floating sidebar lies over: it is not drawn, and takes no clicks.
+void strays_cover_view(NSView *v);
+BOOL strays_covered(NSView *v, NSPoint p);  // p as in hitTest:
+// Markdown as the reader shows it. `inks` as in `strays_reader_text`, `path` is the file, for its pictures, and `room` how wide those may be.
+NSAttributedString *strays_marked(NSString *text, NSString *path, const uint32_t *inks, double room);
+void strays_open_link(id link);  // in the browser or in Mail, and nothing else
+void strays_code_cover(void);
+void strays_reader_cover(void);
 // While the keyboard is in `v`, it keeps what `wants` says and the app gets the rest. Then `focus` takes the keyboard back, if there is one.
 void strays_share_keys(NSView *v, BOOL (^wants)(NSEvent *e), void (^focus)(void));
 BOOL strays_moves_page(NSEvent *e);  // up, down, Home, End, Page Up or Page Down
@@ -42,3 +54,4 @@ NSColor *strays_shell_color(void);
 BOOL strays_shell_light(void);  // everything is light, not only the shell
 void strays_pdf_tone(void);  // of the theme on the shell, or nil without one
 void strays_post(uint32_t kind, uint64_t a, uint64_t b, NSData *payload);  // from any thread
+BOOL strays_tty_leave(void);  // before quitting: nothing runs in a terminal, or the person said that it may end

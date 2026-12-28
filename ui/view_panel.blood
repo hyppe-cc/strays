@@ -1,0 +1,264 @@
+/// How the panels beside the files look: their tabs, and under them Preview or a terminal. Then what shows while they
+/// are dragged: the mark in a gap, where something would land, and the tab in the hand. `drag.blood` decides all of it.
+namespace strays
+
+/// A button for a panel at the end of the path, with the room before it.
+const PANEL_BUTTON: f32 = 28.0
+/// The mark in the middle of a gap.
+priv const MARK_LONG: f32 = 36.0
+priv const MARK_WIDE: f32 = 4.0
+priv const CORNER_DOT: f32 = 8.0
+
+/// The ground of every panel, with a thin rim: between them the shell shows.
+fn panel_style(mut v: ui.View<Msg>, k: Tone) -> ui.StyleId { v.style(ui.Style { bg: .Some(rgb(k.ground)), border_w: 1.0, border: .Some(rgb(k.rim)), radius: ROUND, squircle: true, clip_children: true }) }
+
+/// Lays something at a place of the window. Nothing around it takes a click.
+/// `from` is where the panels start, see `State.side_w`.
+fn placed(mut v: ui.View<Msg>, key: str, from: f32, at: ui.Rect, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { h: .Fill, pad: ui.Insets { left: std.num.max<f32>(at.x - from, 0.0), top: at.y - EDGE, right: 0.0, bottom: 0.0 } }) { mut v => body(mut v) }
+}
+
+/// What takes the keyboard in a panel. The toolkit gives it on request only to a button, so there is one that nobody sees.
+/// It has one place whatever runs there, so the keyboard stays from one to the next.
+fn pane_key(side: Side) -> ui.Id { ui.key("root").child("edge").child("body").child(panel_name(side)).child("panel").child("page").child("keys") }
+fn panel_name(side: Side) -> str { if side is .Right { "right" } else { "bottom" } }
+
+/// A panel that slides out, under all others. What was on it goes along, and nothing on it does anything any more.
+fn draw_leaving(s: State, mut v: ui.View<Msg>, k: Tone, side: Side) {
+    let at = s.leaving(side)
+    if at.w > 0.0 { placed(mut v, "leaves ${panel_name(side)}", s.side_w(), at) { mut v => v.col("panel", ui.Box { w: px(at.w), h: px(at.h), style: panel_style(mut v, k) }) { mut v =>
+        let n: u64 = if side is .Right { 0 } else { 1 }
+        v.stack("head", ui.Box { h: px(PANEL_HEAD) }) { mut v =>
+            v.col("under", ui.Box { h: .Fill, justify: .End }) { mut v => v.rect("line", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(rgb(k.mix(k.ground, 0.09))) }) }) }
+            for t in s.panels.rows[n] {
+                if !s.still_has(t.tab) { continue }
+                let on = s.panels.led[n] == .Some(t.tab)
+                v.col(tab_key(t.tab), ui.Box { h: .Fill, pad: ui.Insets { left: t.x, top: TAB_TOP, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    v.stack("tab", ui.Box { w: px(t.w), h: px(TAB_H), style: v.style(ui.Style { radius: ROUND_ROW, bg: .Some(rgb(if on { k.card } else { k.ground })) }) }) { mut v => tab_face(s, mut v, k, t.tab, t.w, on, if t.shuts { .Some(.Wake) } else { .None }) }
+                }
+            }
+        }
+        v.stack("page", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            if s.panels.led[n] is .Some(.Page { no }) { if s.page_no(no) is .Some(i) { draw_sheet(s, mut v, k, i, at) } }
+            if s.panels.led[n] is .Some(.Run { no }) { if s.session(no) is .Some(i) { ui.terminal.view_pane(s.sessions[i].pane, mut v) } }
+        }
+    } } }
+}
+/// It was not closed: only the folder is another one.
+priv fn State.still_has(s: State, tab: Tab) -> bool { match tab { .Preview => false, .Run { no } => s.session(no).is_some(), .Page { no } => s.page_no(no).is_some() } }
+
+fn draw_panel(s: State, mut v: ui.View<Msg>, k: Tone, side: Side, at: ui.Rect) {
+    if !s.stands(side) || at.w <= 0.0 { return }
+    let front = s.front(side)
+    placed(mut v, panel_name(side), s.side_w(), at) { mut v =>
+        v.col("panel", ui.Box { w: px(at.w), h: px(at.h), style: panel_style(mut v, k) }) { mut v =>
+            draw_tabs(s, mut v, k, side, at, front)
+            let .Some(tab) = front else { draw_ready(s, mut v, k, at); return }
+            v.stack("page", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                if tab is .Preview { draw_reader(s, mut v, k, at) }
+                if tab is .Page { no } { if s.page_no(no) is .Some(i) { draw_sheet(s, mut v, k, i, at) } }
+                if s.run_in(side) is .Some(i) {
+                    ui.terminal.view_pane(s.sessions[i].pane, mut v)
+                    // Over all else, as what is covered loses the keyboard, and larger than the rim, which cuts off what lies under it.
+                    v.button_box("keys", s.sessions[i].plugin.name, px(4.0), px(4.0), v.style(ui.Style { font: UNSEEN, bg: .Some(rgb(k.ground)) }), .FocusPane { side })
+                    v.on_input { move e => if pane_takes(e) { .Send(.InPane { side, e: move e }) } else { .Pass } }
+                }
+            }
+            if tab is .Run { .. } { v.on_input { move e => if pane_takes(e) { .Send(.InPane { side, e: move e }) } else { .Pass } } }
+        }
+    }
+    // Pulled so far that it would be put away.
+    if s.panels.held is .Some(g) { if g.put == (Put.Away { side }) {
+        placed(mut v, "away ${panel_name(side)}", s.side_w(), at) { mut v => v.rect("shade", ui.Box { w: px(at.w), h: px(at.h), style: v.style(ui.Style { bg: .Some(rgb(k.ground, 0.7)), radius: ROUND, squircle: true, blocks_input: false, fade_enter: true, transition: .Curve(QUICK) }) }) }
+    } }
+}
+
+/// How wide the rows are in a panel where nothing is open.
+priv const READY_W: f32 = 240.0
+/// A panel that is there before anything is open in it: which project this is, and what can be opened.
+priv fn draw_ready(s: State, mut v: ui.View<Msg>, k: Tone, at: ui.Rect) {
+    let icon = if s.keeper() is .Some(p) { s.plugins[p].icon.clone() } else { "folder" }
+    let w = std.num.min<f32>(READY_W, at.w - 2.0 * PAD)
+    v.col("ready", ui.Box { h: .Fill, gap: 6.0, align: .Center, justify: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: PANEL_HEAD } }) { mut v =>
+        v.system_symbol("icon", icon, 44.0, 28.0, 0u8, tint(rgb(k.dim)))
+        v.text("title", fit_name(mut v, s.place_name(s.pane_dir()), TITLE, at.w - 2.0 * PAD), v.style(ui.Style { color: .Some(rgb(k.ink)), font: TITLE }))
+        v.text("why", fit_name(mut v, tr(s.lang, .PressFile), NOTE, at.w - 2.0 * PAD), v.style(ui.Style { color: .Some(rgb(k.dim)), font: NOTE }))
+        v.spacer("apart", px(1.0), px(8.0))
+        let parts = s.view_parts()
+        for i in 0..parts.len() { if !parts[i].plugin.is_empty() { ready_row(mut v, k, "view $i", parts[i].icon, parts[i].name, w, .PickView { at: i }) } }
+        for i in s.more_plugins() { ready_row(mut v, k, "run ${s.plugins[i].id}", s.plugins[i].icon, s.plugins[i].name, w, .RunPlugin { id: s.plugins[i].id.clone(), dir: "" }) }
+    }
+}
+priv fn ready_row(mut v: ui.View<Msg>, k: Tone, key: str, icon: str, name: str, w: f32, move msg: Msg) {
+    v.stack(key, ui.Box { w: px(w), h: px(32.0) }) { mut v =>
+        v.button_box("hit", name, .Fill, .Fill, v.style(ui.Style { font: UNSEEN, radius: ROUND_ROW, bg: .Some(rgb(k.card)), hover_bg: .Some(rgb(k.lit(k.card))), pressed_bg: .Some(rgb(k.lit(k.card, 1.6))) }), move msg)
+        v.row("face", ui.Box { h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            v.system_symbol("icon", icon, 22.0, 15.0, 1u8, tint(rgb(k.ink)))
+            v.text("name", fit_name(mut v, name, BODY, w - 60.0), v.style(ui.Style { color: .Some(rgb(k.ink)), font: BODY }))
+        }
+    }
+}
+
+// ---- Tabs ---------------------------------------------------------------------------------
+
+priv fn draw_tabs(s: State, mut v: ui.View<Msg>, k: Tone, side: Side, at: ui.Rect, front: Option<Tab>) {
+    let row = s.tab_row(side, at)
+    let end = at.x + HEAD_PAD
+    for t in row { end = std.num.max<f32>(end, t.x + t.w + TAB_GAP) }
+    let hidden = s.tabs_hidden(side, at)
+    let button = ui.Rect { x: 0.0, y: at.y + TAB_TOP + 1.0, w: HEAD_ICON, h: HEAD_ICON }
+    v.stack("head", ui.Box { h: px(PANEL_HEAD) }) { mut v =>
+        v.col("under", ui.Box { h: .Fill, justify: .End }) { mut v => v.rect("line", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(rgb(k.mix(k.ground, 0.09))) }) }) }
+        for t in row {
+            // The one in the hand opens a place at the other side, and only there its tab is not.
+            if t.hole && s.side_of(t.tab) != side { continue }
+            let key = tab_key(t.tab)
+            // The others glide aside to make room. What is in the hand has its place at once.
+            let x = if t.hole { t.x } else { at.x + v.spring("x $key", t.x - at.x, ui.motion.GLIDE) }
+            let away = t.hole || s.is_landing(t.tab)
+            v.col(key, ui.Box { h: .Fill, pad: ui.Insets { left: x - at.x, top: TAB_TOP, right: 0.0, bottom: 0.0 } }) { mut v => draw_tab(s, mut v, k, t, front == .Some(t.tab), away) }
+        }
+        // The menu has those there is no room for.
+        if hidden > 0 {
+            v.col("all at", ui.Box { h: .Fill, pad: ui.Insets { left: end - at.x, top: TAB_TOP + 1.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                panel_icon(mut v, k, "all", "${tr(s.lang, .AllTabs)}", "ellipsis", .TabsMenu { side, x: end, y: button.y, w: button.w, h: button.h })
+            }
+            end += HEAD_ICON + TAB_GAP
+        }
+        if !s.more_plugins().is_empty() {
+            // It makes room for a new tab at once: on its way it would lie over the name.
+            let x = at.x + std.num.max<f32>(v.spring("x more", end - at.x, ui.motion.GLIDE), end - at.x)
+            v.col("more at", ui.Box { h: .Fill, pad: ui.Insets { left: x - at.x, top: TAB_TOP + 1.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                // The menu points at the button.
+                panel_icon(mut v, k, "more", tr(s.lang, .MorePlugins), "plus", .PaneMenu { side, x: end, y: button.y, w: button.w, h: button.h })
+            }
+        }
+        v.col("hide at", ui.Box { h: .Fill, pad: ui.Insets { left: std.num.max<f32>(at.w - HEAD_PAD - HEAD_ICON, 0.0), top: TAB_TOP + 1.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            panel_icon(mut v, k, "hide", tr(s.lang, if side is .Right { .HideRight } else { .HideBottom }), if side is .Right { "chevron.right" } else { "chevron.down" }, .TurnPanel { side: .Some(side), by_key: false })
+        }
+    }
+    // The wheel moves a row with too many. It listens on the whole head: on one tab it would keep the presses of the others.
+    if hidden > 0 { v.on_input { move e => if e.kind is .Wheel { dx, dy, .. } { let by = if std.f32.abs(dx) > std.f32.abs(dy) { dx } else { dy }; if by > 1.0 { .Send(.SlideTabs { side, by: 1 }) } else if by < -1.0 { .Send(.SlideTabs { side, by: -1 }) } else { .Take } } else { .Pass } } }
+}
+fn tab_key(tab: Tab) -> str { match tab { .Preview => "tab preview", .Run { no } => "tab $no", .Page { no } => "tab $no" } }
+priv fn State.is_landing(s: State, tab: Tab) -> bool { if s.panels.landing is .Some(l) { l.tab == tab } else { false } }
+
+priv fn draw_tab(s: State, mut v: ui.View<Msg>, k: Tone, t: TabSpot, on: bool, away: bool) {
+    let name = s.tab_name(t.tab)
+    let back = if on { k.card } else { k.ground }
+    let close: Msg = match t.tab { .Preview => .CloseReader, .Run { no } => .CloseTab { no }, .Page { no } => .ClosePage { no } }
+    let (what, holding) = (Handle.Tab { tab: t.tab }, s.panels.held.is_some())
+    // With little room those behind show their X only under the pointer, over the end of the name.
+    let over = !t.shuts && !holding && v.hover_within(v.scope_id().child("tab"))
+    v.stack("tab", ui.Box { w: px(t.w), h: px(TAB_H), style: v.style(ui.Style { opacity: if away { 0.3 } else { 1.0 } }) }) { mut v =>
+        v.button_box("hit", name, .Fill, .Fill, v.style(ui.Style { font: UNSEEN, radius: ROUND_ROW, bg: .Some(rgb(back)), hover_bg: .Some(rgb(k.lit(back))), pressed_bg: .Some(rgb(k.lit(back, 1.6))) }), .ShowTab { tab: t.tab })
+        v.on_input { move e => hold_input(move e, what, holding, false) }
+        tab_face(s, mut v, k, t.tab, t.w, on, if t.shuts { .Some(close.clone()) } else { .None })
+        if over { v.row("way out", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v => tab_shut(s, mut v, k, k.lit(back), close) } }
+    }
+}
+
+/// The icon, the name and the way out. In the hand there is no way out.
+priv fn tab_face(s: State, mut v: ui.View<Msg>, k: Tone, tab: Tab, w: f32, on: bool, close: Option<Msg>) {
+    let ink = rgb(if on { k.ink } else { k.dim })
+    let room = w - TAB_AROUND + if close.is_none() { TAB_SHUT } else { 0.0 }
+    v.row("face", ui.Box { h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets { left: if room > 14.0 { 8.0 } else { 4.0 }, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+        v.system_symbol("icon", s.tab_icon(tab), 16.0, 12.0, 1u8, tint(ink))
+        if room > 14.0 { v.text_box("name", s.tab_name(tab), .Fill, .Hug, v.style(ui.Style { color: .Some(ink), font: if on && !s.only_passing(tab) { STRONG } else { BODY } })) } else { v.spacer("name", .Fill, px(1.0)) }
+        if close is .Some(msg) {
+            tab_shut(s, mut v, k, if on { k.card } else { k.ground }, msg)
+        }
+    }
+}
+priv fn tab_shut(s: State, mut v: ui.View<Msg>, k: Tone, back: u32, msg: Msg) {
+    v.stack("close", ui.Box { w: px(18.0), h: px(18.0) }) { mut v =>
+        v.button_box("hit", tr(s.lang, .Close), .Fill, .Fill, v.style(ui.Style { font: UNSEEN, radius: ROUND_PART, bg: .Some(rgb(back)), hover_bg: .Some(rgb(k.lit(back, 1.6))), pressed_bg: .Some(rgb(k.lit(back, 2.2))) }), msg.clone())
+        v.system_symbol("icon", "xmark", 18.0, 9.0, 2u8, tint(rgb(k.dim)))
+    }
+}
+
+/// An icon without a ground, in the head of a panel and in the path. Its name shows over it.
+priv fn panel_icon(mut v: ui.View<Msg>, k: Tone, key: str, name: str, icon: str, move msg: Msg, on: bool = false) {
+    let id = v.scope_id().child(key)
+    v.stack(key, ui.Box { w: px(HEAD_ICON), h: px(HEAD_ICON) }) { mut v =>
+        v.button_box("hit", name, .Fill, .Fill, v.style(ui.Style { font: UNSEEN, radius: ROUND_PART, bg: .Some(rgb(k.ground)), hover_bg: .Some(rgb(k.lit(k.ground))), pressed_bg: .Some(rgb(k.lit(k.ground, 1.6))) }), move msg)
+        v.system_symbol("icon", icon, HEAD_ICON, 12.0, 2u8, tint(rgb(if on || v.hover_within(id) { k.ink } else { k.dim })))
+    }
+}
+
+/// At the end of the path: a button for each panel that has something, or could have.
+fn State.panel_buttons(s: State) -> f32 { (if s.can_turn(.Bottom) { PANEL_BUTTON } else { 0.0 }) + if s.can_turn(.Right) { PANEL_BUTTON } else { 0.0 } }
+fn draw_panel_buttons(s: State, mut v: ui.View<Msg>, k: Tone) {
+    for side in [Side.Bottom, Side.Right] {
+        if !s.can_turn(side) { continue }
+        let open = s.stands(side)
+        let name: Text = if side is .Right { if open { .HideRight } else { .ShowRight } } else if open { .HideBottom } else { .ShowBottom }
+        panel_icon(mut v, k, "turn ${panel_name(side)}", tr(s.lang, name), if side is .Right { "sidebar.right" } else { "terminal" }, .TurnPanel { side: .Some(side), by_key: false }, open)
+        v.spacer("after ${panel_name(side)}", px(PANEL_BUTTON - HEAD_ICON), px(1.0))
+    }
+}
+
+// ---- While they are dragged ---------------------------------------------------------------
+
+/// What the panels are dragged by. It lies on the shell between them, and over no more of them than their rims.
+fn draw_gaps(s: State, mut v: ui.View<Msg>, lay: Lay) {
+    let holding = s.panels.held.is_some()
+    for side in [Side.Right, Side.Bottom] {
+        let at = lay.grip(side)
+        if at.w <= 0.0 { continue }
+        let what = Handle.Gap { side }
+        let (w, h): (f32, f32) = if side is .Right { (MARK_WIDE, std.num.min<f32>(MARK_LONG, at.h)) } else { (std.num.min<f32>(MARK_LONG, at.w), MARK_WIDE) }
+        placed(mut v, "gap ${panel_name(side)}", s.side_w(), at) { mut v => gap_part(s, mut v, "hit", at, what, holding, w, h) }
+    }
+    if lay.corner() is .Some(at) { placed(mut v, "corner", s.side_w(), at) { mut v => gap_part(s, mut v, "hit", at, .Corner, holding, CORNER_DOT, CORNER_DOT) } }
+}
+/// How bright the mark of a gap is: not at all, under the pointer, or in the hand.
+priv fn State.lit(s: State, what: Handle) -> Option<f32> {
+    if s.panels.held is .Some(g) { return if g.what == what { .Some(MARK_HELD) } else { .None } }
+    if s.panels.over == .Some(what) { .Some(MARK_OVER) } else { .None }
+}
+priv fn gap_part(s: State, mut v: ui.View<Msg>, key: str, at: ui.Rect, what: Handle, holding: bool, w: f32, h: f32) {
+    let over = s.panels.over == .Some(what)
+    v.stack(key, ui.Box { w: px(at.w), h: px(at.h) }) { mut v =>
+        v.rect("ground", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(0, 0.0)) }) })
+        v.on_input { move e => hold_input(move e, what, holding, over) }
+        if w > 0.0 { if s.lit(what) is .Some(a) {
+            v.col("middle", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.rect("mark", ui.Box { w: px(w), h: px(h), style: v.style(ui.Style { bg: .Some(rgb(s.ink(), a)), corners: .Capsule, blocks_input: false, fade_enter: true, transition: .Curve(QUICK) }) }) }
+        } }
+    }
+}
+
+/// Where what is in the hand would land, over everything.
+fn draw_lit(s: State, mut v: ui.View<Msg>) {
+    let .Some(to) = s.lit_place() else { return }
+    // From one place to another it glides.
+    let at = ui.Rect { x: v.spring("lit x", to.x, ui.motion.GLIDE), y: v.spring("lit y", to.y, ui.motion.GLIDE), w: std.num.max<f32>(v.spring("lit w", to.w, ui.motion.GLIDE), 1.0), h: std.num.max<f32>(v.spring("lit h", to.h, ui.motion.GLIDE), 1.0) }
+    placed(mut v, "lit", s.side_w(), at) { mut v =>
+        v.rect("area", ui.Box { w: px(at.w), h: px(at.h), style: v.style(ui.Style { bg: .Some(rgb(BLUE, 0.1)), border_w: 1.5, border: .Some(rgb(BLUE, 0.9)), radius: ROUND, squircle: true, blocks_input: false, fade_enter: true, transition: .Curve(QUICK) }) })
+    }
+}
+
+/// The tab in the hand, or on its way to its row after it was let go.
+fn draw_hand(s: State, mut v: ui.View<Msg>, k: Tone, lay: Lay) {
+    let tab: Tab = .Preview
+    let at = Spot { x: 0.0, y: 0.0 }
+    if s.panels.held is .Some(g) {
+        let .Some(t) = s.held_tab() else { return }
+        tab = t
+        at = Spot { x: g.now.x - g.off.x, y: g.now.y - g.off.y }
+    } else if s.panels.landing is .Some(l) {
+        tab = l.tab
+        at = l.from
+    } else { return }
+    let side = s.side_of(tab)
+    let w: f32 = 0.0
+    for t in s.tab_row(side, lay.at(side)) {
+        if t.tab != tab { continue }
+        w = t.w
+        if s.panels.landing is .Some(l) { let to = tab_rect(lay.at(side), t); let p = way(l.since, s.pane.now); at = Spot { x: at.x + (to.x - at.x) * p, y: at.y + (to.y - at.y) * p } }
+    }
+    if w <= 0.0 { return }
+    placed(mut v, "hand", s.side_w(), ui.Rect { x: std.num.max<f32>(at.x, s.side_w()), y: std.num.max<f32>(at.y, EDGE), w, h: TAB_H }) { mut v =>
+        v.stack("card", ui.Box { w: px(w), h: px(TAB_H), style: held_style(mut v, k, 0.95) }) { mut v => tab_face(s, mut v, k, tab, w, true, .None) }
+    }
+}

@@ -1,0 +1,294 @@
+/// The API: what plugins ask Strays for, and what Strays tells them. JSON-RPC 2.0, one message in a line. All of it is
+/// in `docs/PLUGINS.md`. Nothing here starts, reads or writes anything: it changes the state, as a message does.
+namespace strays
+
+/// Where people are, as every plugin knows it.
+@derive(Eq, std.Json)
+pub struct Context {
+    /// The folder on screen, or "" for all files.
+    pub folder: str = ""
+    /// The project it lies in, or "".
+    pub project: str = ""
+    pub space: str = ""
+    /// The file under the cursor, and those that are picked.
+    pub file: str = ""
+    pub picked: Vec<str> = []
+    /// Which of the things that plugins look for lie here or in a folder around it, such as `.git`.
+    pub marks: Vec<str> = []
+    pub light: bool = false
+    pub language: str = "en"
+    pub bar: BarNow = BarNow {}
+}
+/// How people see the files: `grid`, `list` or `files` for the tree of a project, or the plugin whose view is on. Then the
+/// order, and whether only photos, video and sound show.
+@derive(Eq, std.Json)
+pub struct BarNow { pub view: str = "grid", pub sort: str = "newest", pub media: bool = false }
+/// `options` is what people chose about this plugin.
+@derive(std.Json) pub struct Hello { pub api: u64, pub context: Context, pub options: Vec<Chosen> = [] }
+@derive(std.Json) pub struct OptionsNow { pub options: Vec<Chosen> }
+/// Its buttons over the files, and what it wants left out there.
+@derive(std.Json) priv struct BarSet { items: Vec<BarItem> = [], hide: Vec<str> = [] }
+@derive(std.Json) priv struct BarChoose { view: str = "", sort: str = "", media: Option<bool> = .None }
+/// The shell in one of its terminals went to another folder, by what someone typed there.
+@derive(std.Json) pub struct Moved { pub page: str, pub folder: str, pub from: str }
+/// `bring` is a page that comes along: it belongs to that folder from then on, and stays in front.
+@derive(std.Json) priv struct OpenFolder { path: str, bring: str = "" }
+@derive(std.Json) priv struct OnePath { path: str }
+/// A row for the sidebar. `mark` puts the dot on it.
+@derive(std.Json) priv struct AsideIn { id: str, title: str, icon: str = "", folder: str = "", mark: bool = false }
+@derive(std.Json) priv struct AsidesIn { rows: Vec<AsideIn> }
+
+/// What is on a page: `code`, `tree` or `fields`, see `page.blood`.
+@derive(std.Json) priv struct PageSet { id: str, code: Option<CodeSheet> = .None, tree: Option<TreeSheet> = .None, fields: Option<FieldSheet> = .None }
+@derive(std.Json) priv struct PageFill { id: str, rows: Vec<FieldRow> }
+@derive(std.Json) priv struct PageShow { id: str, line: u64 = 0 }
+@derive(std.Json) priv struct PageSize { id: str, size: f64 = 0.0, files: str = "" }
+@derive(std.Json) priv struct FileAsk { path: str, line: u64 = 0 }
+
+/// The orders, by the names that plugins use.
+priv const ORDERS: [(str, Sort); 4] = [("newest", .Newest), ("oldest", .Oldest), ("largest", .Largest), ("name", .Name)]
+priv fn State.bar_now(s: State) -> BarNow {
+    let parts = s.view_parts()
+    let part = parts[std.num.min<u64>(s.view_on(), parts.len() - 1)].clone()
+    let out = BarNow { view: if !part.plugin.is_empty() { part.plugin.clone() } else if !s.project().is_empty() { "files" } else if s.list { "list" } else { "grid" }, media: s.query.media }
+    for (name, sort) in ORDERS { if sort == s.query.sort { out.sort = name.clone() } }
+    out
+}
+
+/// More than a menu acts on. The rest would only make the message long.
+priv const PICKED_MOST: u64 = 200
+
+pub fn State.context(s: State) -> Context {
+    let out = Context { marks: s.marks_here.clone(), folder: if s.in_trash() { "" } else { s.query.folder.clone() }, project: s.project(), space: s.space_name(s.space), file: s.cursor.clone(), light: s.tone().light, language: if s.lang == .Es { "es" } else { "en" }, bar: s.bar_now() }
+    for p in s.picked.items_view() { if out.picked.len() < PICKED_MOST { out.picked.push(p.clone()) } }
+    out
+}
+/// Tells the plugins that run when any of that changed. Once each turn of the loop.
+pub fn State.tend_links(mut s: State) {
+    if s.links.is_empty() { return }
+    let now = s.context()
+    if now == s.told_of { return }
+    let text = std.json.encode(now)
+    s.told_of = move now
+    for i in 0..s.links.len() { s.tell_link(i, "context.changed", text) }
+}
+
+/// The word in `may` that a plugin needs for this, or "" for what all of them can ask.
+priv fn need_of(what: str) -> str {
+    if what.starts_with("navigate.") { return "navigate" }
+    if what.starts_with("side.") { return "side" }
+    if what.starts_with("bar.") { return "bar" }
+    if what.starts_with("page.") || what.starts_with("panel.") { return "pages" }
+    if what.starts_with("files.") { return "open" }
+    if what == "changes.set" { return "changes.write" }
+    if what.starts_with("changes.") { return "changes.read" }
+    ""
+}
+
+/// One message from a plugin.
+pub fn State.called(mut s: State, no: u64, line: [u8]) {
+    let .Some(i) = s.link(no) else { return }
+    let read = try jsonrpc.parse_message_bytes(line)
+    let out = std.bytes.Bytes.new()
+    match read {
+        .Err(e) => jsonrpc.encode_error_into(.Null, jsonrpc.RpcError { code: e.code, message: e.message.clone(), data: .None }, mut out)
+        .Ok(.Request { request }) => {
+            s.calling = request.id.as_i64()
+            let done = try s.call(i, request.method, request.params ?? "{}")
+            s.calling = .None
+            match done {
+                // Somebody else has to say, so the answer comes later.
+                .Ok(raw) => if !raw.is_empty() { let _ = try jsonrpc.encode_result_raw_into(request.id, raw, mut out) }
+                .Err(e) => jsonrpc.encode_error_into(request.id, e, mut out)
+            }
+        }
+        // Nobody waits for an answer, but whoever writes a plugin wants to know why nothing happened.
+        .Ok(.Notification { notification }) => {
+            let done = try s.call(i, notification.method, notification.params ?? "{}")
+            if done is .Err(e) { jsonrpc.encode_error_into(.Null, e, mut out) }
+        }
+        .Ok(.Response { response }) => { let id = s.links[i].id.clone(); if response.id.as_i64() is .Some(asked) { if !s.form_done(id, asked, if response.outcome is .Result { raw } { .Some(raw.clone()) } else { .None }) && !s.told_before(id, asked, if response.outcome is .Result { raw } { .Some(raw.clone()) } else { .None }) { s.answered(id, asked, if response.outcome is .Result { raw } { raw.trim() == "true" } else { false }) } } }
+    }
+    if out.is_empty() { return }
+    if s.link(no) is .Some(i) { s.send_link(i, out.view_of()) }
+}
+
+priv fn refuse(why: str) -> jsonrpc.RpcError { jsonrpc.RpcError { code: -32000, message: why.clone(), data: .None } }
+priv fn params_of<T: std.Json>(raw: str) -> T fails { jsonrpc.RpcError } {
+    let read = try std.json.decode<T>(raw)
+    match move read { .Ok(x) => x, .Err(e) => fail jsonrpc.RpcError.invalid_params(e.format()) }
+}
+
+/// Does it, and answers in JSON.
+priv fn State.call(mut s: State, i: u64, what: str, raw: str) -> str fails { jsonrpc.RpcError } {
+    let id = s.links[i].id.clone()
+    let need = need_of(what)
+    if !need.is_empty() {
+        let may = if s.plugin(id) is .Some(p) { s.plugins[p].may.contains(need) } else { false }
+        if !may { fail refuse("$what needs \"$need\" in the \"may\" of plugin.json") }
+    }
+    if what == "context.get" { return std.json.encode(s.context()) }
+    if what == "navigate.open" {
+        let to = params_of<OpenFolder>(raw)?
+        if !s.was_asked(i) { fail refuse("nobody did anything that asks for it") }
+        let folder = std.path.normalize(to.path)
+        if !s.shows_folder(folder) { fail refuse("not a folder of this space") }
+        if to.bring.is_empty() { if s.query.folder != folder { enter_folder(mut s, folder) }; return "null" }
+        let .Some(at) = s.page(id, to.bring) else { fail refuse("no such page") }
+        s.go_along(at, folder)
+        return "null"
+    }
+    if what == "navigate.reveal" {
+        let to = params_of<OnePath>(raw)?
+        if !s.was_asked(i) { fail refuse("nobody did anything that asks for it") }
+        if s.lib.find(to.path) is .None { fail refuse("not a file of this space") }
+        s.todo.push(.InStrays { path: to.path.clone(), dir: "" })
+        return "null"
+    }
+    if what == "side.set" {
+        let to = params_of<AsidesIn>(raw)?
+        if to.rows.len() > ASIDES_MOST { fail refuse("more than $ASIDES_MOST rows") }
+        for r in to.rows { if r.id.is_empty() || plain(r.title).is_empty() { fail refuse("a row needs an id and a title") } }
+        // All of them each time, so a plugin has nothing to keep count of.
+        s.asides.retain { a => a.plugin != id }
+        for r in to.rows {
+            if s.aside(id, r.id).is_some() { continue }
+            s.asides.push(Aside { plugin: id.clone(), id: r.id.clone(), title: plain(r.title), icon: plain(r.icon), folder: r.folder.clone(), mark: r.mark })
+        }
+        return "null"
+    }
+    if what == "bar.set" {
+        let to = params_of<BarSet>(raw)?
+        if to.items.len() > ITEMS_MOST { fail refuse("more than $ITEMS_MOST buttons") }
+        for it in mut to.items { it.title = plain(it.title); it.icon = plain(it.icon); if it.id.is_empty() || it.title.is_empty() || it.icon.is_empty() { fail refuse("a button needs an id, a title and an icon") } }
+        for part in to.hide { if !one_of(BAR_PARTS, part) { fail refuse("only ${std.text.join([p.clone() for p in BAR_PARTS], ", ")} can be left out") } }
+        s.wishes.retain { w => w.plugin != id }
+        if !to.items.is_empty() || !to.hide.is_empty() { s.wishes.push(BarWish { plugin: id.clone(), items: to.items.clone(), hide: to.hide.clone() }) }
+        return "null"
+    }
+    if what == "bar.choose" {
+        let to = params_of<BarChoose>(raw)?
+        if !s.was_asked(i) { fail refuse("nobody did anything that asks for it") }
+        let order: Option<Sort> = .None
+        for (name, sort) in ORDERS { if name == to.sort { order = .Some(sort) } }
+        if !to.sort.is_empty() && order.is_none() { fail refuse("an order is newest, oldest, largest or name") }
+        if !to.view.is_empty() {
+            let at: Option<u64> = .None
+            let parts = s.view_parts()
+            for n in 0..parts.len() { if !parts[n].plugin.is_empty() && parts[n].plugin == to.view { at = .Some(n) } }
+            if to.view == "files" || (to.view == "grid" && s.project().is_empty()) { at = .Some(0) }
+            if to.view == "list" && s.project().is_empty() { at = .Some(1) }
+            // Large files stay a grid or a list: `files` only means those of a project, or no view of a plugin.
+            if to.view == "files" && s.project().is_empty() { s.see_files() } else if at is .Some(n) { s.pick_view(n) } else { fail refuse("there is no view \"${to.view}\" here") }
+        }
+        if order is .Some(sort) { s.sort_by(sort) }
+        if to.media is .Some(on) { s.only_media(s.spaces[s.space].id, on) }
+        return "null"
+    }
+    if what == "changes.set" {
+        let done = try s.set_changes(id, raw)
+        match done { .Ok(true) => {}, .Ok(false) => fail refuse("more than $CHANGES_MOST files"), .Err(e) => fail jsonrpc.RpcError.invalid_params(e.format()) }
+        return "null"
+    }
+    if what == "changes.of" {
+        let .Some(no) = s.calling else { fail refuse("this has an answer, so it needs an id that is a number") }
+        let done = try s.ask_before(i, no, raw)
+        return match move done { .Ok(now) => now, .Err(e) => fail jsonrpc.RpcError.invalid_params(e.format()) }
+    }
+    if what == "page.open" {
+        let to = params_of<PageAsk>(raw)?
+        if to.id.is_empty() { fail refuse("a page needs an id") }
+        // Only what people did brings something to the front.
+        if !s.was_asked(i) { fail refuse("nobody did anything that asks for it") }
+        if s.pane_dir().is_empty() { fail refuse("no folder is open") }
+        s.open_page(id, to)
+        return "null"
+    }
+    if what == "page.set" {
+        let to = params_of<PageSet>(raw)?
+        let .Some(at) = s.find_page(id, to.id) else { fail refuse("no such page") }
+        if to.code is .Some(code) {
+            if !code.is_whole() { fail refuse("the colors or the lines do not fit the text") }
+            s.pages[at].code = code.clone()
+            s.pages[at].what = .Code
+        } else if to.tree is .Some(tree) {
+            if tree.rows.len() > ROWS_MOST { fail refuse("more than $ROWS_MOST rows") }
+            s.pages[at].tree = tree.clone()
+            s.pages[at].what = .Tree
+            s.pages[at].scroll = std.num.min<f32>(s.pages[at].scroll, s.page_most(at))
+        } else if to.fields is .Some(fields) {
+            if fields.rows.len() > FIELDS_MOST { fail refuse("more than $FIELDS_MOST rows") }
+            s.pages[at].fields = fields.clone()
+            s.pages[at].what = .Fields
+            s.pages[at].scroll = std.num.min<f32>(s.pages[at].scroll, s.page_most(at))
+        } else { fail refuse("a page shows \"code\", \"tree\" or \"fields\"") }
+        s.pages[at].rev += 1
+        return "null"
+    }
+    if what == "page.fill" {
+        let to = params_of<PageFill>(raw)?
+        let .Some(at) = s.find_page(id, to.id) else { fail refuse("no such page") }
+        if to.rows.len() > FIELDS_MOST { fail refuse("more than $FIELDS_MOST rows") }
+        // It only answers what people pasted: a form does not open by itself.
+        if s.pages[at].form.is_none() || !s.was_asked(i) { fail refuse("nobody did anything that asks for it") }
+        s.fill_form(at, to.rows)
+        return "null"
+    }
+    if what == "page.show" {
+        let to = params_of<PageShow>(raw)?
+        let .Some(at) = s.find_page(id, to.id) else { fail refuse("no such page") }
+        if !s.was_asked(i) { fail refuse("nobody did anything that asks for it") }
+        s.open_page(id, PageAsk { id: to.id.clone(), line: to.line, glance: s.pages[at].glance })
+        return "null"
+    }
+    if what == "page.close" {
+        let to = params_of<PageShow>(raw)?
+        let .Some(at) = s.find_page(id, to.id) else { fail refuse("no such page") }
+        s.close_page(s.pages[at].no, false)
+        return "null"
+    }
+    if what == "panel.size" {
+        let to = params_of<PageSize>(raw)?
+        let .Some(at) = s.find_page(id, to.id) else { fail refuse("no such page") }
+        if !(to.size >= 0.0 && to.size <= 4000.0) { fail refuse("a size is a part of the window up to 1, or points") }
+        let from = s.lay()
+        s.pages[at].size = to.size.to_f32()
+        if !to.files.is_empty() { s.pages[at].thin = to.files == "thin" }
+        s.glide_from(from)
+        return "null"
+    }
+    if what == "files.open" {
+        let to = params_of<FileAsk>(raw)?
+        if !s.was_asked(i) { fail refuse("nobody did anything that asks for it") }
+        let path = std.path.normalize(to.path)
+        let folder = std.path.parent(path) ?? ""
+        if !s.shows_folder(folder) { fail refuse("not a file of this space") }
+        s.open_file(path, to.line, false)
+        return "null"
+    }
+    fail jsonrpc.RpcError.method_not_found_name(what)
+}
+
+// ---- From a terminal ----------------------------------------------------------------------
+
+/// Why something in a terminal did not get what it asked for.
+pub struct NotAllowed { pub why: str }
+
+/// `stray go`, `stray open` and `stray context`, for whatever runs in one of the terminals. It may do what the plugin of that
+/// terminal may, and moves people only while they look at it: what works on in the background leaves them where they are.
+pub fn State.terminal_asked(mut s: State, pid: i32, word: str, to: str, line: u64) -> str fails { NotAllowed } {
+    let at: Option<u64> = .None
+    for i in 0..s.sessions.len() { if s.sessions[i].pid == pid && s.sessions[i].alive() { at = .Some(i) } }
+    let .Some(i) = at else { fail NotAllowed { why: "this terminal is not one of Strays" } }
+    let .Some(p) = s.plugin(s.sessions[i].plugin.id) else { fail NotAllowed { why: "this plugin is turned off" } }
+    if word == "context" { return std.json.encode(s.context()) }
+    let need = if word == "go" { "navigate" } else if word == "open" { "open" } else { "" }
+    if need.is_empty() { fail NotAllowed { why: "there is no \"$word\"" } }
+    if !s.plugins[p].may.contains(need) { fail NotAllowed { why: "${s.plugins[p].name} needs \"$need\" in the \"may\" of its plugin.json" } }
+    if s.viewing || s.run_in(s.home_side(s.sessions[i].plugin)) != .Some(i) { fail NotAllowed { why: "this terminal is not on screen" } }
+    let path = std.path.normalize(to)
+    let folder = if word == "go" { path.clone() } else { std.path.parent(path) ?? "" }
+    if !s.shows_folder(folder) { fail NotAllowed { why: "Strays does not show this folder. Open it there first" } }
+    if word == "go" { if s.query.folder != folder { enter_folder(mut s, folder) } } else { s.open_file(path, line, false) }
+    ""
+}

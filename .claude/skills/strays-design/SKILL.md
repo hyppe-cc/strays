@@ -78,6 +78,7 @@ If nothing there fits, first try the nearest one. Only then add a name, with a c
 
 - Times are in `docs/DESIGN.md`, under Movement; springs in `ui/motion.blood`. No bounce, nothing over 0.3 s, and nobody waits for it.
 - Going to another place slides the way the places lie. What changes size opens, and its neighbours glide to make room: nothing jumps.
+- What opens from a thing grows out of it and goes back into it, as a picture does from its tile. A native view on a moving panel moves in the same frame.
 - With Reduce Motion only fades stay.
 
 ## Native controls

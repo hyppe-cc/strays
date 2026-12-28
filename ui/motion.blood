@@ -10,21 +10,111 @@ const SOFT: ui.motion.Spring = ui.motion.SNAP.enter
 /// Answers to the pointer.
 const QUICK: ui.motion.Spring = ui.motion.INSTANT.enter
 
+/// The same for the zoom between a tile and the viewer.
+const ZOOM_NS: u64 = 240_000_000
+
+/// A picture on its way from its tile to the viewer, or back.
+pub struct Flight {
+    pub path: str
+    /// How far it was when it set out: 0 is the tile, and 1 the viewer.
+    pub from: f32
+    pub since: u64 = 0
+    /// Until the next turn nobody knows what time it is.
+    pub fresh: bool = true
+}
+/// What the viewer shows of a picture: the window it is seen through, and how large all of it is behind that, in points of the window.
+@derive(Copy) pub struct Lens { pub at: ui.Rect, pub w: f32, pub h: f32, pub round: f32 = 0.0, pub shows: f32 = 1.0 }
+
 /// The viewer comes in over the files. They stay under it until it covers them.
+/// With less motion it fades, and otherwise its picture grows out of the tile.
 fn fade_in(mut s: State) {
+    let from = s.turned_back()
     s.opening = !s.alone
     s.closing = false
+    s.flight = if s.alone || s.calm { .None } else { .Some(Flight { path: s.cursor.clone(), from }) }
 }
 
 /// The viewer goes. It is only a picture from now on: the files under it take the clicks and the keys at once.
 /// A tile that was half out of view is whole when it comes back into sight.
 fn fade_out(mut s: State) {
     if !s.viewing { return }
+    let from = s.flown()
     s.viewing = false
     s.opening = false
     s.closing = true
     s.scroll = s.grid().reveal(s.cursor_at, s.scroll)
+    s.flight = if s.alone || s.calm { .None } else { .Some(Flight { path: s.cursor.clone(), from }) }
 }
 
-/// Whether the viewer is drawn: while it is open, and while it fades out.
-pub fn State.in_sight(s: State) -> bool { (s.viewing || s.closing) && s.cursor_at < s.shown.len() }
+/// It was on its way back to its tile, and is wanted again: it goes on from there.
+priv fn State.turned_back(s: State) -> f32 {
+    let .Some(f) = s.flight else { return 0.0 }
+    if f.path == s.cursor { if s.closing { s.flown() } else { f.from } } else { 0.0 }
+}
+/// Another file, or the same once more. Called before it is not closing any more.
+fn State.hold_flight(mut s: State) {
+    if !s.closing || s.flight.is_none() { return }
+    s.flight = .Some(Flight { path: s.cursor.clone(), from: s.flown() })
+}
+/// How far the picture is: 0 on its tile, and 1 in the viewer.
+pub fn State.flown(s: State) -> f32 {
+    let .Some(f) = s.flight else { return 1.0 }
+    // The arrows went on to another one, which has no way to go.
+    if f.path != s.cursor { return 1.0 }
+    let t = if f.fresh { 0.0 } else { way(f.since, s.pane.now, ZOOM_NS) }
+    let to: f32 = if s.closing { 0.0 } else { 1.0 }
+    f.from + (to - f.from) * t
+}
+pub fn State.flies(s: State) -> bool { if s.flight is .Some(f) { f.path == s.cursor && (s.viewing || s.closing) } else { false } }
+/// Starts it, and ends it when it is there. Answers whether anything of it changed on screen.
+fn State.tend_flight(mut s: State) -> bool {
+    let .Some(f) = s.flight else { return false }
+    let (since, fresh, path, from) = (f.since, f.fresh, f.path.clone(), f.from)
+    if s.flies() {
+        if fresh { s.flight = .Some(Flight { path, from, since: s.pane.now, fresh: false }); return true }
+        if way(since, s.pane.now, ZOOM_NS) < 1.0 { return true }
+    }
+    s.flight = .None
+    s.opening = false
+    s.closing = false
+    true
+}
+
+/// Where the picture of a file is among the files, or none when it is not in sight.
+pub fn State.tile_rect(s: State, i: u64) -> Option<ui.Rect> {
+    if s.alone || s.in_tree() || s.viewed().is_some() || i >= s.shown.len() { return .None }
+    let g = s.grid()
+    let (x, y) = (g.left + (i % g.cols).to_f32() * (g.tile + g.gap), g.top + g.line(i) - g.clamp(s.scroll))
+    if y + g.tall <= g.top || y >= g.top + g.view_h { return .None }
+    if s.list { return .Some(ui.Rect { x: x + 10.0 + if s.selecting { CHECK + 12.0 } else { 0.0 }, y: y + (g.tall - LIST_PIC) / 2.0, w: LIST_PIC, h: LIST_PIC }) }
+    .Some(ui.Rect { x, y, w: g.tile, h: g.tile })
+}
+/// How a picture of this shape shows now. A tile shows its middle, cut to a square, and on the way the cut opens up.
+pub fn State.lens(s: State, own_w: f32, own_h: f32) -> Lens {
+    let stage = s.stage()
+    let (w, h) = s.room()
+    let base = fit_in(own_w, own_h, w, h)
+    if !s.flies() || base.w <= 0.0 || base.h <= 0.0 { return Lens { at: stage, w: base.w, h: base.h } }
+    let p = s.flown()
+    // A picture that was zoomed goes back from what it had grown to.
+    let (all_w, all_h) = (base.w * s.zoom, base.h * s.zoom)
+    let (cx, cy) = (stage.x + stage.w / 2.0 + s.pan.x, stage.y + stage.h / 2.0 + s.pan.y)
+    let tile = s.tile_rect(s.cursor_at)
+    // Without a tile in sight it only comes a little nearer.
+    let a = tile ?? ui.Rect { x: cx - all_w * 0.46, y: cy - all_h * 0.46, w: all_w * 0.92, h: all_h * 0.92 }
+    let at = ui.Rect { x: a.x + (cx - all_w / 2.0 - a.x) * p, y: a.y + (cy - all_h / 2.0 - a.y) * p, w: a.w + (all_w - a.w) * p, h: a.h + (all_h - a.h) * p }
+    let k = std.num.max<f32>(at.w / all_w, at.h / all_h)
+    let shows: f32 = if tile.is_none() { s.sheer() } else { s.landing_part() }
+    Lens { at, w: all_w * k, h: all_h * k, round: (if s.list { ROUND_PART } else { ROUND_CARD }) * (1.0 - p), shows }
+}
+/// At the end of the way back the tile shows through, so what lies on it does not appear all at once.
+priv fn State.landing_part(s: State) -> f32 { if s.closing { std.num.min<f32>(s.flown() / 0.03, 1.0) } else { 1.0 } }
+/// Its picture is on the way, so its place among the files is empty.
+pub fn State.is_away(s: State, i: u64) -> bool { i == s.cursor_at && s.flies() && s.landing_part() >= 1.0 && s.shape(s.cursor).w > 0.0 }
+/// How much there is of what lies around the picture: a little ahead of it.
+pub fn State.sheer(s: State) -> f32 { std.num.min<f32>(s.flown() * 1.3, 1.0) }
+
+/// Whether the viewer is drawn: while it is open, and while it goes.
+pub fn State.in_sight(s: State) -> bool { (s.viewing || s.closing && s.flown_file()) && s.cursor_at < s.shown.len() }
+/// What is on its way out is still the file under the cursor. After another look at the folder it may not be.
+priv fn State.flown_file(s: State) -> bool { if s.flight is .Some(f) { f.path == s.cursor } else { true } }

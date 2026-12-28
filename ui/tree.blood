@@ -15,12 +15,19 @@ pub struct TreeRow {
     pub faint: bool = false
 }
 
+/// How many projects are kept in mind.
+priv const SEEN_MOST: u64 = 8
+
 /// What the tree knows, and what people unfolded. That is kept while the app runs.
 pub struct Tree {
     pub rows: Vec<TreeRow> = []
+    /// Thin files are rows of names also while people search, one after the other.
+    pub flat: bool = false
     pub unfolded: Set<str> = Set.new()
     /// What the disk said last, folder by folder.
     pub branches: Vec<Branch> = []
+    /// The same of projects seen before, so they are there at once when people come back. The disk is asked again anyway.
+    priv seen: Vec<(str, Vec<Branch>)> = []
     /// The project they are from, and the folder it was last asked for.
     priv of: str = ""
     priv asked: str = ""
@@ -29,7 +36,7 @@ pub struct Tree {
 /// The project on screen, or one that the folder on screen lies in.
 pub fn State.project(s: State) -> str { if s.alone || s.in_trash() || s.query.folder.is_empty() { "" } else { s.lib.project_of(s.query.folder) } }
 /// A search lists what it finds, as anywhere.
-pub fn State.in_tree(s: State) -> bool { s.query.text.is_empty() && !s.project().is_empty() }
+pub fn State.in_tree(s: State) -> bool { (s.query.text.is_empty() || s.tree.flat) && !s.project().is_empty() }
 
 priv fn State.branch(s: State, dir: str) -> Option<u64> {
     for i in 0..s.tree.branches.len() { if s.tree.branches[i].dir == dir { return .Some(i) } }
@@ -69,8 +76,15 @@ fn State.tend_tree(mut s: State) {
     let project = s.project()
     if project != s.tree.of {
         s.lib.drop_asides()
+        let old = std.mem.take(mut s.tree.branches)
+        let was = s.tree.of.clone()
+        s.tree.seen.retain { x => x.0 != was }
+        if !was.is_empty() && !old.is_empty() { s.tree.seen.push((was, move old)) }
+        if s.tree.seen.len() > SEEN_MOST { let _ = try s.tree.seen.remove(0) }
         s.tree.of = project.clone()
-        s.tree.branches.clear()
+        for x in s.tree.seen { if x.0 == project { s.tree.branches = x.1.clone() } }
+        let known = s.tree.branches.clone()
+        s.lib.keep_aside(known)
     }
     if project.is_empty() { s.tree.rows.clear(); s.tree.asked = ""; return }
     if s.tree.asked != s.query.folder {
@@ -83,6 +97,12 @@ fn State.doubt_tree(mut s: State) { s.tree.asked = "" }
 
 /// Lays out the rows, the files and the folders of the tree.
 fn State.lay_tree(mut s: State) {
+    if s.tree.flat {
+        // What the search found.
+        s.subs = []
+        s.tree.rows = [TreeRow { depth: 0, file: .Some(i) } for i in 0..s.shown.len()]
+        return
+    }
     let rows: Vec<TreeRow> = []
     let files: Vec<u32> = []
     let folders: Vec<Sub> = []
@@ -133,11 +153,13 @@ priv fn State.row_of_sub(s: State, folder: u64) -> u64 {
 
 /// The file under a point of the window.
 pub fn State.file_at(s: State, x: f32, y: f32) -> Option<u64> {
+    if s.viewed().is_some() || x < s.cover() { return .None }
     let .Some(i) = s.grid().at(x, y, s.scroll) else { return .None }
     if !s.in_tree() { .Some(i) } else if i < s.tree.rows.len() { s.tree.rows[i].file } else { .None }
 }
 /// The folder there: above the files, or among them in a tree.
 pub fn State.sub_under(s: State, x: f32, y: f32) -> Option<u64> {
+    if s.viewed().is_some() || x < s.cover() { return .None }
     let g = s.grid()
     if !s.in_tree() { return g.folder_at(x, y, s.scroll) }
     let .Some(i) = g.at(x, y, s.scroll) else { return .None }

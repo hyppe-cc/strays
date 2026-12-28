@@ -389,6 +389,12 @@ static NSMutableDictionary<NSNumber *, id> *g_monitors;
 
 static NSPoint g_down;
 static BOOL g_may_drag;
+static NSRect g_places[96];  // where files can be dragged from, and after it where a drag is for the app itself
+static uint64_t g_place_count;
+static BOOL is_own(NSPoint p) {
+    for (uint64_t i = 1; i < g_place_count; i++) if (NSPointInRect(p, g_places[i])) return YES;
+    return NO;
+}
 static BOOL g_on_strip;  // the press was on the empty part of the top strip
 static const double STRIP_H = 52;
 
@@ -427,10 +433,18 @@ int32_t strays_track_clicks(uint64_t host) {
         // macOS moves a window by its top strip before a control there sees the press, the size slider included.
         // So it never does that here, and a drag that starts on the empty part of the strip asks for the move.
         strays_window(host).movable = NO;
-        g_monitors[@(host)] = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskRightMouseDown | NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged | NSEventMaskMagnify | NSEventMaskOtherMouseDown | NSEventMaskSwipe | NSEventMaskKeyDown
+        g_monitors[@(host)] = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskRightMouseDown | NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged | NSEventMaskMouseMoved | NSEventMaskMagnify | NSEventMaskOtherMouseDown | NSEventMaskSwipe | NSEventMaskKeyDown
             handler:^NSEvent *(NSEvent *e) {
                 NSWindow *win = strays_window(host);
                 if (!win || e.window != win) return e;
+                // Over a native view the canvas hears nothing of the mouse, and a floating sidebar would stay.
+                if (e.type == NSEventTypeMouseMoved) {
+                    static BOOL over;
+                    BOOL now = strays_over_native(win, e.locationInWindow);
+                    if (now && !over) strays_post(STRAYS_EV_NEAR, 0, 0, nil);
+                    over = now;
+                    return e;
+                }
                 if (strays_menu_eats(e)) { g_may_drag = g_on_strip = NO; return nil; }
                 if (e.type == NSEventTypeKeyDown) {
                     int n = control_number(e);
@@ -474,7 +488,9 @@ int32_t strays_track_clicks(uint64_t host) {
                 if (p.x < 0 || y < 0 || strays_over_native(win, p)) return e;
                 if (e.type == NSEventTypeLeftMouseDown && !(e.modifierFlags & NSEventModifierFlagControl)) {
                     g_down = p;
-                    g_on_strip = y < STRIP_H;
+                    BOOL main = strays_bar_shown(win);
+                    NSPoint at = NSMakePoint(p.x, y);
+                    g_on_strip = y < STRIP_H && !(main && is_own(at));
                     // A locked window ignores the double-click too. The viewer has buttons there, so not in it.
                     if (g_on_strip && e.clickCount == 2 && strays_bar_shown(win) && p.x > 80) {
                         g_on_strip = NO;
@@ -483,7 +499,7 @@ int32_t strays_track_clicks(uint64_t host) {
                         else if (![act isEqualToString:@"None"]) [win performZoom:nil];
                         return nil;
                     }
-                    g_may_drag = !g_on_strip;
+                    g_may_drag = !g_on_strip && (!main || !g_place_count || NSPointInRect(at, g_places[0]));
                     return e;
                 }
                 strays_post(STRAYS_EV_RIGHT_CLICK, host, place(win, p), nil);
@@ -497,7 +513,8 @@ int32_t strays_track_clicks(uint64_t host) {
 @end
 @implementation StraysDragSource
 - (NSDragOperation)draggingSession:(NSDraggingSession *)s sourceOperationMaskForDraggingContext:(NSDraggingContext)c {
-    NSDragOperation out = NSDragOperationCopy | NSDragOperationGeneric;
+    // Link too: Transporter takes nothing without it. Never Move, so no other app takes a file away.
+    NSDragOperation out = NSDragOperationCopy | NSDragOperationGeneric | NSDragOperationLink;
     return c == NSDraggingContextWithinApplication ? out | NSDragOperationMove : out;
 }
 @end
@@ -521,6 +538,7 @@ static void keep_access(NSURL *url);
 @property NSUInteger plain;  // the rows after these only take folders
 @property BOOL folders;      // nothing but folders is held
 @property NSInteger hot;
+@property BOOL close;        // to the edge at the left, or over the sidebar
 @end
 @implementation StraysDrop
 - (BOOL)isFlipped { return YES; }
@@ -530,8 +548,15 @@ static void keep_access(NSURL *url);
     self.hot = i;
     self.needsDisplay = YES;
 }
+// A floating sidebar comes for what is dropped on it too.
+- (void)near:(BOOL)on {
+    if (on == self.close) return;
+    self.close = on;
+    strays_post(STRAYS_EV_NEAR, on, 0, nil);
+}
 - (NSDragOperation)look:(id<NSDraggingInfo>)info {
     NSPoint p = [self convertPoint:info.draggingLocation fromView:nil];
+    [self near:p.x <= (self.close ? 232 : 8)];
     NSInteger at = -1;
     for (NSUInteger i = 0; i < (self.folders ? self.rows.count : MIN(self.plain, self.rows.count)); i++) if (NSPointInRect(p, self.rows[i].rectValue)) { at = (NSInteger)i; break; }
     NSDragOperation can = info.draggingSourceOperationMask;
@@ -547,8 +572,8 @@ static void keep_access(NSURL *url);
     return [self look:info];
 }
 - (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)info { return [self look:info]; }
-- (void)draggingExited:(id<NSDraggingInfo>)info { [self light:-1]; }
-- (void)draggingEnded:(id<NSDraggingInfo>)info { [self light:-1]; }
+- (void)draggingExited:(id<NSDraggingInfo>)info { [self light:-1]; [self near:NO]; }
+- (void)draggingEnded:(id<NSDraggingInfo>)info { [self light:-1]; [self near:NO]; }
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)info {
     if ([self look:info] == NSDragOperationNone) return NO;
     NSArray<NSURL *> *files = dropped_files(info);
@@ -641,6 +666,11 @@ uint64_t strays_ask_name(const uint8_t *title, uint64_t title_len, const uint8_t
     }
 }
 
+void strays_drag_places(const float *spans, uint64_t len) {
+    g_place_count = MIN(len / 4, sizeof g_places / sizeof *g_places);
+    for (uint64_t i = 0; i < g_place_count; i++) g_places[i] = NSMakeRect(spans[i * 4], spans[i * 4 + 1], spans[i * 4 + 2], spans[i * 4 + 3]);
+}
+
 int32_t strays_drag(uint64_t host, const uint8_t *paths, uint64_t len) {
     @autoreleasepool {
         static StraysDragSource *source;
@@ -655,6 +685,7 @@ int32_t strays_drag(uint64_t host, const uint8_t *paths, uint64_t len) {
                 eventNumber:0 clickCount:1 pressure:1];
         NSMutableArray *items = [NSMutableArray array];
         for (NSURL *u in urls(paths, len)) {
+            if (access(u.fileSystemRepresentation, F_OK)) continue;  // a row can be of a file that is gone
             NSDraggingItem *it = [[NSDraggingItem alloc] initWithPasteboardWriter:u];
             NSImage *icon = [NSWorkspace.sharedWorkspace iconForFile:u.path];
             double off = 4.0 * MIN(items.count, 4u);
@@ -679,6 +710,7 @@ static atomic_int g_moving;  // files being moved right now
 @end
 @implementation StraysAppDelegate
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
+    if (!strays_tty_leave()) return NSTerminateCancel;
     if (!atomic_load(&g_moving)) return NSTerminateNow;
     // A file is on its way to another disk: leave once it has arrived whole.
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -985,6 +1017,8 @@ static NSString *real_home(void) {
     struct passwd *pw = getpwuid(getuid());
     return pw && pw->pw_dir ? @(pw->pw_dir) : NSHomeDirectory();
 }
+
+uint64_t strays_resources(uint8_t *out, uint64_t cap) { @autoreleasepool { return give(NSBundle.mainBundle.resourcePath, out, cap); } }
 
 uint64_t strays_home(uint8_t *out, uint64_t cap) { @autoreleasepool { return give(real_home(), out, cap); } }
 

@@ -1,0 +1,18 @@
+/// Strays opens the shells by itself, as plugin.json asks. This is only what they do beyond that.
+namespace strays_terminal
+
+/// A shell went from one folder to another.
+@derive(std.Json) priv struct Moved { page: str, folder: str }
+/// Shows a folder, and the page that comes along.
+@derive(std.Json) priv struct Open { path: str, bring: str }
+
+pub fn main() fails { std.sys.IoError, jsonrpc.Error } {
+    provide { std.sys.Host } {
+        let strays = strays_kit.Strays.new()
+        while strays.next()? is .Some(said) {
+            if said.what != "terminal.moved" { continue }
+            let read = try said.read<Moved>()
+            if read is .Ok(m) { strays.tell("navigate.open", Open { path: m.folder.clone(), bring: m.page.clone() })? }
+        }
+    }
+}

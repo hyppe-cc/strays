@@ -7,6 +7,13 @@ priv const TREE_ARROW: f32 = 14.0
 priv const TREE_ICON: f32 = 18.0
 /// A name a few levels in, with what is before it.
 priv const TREE_LEAST: f32 = 250.0
+/// Less than this has room for names only, and they start less far in.
+priv const TREE_NAMES: f32 = 400.0
+priv const TREE_IN_THIN: f32 = 12.0
+priv const MARK_W: f32 = 14.0
+/// Whether a row keeps room for a letter. With nothing else beside the name only those that have one do.
+fn State.has_mark(s: State, path: str, g: Grid) -> bool { s.knows_changes() && (g.tile >= TREE_NAMES || s.change(path).is_some()) }
+fn step_in(g: Grid) -> f32 { if g.tile < TREE_NAMES { TREE_IN_THIN } else { TREE_IN } }
 
 fn draw_twig(s: State, mut v: ui.View<Msg>, k: Tone, i: u64, g: Grid) {
     let row = s.tree.rows[i]
@@ -22,9 +29,9 @@ priv fn draw_twig_folder(s: State, mut v: ui.View<Msg>, k: Tone, i: u64, f: u64,
     let back = if on { picked_back(k) } else { rgb(k.ground) }
     v.stack_ix(i, ui.Box { w: px(g.tile), h: px(g.tall) }) { mut v =>
         v.button_box("hit", name, .Fill, .Fill, v.style(ui.Style { font: UNSEEN, radius: ROUND_PART, bg: .Some(back), hover_bg: .Some(if on { back } else { rgb(k.lit(k.ground)) }), pressed_bg: .Some(if on { back } else { rgb(k.lit(k.ground, 1.6)) }) }), .Unfold { path: path.clone() })
-        v.row("face", ui.Box { h: .Fill, gap: 6.0, align: .Center, pad: tree_pad(s, row) }) { mut v =>
+        v.row("face", ui.Box { h: .Fill, gap: 6.0, align: .Center, pad: tree_pad(row, g) }) { mut v =>
             v.system_symbol("arrow", if row.open { "chevron.down" } else { "chevron.right" }, TREE_ARROW, 9.0, 2u8, tint(rgb(if on { k.ink } else { k.dim })))
-            draw_twig_name(mut v, k, path, name, row, on, g)
+            draw_twig_name(s, mut v, k, path, name, row, on, g)
         }
     }
 }
@@ -34,24 +41,33 @@ priv fn draw_twig_file(s: State, mut v: ui.View<Msg>, k: Tone, i: u64, f: u64, g
     let ix = s.shown[f].to_u64()
     let path = s.lib.path_of(ix)
     let picked = s.picked.contains(path)
-    let back = if picked { picked_back(k) } else if s.over == .Some(f) { rgb(k.lit(k.ground)) } else { rgb(k.ground) }
+    // The one that is open beside the files is lit too.
+    let open = if s.file_page() is .Some(p) { s.pages[p].path == path } else { false }
+    let back = if picked { picked_back(k) } else if open { rgb(k.card) } else if s.over == .Some(f) { rgb(k.lit(k.ground)) } else { rgb(k.ground) }
     let dim = v.style(ui.Style { color: .Some(rgb(if picked { k.ink } else { k.dim }, if picked { 0.85 } else { 1.0 })), font: NOTE })
-    v.row_ix(i, ui.Box { w: px(g.tile), h: px(g.tall), gap: 6.0, align: .Center, pad: tree_pad(s, row), style: v.style(ui.Style { bg: .Some(back), radius: ROUND_PART }) }) { mut v =>
+    v.row_ix(i, ui.Box { w: px(g.tile), h: px(g.tall), gap: 6.0, align: .Center, pad: tree_pad(row, g), style: v.style(ui.Style { bg: .Some(back), radius: ROUND_PART }) }) { mut v =>
         if s.selecting { draw_check(mut v, picked) } else { v.spacer("no arrow", px(TREE_ARROW), px(1.0)) }
-        draw_twig_name(mut v, k, path, s.lib.files[ix].name, row, picked, g)
+        draw_twig_name(s, mut v, k, path, s.lib.files[ix].name, row, picked, g)
         if columns(g.tile, TREE_LEAST).1 { v.text_box("date", when_text(s.lang, s.lib.files[ix].modified, s.now, s.zones), px(DATE_W), .Hug, dim) }
-        v.text_box("size", s.size_label(ix), px(SIZE_W), .Hug, dim)
+        if g.tile >= TREE_NAMES { v.text_box("size", s.size_label(ix), px(SIZE_W), .Hug, dim) }
+        // A column of its own, so what stands before it stays in line.
+        if s.has_mark(path, g) {
+            let c = s.change(path) ?? Change { path: "" }
+            v.text_box("mark", c.mark, px(MARK_W), .Hug, v.style(ui.Style { color: .Some(rgb(if picked { k.ink } else { k.tone_of(c.tone) })), font: NOTE, text_align: .Some(.Right) }))
+        }
     }
     // Of the row, so it comes after it.
     if !s.selecting { file_input(s, mut v, f) }
 }
 
-priv fn draw_twig_name(mut v: ui.View<Msg>, k: Tone, path: str, name: str, row: TreeRow, on: bool, g: Grid) {
+priv fn draw_twig_name(s: State, mut v: ui.View<Msg>, k: Tone, path: str, name: str, row: TreeRow, on: bool, g: Grid) {
     let font = BODY
     v.icon("icon", path, ui.Size { w: TREE_ICON, h: TREE_ICON }, ui.IconSpec { kind: .File, tint: .Native { alpha: if row.faint { 0.5 } else { 1.0 } } })
-    let room = g.tile - 40.0 - TREE_ARROW - TREE_ICON - if columns(g.tile, TREE_LEAST).1 { DATE_W } else { 0.0 } - SIZE_W - row.depth.to_f32() * TREE_IN
-    v.text_box("name", fit_name(mut v, name, font, std.num.max<f32>(room, 40.0)), .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(if row.faint && !on { k.dim } else { k.ink })), font }))
+    let change: Option<Change> = if row.file.is_some() { s.change(path) } else { .None }
+    let room = g.tile - if g.tile < TREE_NAMES { 28.0 } else { 40.0 } - TREE_ARROW - TREE_ICON - if columns(g.tile, TREE_LEAST).1 { DATE_W } else { 0.0 } - if g.tile >= TREE_NAMES { SIZE_W } else { 0.0 } - if row.file.is_some() && s.has_mark(path, g) { MARK_W + 6.0 } else { 0.0 } - row.depth.to_f32() * step_in(g)
+    let ink = if on { k.ink } else if change is .Some(c) { k.tone_of(c.tone) } else if row.faint { k.dim } else { k.ink }
+    v.text_box("name", fit_name(mut v, name, font, std.num.max<f32>(room, 40.0)), .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(ink)), font }))
 }
 
-priv fn tree_pad(s: State, row: TreeRow) -> ui.Insets { ui.Insets { left: 8.0 + row.depth.to_f32() * TREE_IN, top: 0.0, right: 10.0, bottom: 0.0 } }
+priv fn tree_pad(row: TreeRow, g: Grid) -> ui.Insets { ui.Insets { left: if g.tile < TREE_NAMES { 4.0 } else { 8.0 } + row.depth.to_f32() * step_in(g), top: 0.0, right: 10.0, bottom: 0.0 } }
 priv fn picked_back(k: Tone) -> ui.Color { rgb(blend(k.ground, BLUE, if k.light { 0.24 } else { 0.6 })) }

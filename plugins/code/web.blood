@@ -1,0 +1,199 @@
+/// The colours of web pages and what is in them: tags, PHP, Blade, styles and scripts. It goes over the text once and
+/// never back, and what it does not know stays plain.
+namespace strays_code
+
+enum Web { Html, Blade, Css }
+
+priv const PHP_WORDS: str = " abstract and array as break callable case catch class clone const continue declare default do echo else elseif empty enddeclare endfor endforeach endif endswitch endwhile enum exit extends final finally fn for foreach function global goto if implements include include_once instanceof insteadof interface isset list match namespace new or print private protected public readonly require require_once return static switch throw trait try unset use var while xor yield self parent int float bool string void mixed never iterable object "
+priv const PHP_VALUES: str = " true false null "
+
+/// Where the reading is, and what came out.
+priv struct Pen { text: str, at: u64 = 0, end: u64, runs: Vec<u32> = [], blade: bool = false }
+
+fn web(text: str, kind: Web) -> Vec<u32> {
+    let p = Pen { text: text.clone(), end: text.len(), blade: kind is .Blade }
+    if kind is .Css { p.css(text.len()) } else { p.html() }
+    p.runs
+}
+
+priv fn Pen.byte(p: Pen, more: u64 = 0) -> u8 { if p.at + more < p.end { p.text.byte(p.at + more) } else { 0 } }
+priv fn Pen.sees(p: Pen, word: str) -> bool {
+    if p.at + word.len() > p.end { return false }
+    for i in 0..word.len() { if p.text.byte(p.at + i) != word.byte(i) { return false } }
+    true
+}
+priv fn Pen.put(mut p: Pen, n: u64, part: u32) { let len = std.num.min<u64>(n, p.end - p.at); add(mut p.runs, len, part); p.at += len }
+/// Up to that place, which may be behind already.
+priv fn Pen.to(mut p: Pen, end: u64, part: u32) { if end > p.at { p.put(end - p.at, part) } }
+/// Where a word comes next, or the end.
+priv fn Pen.next(p: Pen, word: str, stop: u64) -> u64 { let at = p.text.find_from(word, p.at) ?? stop; std.num.min<u64>(at, stop) }
+priv fn Pen.past(p: Pen, word: str) -> u64 { let at = p.next(word, p.end); std.num.min<u64>(at + word.len(), p.end) }
+priv fn letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b >= 128 }
+priv fn digit(b: u8) -> bool { b >= '0' && b <= '9' }
+/// How long the name here is, with these letters too.
+priv fn Pen.name(p: Pen, dash: bool = false) -> u64 {
+    let n: u64 = 0
+    while p.at + n < p.end && (letter(p.byte(n)) || digit(p.byte(n)) || (dash && (p.byte(n) == '-' || p.byte(n) == ':' || p.byte(n) == '.'))) { n += 1 }
+    n
+}
+/// Something in quotes, up to its end.
+priv fn Pen.quoted(mut p: Pen, stop: u64) {
+    let mark = p.byte()
+    let i = p.at + 1
+    while i < stop && p.text.byte(i) != mark { if p.text.byte(i) == '\\' { i += 1 }; i += 1 }
+    p.to(std.num.min<u64>(i + 1, stop), QUOTE)
+}
+
+priv fn Pen.html(mut p: Pen) {
+    while p.at < p.end {
+        let b = p.byte()
+        if b == '<' {
+            if p.sees("<!--") { p.to(p.past("-->"), NOTE); continue }
+            if p.sees("<?xml") { p.to(p.past("?>"), NOTE); continue }
+            if p.sees("<?") { p.put(if p.sees("<?php") { 5 } else if p.sees("<?=") { 3 } else { 2 }, WORD); p.php("?>"); continue }
+            if p.sees("<!") { p.to(p.past(">"), NOTE); continue }
+            if letter(p.byte(1)) || p.byte(1) == '/' { p.tag(); continue }
+        }
+        if p.blade {
+            if p.sees("{{--") { p.to(p.past("--}}"), NOTE); continue }
+            if p.sees("{{") { p.put(2, WORD); p.php("}}"); continue }
+            if p.sees("{!!") { p.put(3, WORD); p.php("!!}"); continue }
+            if b == '@' && letter(p.byte(1)) { p.directive(); continue }
+        }
+        if b == '&' {
+            let n: u64 = 1
+            while n < 10 && (letter(p.byte(n)) || digit(p.byte(n)) || p.byte(n) == '#') { n += 1 }
+            if n > 1 && p.byte(n) == ';' { p.put(n + 1, NUMBER); continue }
+        }
+        p.put(1, PLAIN)
+    }
+}
+/// `@if (...)`, with what stands in its brackets.
+priv fn Pen.directive(mut p: Pen) {
+    let block = p.sees("@php")
+    p.put(1, WORD)
+    p.put(p.name(), WORD)
+    let gap: u64 = 0
+    while p.byte(gap) == ' ' { gap += 1 }
+    if p.byte(gap) == '(' { p.put(gap + 1, PLAIN); p.php(")"); return }
+    if block { p.php("@endphp") }
+}
+priv fn Pen.tag(mut p: Pen) {
+    let closes = p.byte(1) == '/'
+    p.put(if closes { 2 } else { 1 }, PLAIN)
+    let n = p.name(true)
+    let name = std.text.ascii_lower_str(p.text[p.at..p.at + n].clone())
+    p.put(n, NAME)
+    while p.at < p.end && p.byte() != '>' {
+        if p.byte() == '"' || p.byte() == '\'' { p.quoted(p.end); continue }
+        if p.sees("<?") { p.put(if p.sees("<?php") { 5 } else if p.sees("<?=") { 3 } else { 2 }, WORD); p.php("?>"); continue }
+        if p.blade && p.sees("{{") { p.put(2, WORD); p.php("}}"); continue }
+        if p.blade && p.byte() == '@' && letter(p.byte(1)) && p.text.byte(p.at - 1) <= 32 { let had = p.at; p.put(1, WORD); p.put(p.name(true), WORD); if p.byte() == '(' { p.at = had + (p.at - had); p.put(1, PLAIN); p.php(")") }; continue }
+        // Half a tag, while someone writes.
+        if p.byte() == '<' { return }
+        let word = p.name(true)
+        if word > 0 { p.put(word, NUMBER) } else { p.put(1, PLAIN) }
+    }
+    p.put(1, PLAIN)
+    if closes { return }
+    if name == "style" { let stop = p.next("</style", p.end); p.css(stop) }
+    if name == "script" { let stop = p.next("</script", p.end); if stop > p.at { lined(p.text, p.at, stop, "ts", mut p.runs); p.at = stop } }
+}
+
+/// PHP up to `close`, which it takes along. A bracket closes only the one it belongs to.
+priv fn Pen.php(mut p: Pen, close: str) {
+    let depth: u64 = 0
+    while p.at < p.end {
+        let b = p.byte()
+        if depth == 0 && p.sees(close) { p.put(close.len(), if close == ")" { PLAIN } else { WORD }); return }
+        if b == '(' { depth += 1; p.put(1, PLAIN); continue }
+        if b == ')' { if depth > 0 { depth -= 1 }; p.put(1, PLAIN); continue }
+        // This ends PHP wherever it stands, even in brackets that nobody closed.
+        if close == "?>" && p.sees("?>") { p.put(2, WORD); return }
+        if p.sees("/*") { p.to(p.past("*/"), NOTE); continue }
+        if p.sees("//") || (b == '#' && p.byte(1) != '[') {
+            let line = p.next("\n", p.end)
+            p.to(if close.len() > 1 { p.next(close, line) } else { line }, NOTE)
+            continue
+        }
+        if b == '\'' || b == '"' || b == '`' { p.quoted(p.end); continue }
+        if p.sees("<<<") { p.heredoc(); continue }
+        if b == '$' { p.put(1 + p.name_after(1), PLAIN); continue }
+        if digit(b) {
+            let n: u64 = 1
+            while letter(p.byte(n)) || digit(p.byte(n)) || (p.byte(n) == '.' && digit(p.byte(n + 1))) { n += 1 }
+            p.put(n, NUMBER)
+            continue
+        }
+        if letter(b) {
+            let n = p.name()
+            let before: u8 = if p.at > 0 { p.text.byte(p.at - 1) } else { 0 }
+            let word = std.text.ascii_lower_str(p.text[p.at..p.at + n].clone())
+            // What comes after an arrow is a name, also when it is called as a word of PHP is.
+            let member = before == '>' || before == ':'
+            let part = if !member && PHP_VALUES.contains(" $word ") { NUMBER } else if !member && PHP_WORDS.contains(" $word ") { WORD } else if p.byte(n) == '(' || (b >= 'A' && b <= 'Z') { NAME } else { PLAIN }
+            p.put(n, part)
+            continue
+        }
+        p.put(1, PLAIN)
+    }
+}
+priv fn Pen.name_after(p: Pen, skip: u64) -> u64 { let n = skip; while letter(p.byte(n)) || digit(p.byte(n)) { n += 1 }; n - skip }
+priv fn Pen.heredoc(mut p: Pen) {
+    let from = p.at + 3
+    while from < p.end && (p.text.byte(from) == ' ' || p.text.byte(from) == '\'' || p.text.byte(from) == '"') { from += 1 }
+    let end = from
+    while end < p.end && (letter(p.text.byte(end)) || digit(p.text.byte(end))) { end += 1 }
+    if end == from { p.put(3, PLAIN); return }
+    let word: str = p.text[from..end].clone()
+    // It ends at the line that starts with its word.
+    let at = p.text.find_from("\n", end) ?? p.end
+    while at < p.end {
+        at += 1
+        let n = at
+        while n < p.end && (p.text.byte(n) == ' ' || p.text.byte(n) == '\t') { n += 1 }
+        if n + word.len() <= p.end { if p.text[n..].starts_with(word) { p.to(n + word.len(), QUOTE); return } }
+        at = p.text.find_from("\n", at) ?? p.end
+    }
+    p.to(p.end, QUOTE)
+}
+
+priv fn Pen.css(mut p: Pen, stop: u64) {
+    let depth: u64 = 0
+    // After a name and its colon come values, up to the end of it.
+    let value = false
+    while p.at < stop {
+        let b = p.byte()
+        if p.sees("/*") { p.to(std.num.min<u64>(p.past("*/"), stop), NOTE); continue }
+        if p.sees("//") && (p.at == 0 || p.text.byte(p.at - 1) != ':') { p.to(p.next("\n", stop), NOTE); continue }
+        if b == '"' || b == '\'' { p.quoted(stop); continue }
+        if b == '{' { depth += 1; value = false; p.put(1, PLAIN); continue }
+        if b == '}' { if depth > 0 { depth -= 1 }; value = false; p.put(1, PLAIN); continue }
+        if b == ';' { value = false; p.put(1, PLAIN); continue }
+        if b == '@' { p.put(1 + p.css_name(1), WORD); continue }
+        if b == '$' || p.sees("--") { let n = 1 + p.css_name(1); p.put(n, NAME); if p.byte() == ':' { value = true }; continue }
+        if value && (b == '#' || digit(b) || (b == '.' && digit(p.byte(1)))) {
+            let n: u64 = 1
+            while letter(p.byte(n)) || digit(p.byte(n)) || p.byte(n) == '.' || p.byte(n) == '%' { n += 1 }
+            p.put(n, NUMBER)
+            continue
+        }
+        if letter(b) || b == '-' {
+            let n = std.num.max<u64>(p.css_name(0), 1)
+            if value { p.put(n, if p.byte(n) == '(' { NAME } else { PLAIN }); continue }
+            // The same word starts a line of a rule or, inside another, a rule of its own.
+            let gap = n
+            while p.byte(gap) == ' ' { gap += 1 }
+            if depth > 0 && p.byte(gap) == ':' && !p.opens(stop) { p.put(n, WORD); p.put(gap - n + 1, PLAIN); value = true; continue }
+            p.put(n, NAME)
+            continue
+        }
+        p.put(1, if !value && (b == '.' || b == '#' || b == '&' || b == '*') { NAME } else { PLAIN })
+    }
+}
+priv fn Pen.css_name(p: Pen, skip: u64) -> u64 { let n = skip; while letter(p.byte(n)) || digit(p.byte(n)) || p.byte(n) == '-' { n += 1 }; n - skip }
+/// What comes first from here, a bracket that opens or the end of a line of the rule.
+priv fn Pen.opens(p: Pen, stop: u64) -> bool {
+    for i in p.at..stop { let b = p.text.byte(i); if b == '{' { return true }; if b == ';' || b == '}' { return false } }
+    false
+}

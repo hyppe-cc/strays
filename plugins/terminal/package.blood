@@ -1,0 +1,6 @@
+/// The terminal of Strays: shells, and Strays goes along when one of them goes to another folder.
+Package {
+    name: "strays_terminal"
+    entry: "strays_terminal.main"
+    deps: [Dep { name: "strays_kit", source: .Path { path: "../kit" }, caps: [.Stdio] }, Dep { name: "jsonrpc", source: .Blood }]
+}

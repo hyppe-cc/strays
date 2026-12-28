@@ -1,0 +1,48 @@
+namespace strays
+
+/// What the helper says of the plugins that come with Strays.
+fn ours() -> Vec<str> {
+    [
+        "/claude", "{\"name\":\"Claude\",\"icon\":\"sparkles\",\"run\":\"claude\",\"order\":2}"
+        "/terminal", "{\"name\":\"Terminal\",\"icon\":\"terminal\",\"run\":\"\",\"program\":\"terminal\",\"may\":[\"navigate\"],\"order\":1}"
+    ]
+}
+fn with_ours(more: Vec<str>) -> Vec<str> { let out = ours(); for t in more { out.push(t.clone()) }; out }
+
+priv fn ids(p: Plugins) -> str { std.text.join([x.id.clone() for x in p.all], " ") }
+
+test "two come with Strays, and files add more" {
+    assert ids(read_plugins(ours())) == "terminal claude"
+    let p = read_plugins(with_ours(["lazygit", "{ \"name\": \"Lazygit\", \"icon\": \"arrow.triangle.branch\", \"run\": \"lazygit\", \"for\": \"projects\" }", "top", "{\"run\":\"top\"}"]))
+    assert ids(p) == "terminal claude lazygit top" && p.broken.is_empty()
+    assert p.all[2] == (Plugin { id: "lazygit", name: "Lazygit", icon: "arrow.triangle.branch", terms: true, run: "lazygit", projects: true, added: true, brings: true })
+    // Without a name it has the one of its folder.
+    assert p.all[3].name == "top" && !p.all[3].projects
+}
+
+test "a file changes one of ours, or takes it out" {
+    let p = read_plugins(with_ours(["claude", "{\"run\":\"claude --continue\"}", "terminal", "{\"off\":true}"]))
+    assert p.all[0].off && p.all[0].added && !p.all[0].brings && p.all[0].own
+    assert p.all[1].run == "claude --continue" && p.all[1].name == "Claude" && p.all[1].brings && !p.all[1].off
+    // As they were is kept too.
+    assert p.ours.len() == 2 && p.ours[0].run == "claude" && !p.ours[1].off
+    assert read_plugins(with_ours(["terminal", "{\"run\":\"fish\"}"])).all[0].run == "fish"
+}
+
+test "a broken file is named and changes nothing" {
+    let p = read_plugins(with_ours(["a", "{", "b", "{\"name\":\"No command\"}", "c", "{\"run\":\"x\",\"for\":\"files\"}", "claude", "{\"run\":7}", "d", "{\"run\":\"d\"}"]))
+    assert p.broken == ["a", "b", "c", "claude"]
+    assert ids(p) == "terminal claude d" && p.all[1].run == "claude"
+}
+
+test "names keep to one line of a menu" {
+    let p = read_plugins(with_ours(["x", "{\"run\":\"x\",\"name\":\"One\\u001f\\nTwo\"}"]))
+    assert p.all[2].name == "OneTwo"
+}
+
+test "another program says itself what it may do, and stays in its folder" {
+    let p = read_plugins(with_ours(["terminal", "{\"program\":\"mine\"}", "up", "{\"program\":\"../x\"}", "root", "{\"program\":\"/bin/sh\"}", "new", "{\"program\":\"x\",\"api\":2}"]))
+    assert p.all[0].program == "mine" && !p.all[0].own && p.all[0].may.is_empty() && p.all[0].terms
+    assert p.broken == ["up", "root", "new"]
+    assert read_plugins(with_ours(["terminal", "{\"name\":\"Shell\"}"])).all[0].own
+}

@@ -1092,6 +1092,26 @@ NSWindow *strays_intro_window(void) { return g_intro.window; }
 - (void)show:(NSMenuItem *)item { strays_post(STRAYS_EV_INTRO, STRAYS_INTRO_AGAIN, 0, nil); }
 @end
 
+@interface StraysSettings : NSObject
+@end
+@implementation StraysSettings
+- (void)show:(NSMenuItem *)item { strays_post(STRAYS_EV_SETTINGS, 0, 0, nil); }
+@end
+
+void strays_settings_item(const uint8_t *title, uint64_t len) {
+    @autoreleasepool {
+        static StraysSettings *settings;
+        NSMenu *menu = NSApp.mainMenu.itemArray.firstObject.submenu;
+        if (settings || !menu) return;
+        settings = [StraysSettings new];
+        NSMenuItem *it = [[NSMenuItem alloc] initWithTitle:strays_text(title, len) action:@selector(show:) keyEquivalent:@","];
+        it.target = settings;
+        NSInteger at = MIN(1, menu.numberOfItems);
+        [menu insertItem:it atIndex:at];
+        [menu insertItem:NSMenuItem.separatorItem atIndex:at];
+    }
+}
+
 void strays_welcome_item(const uint8_t *title, uint64_t len) {
     @autoreleasepool {
         static StraysWelcome *again;

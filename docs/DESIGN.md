@@ -1,6 +1,6 @@
 # Design
 
-Keeps the translucent shell and the viewer of 1.3, with far less text.
+Keeps the translucent shell and the viewer of 1.3 (screenshots in [`ref/`](../ref)), with far less text.
 
 ## One look
 
@@ -11,6 +11,9 @@ Keeps the translucent shell and the viewer of 1.3, with far less text.
 
 ## Sidebar
 
+- It is always open, or floats, by the button right beside the window buttons, which stays there also while the sidebar is away.
+- A floating one is a card over the panels, `SIDE_AROUND` from the edges of the window, with corners of `ROUND`, a rim and a shadow. It has the colours of the space from top to bottom, solid
+  (`State.solid_shell`), as the shell cannot show through panels. It slides in from the left edge in 0.25 s, and the panels stay where they are. With Reduce Motion it is there at once.
 - The translucent material covers the whole window. The files lie on a rounded panel on top of it.
 - All Files; then pinned folders and groups, in the order people give them; a divider; Open folder, with the ones open for now; at the bottom one row
   with the Trash, the spaces and the `+`.
@@ -22,15 +25,22 @@ Keeps the translucent shell and the viewer of 1.3, with far less text.
 - The folder on screen stays in sight when its group folds, and folds too once another one is on screen.
 - Right-click anywhere in the sidebar makes a group: its row comes with the name selected, ready to type over. A double press on a group, or Rename Group, does the same.
   Return or a press anywhere else keeps the name, and Escape goes back, or takes the new row away. When a group is removed its folders stay.
+- Dropping a row on the middle of another, which lights up, makes a group of both in its place, with its name ready to type over. It is the same for folders and terminals, over and under the divider.
+  Under it a group is there for now, and goes with the last row in it.
 - A new group is only a place in the sidebar, with a tray for icon, or an emoji. Create Folder in its menu makes a real folder for it too, in the folder on
   screen or else in Downloads. Then its icon is a full folder, unless it has an emoji, a click on its name shows the files in it, and files dropped on it move there.
 - Names keep to one line and lose their middle when they do not fit.
-- Folders and groups are dragged into another order, into a group or out of it. A blue line shows the place, and the group that would
+- All rows are dragged into another order, into a group or out of it: near the edge of a row is the place beside it. A blue line shows the place, and the row that would
   take it lights up. Escape lets go. Over the divider a folder open for now is pinned; under it a pinned one is let go, but never one that
   is guarded or live. The right-click menu does the same.
 - A folder open for now shows a pin and a cross under the pointer. Clear, on the divider, closes them all.
 - A folder that holds others has an arrow, which shows the folders right inside it, never files, and only that one level. One of them shows its files with a click, takes what is dropped on it,
   and has the menu of a folder. The one on screen is lit instead of the folder around it. What is unfolded is saved with the space.
+- Each terminal, and what else plugins keep open, has a row under Open folder in every space, in the order they were opened, or as people drag them. It has the icon and name of its plugin and the
+  name of its folder: "Claude · shop". Two in one folder get a number. The one with the keyboard stays when its group folds.
+- A press goes to its space and its folder and brings it to the front with the keyboard. It is lit while it has that, and its folder is not then. A green dot says that something runs in the shell.
+- Under the pointer it shows the pin and the cross of a folder open for now. The cross ends it, and asks when something runs. Clear closes only folders.
+- Pinned, by the button, the menu or by dragging it over the divider, it lies among the pinned folders. When nothing runs it is dimmed, and a press starts it again.
 - Counts show on hover. A lock marks guarded folders and a green dot marks live ones.
 - Open folder adds one for now. Dropping files on a folder moves them there. Right-click sets its guards, makes it live, adds it to another space, or unpins it.
 
@@ -90,13 +100,14 @@ Keeps the translucent shell and the viewer of 1.3, with far less text.
 - A folder of code is violet, with "Dev" on its tab and, on its back, small squares that thicken and thin out like the shades of old screens. They are an accent: pale violet, away from the word, and never on the front.
 - Inside, a tree in the whole main area: rows of 28 points, 16 further in for each level, an arrow for folders, the icon of macOS, then name, date and size. What is hidden or made by tools is dimmed.
 - A click on a folder folds or unfolds it. Up and down go row by row; right unfolds or goes in, left folds or goes out; Return does what a click does.
-- The bar greys grid or list, Media Only and Sort by, and the size slider goes. What was unfolded stays so while the app runs.
+- The bar has the switch between Files and what plugins show in their place, by their icons, and Select. Media Only, Sort by and the slider do nothing here and are not there. What was unfolded stays so while the app runs.
 - Right-click on a folder: Open in the app its `.strays` file names, and Open With to choose it. Choosing does not open anything.
 
 ## Selecting
 
 - Select, at the right of the bar, turns blue and reads Done. Every file gets a ring, and a blue check once picked.
 - A click picks a file or lets it go. Dragging draws a rectangle that adds to the selection. From a picked file, dragging carries them all.
+- Files are dragged out to other apps from the grid, the tree of a project, the rows of Source Control and the viewer. Tabs only move between the panels.
 - Arrows walk without changing the selection, Space picks, Escape ends. Another order keeps the selection; another folder ends it.
 - The bar at the bottom: how many and how large, then Select All, Move to, Group, New Folder, Copy, AirDrop and Trash.
   In the Trash only Select All, Move to, Delete and, in red, Empty Trash. There the bar shows without selecting too,
@@ -128,15 +139,81 @@ Keeps the translucent shell and the viewer of 1.3, with far less text.
 - What macOS cannot play says so and offers its own app.
 - Nothing moves while a file loads: its final frame, and the space for its controls are there from the start.
 
-## Reader
+## Panels
 
-- For everything that is not media: 40 % of the main area at the right, under the bar and above the selection bar and the path. The files keep the rest, in fewer columns, and the one clicked keeps its height in the window.
-- On top a round X, the name, size and date, and a button: Open in the app of the folder, Open in its app, or Show in Finder in the Trash. Where it does not fit it is an icon, with its name on hover.
+- The files are one panel, with the bar over them and the path under them. A right and a bottom one can lie around it. Each is `ROUND` with a rim, and between them 4 points of the shell show, with nothing in them.
+- A panel starts at 40 % of the room. Files keep 400 by 160 points, the right one 240, the bottom one 120. When the window shrinks the panels give way, and get their size back with the room.
+- On top of a panel: tabs with icon, name and an X, a `+` with what can still be opened, and an arrow that puts it away. Putting it away ends nothing. With little room only the tab in front has its X, and it is the last whose name is cut; the others show theirs under the pointer, over the end of the name.
+- At the end of the path a button for each panel shows it and puts it away.
+- In a narrow panel of files the bar keeps its icons and loses its words, and so does the selection bar. The names show on hover.
+
+### Dragging
+
+- A gap is taken anywhere along it. A short mark fades in under the pointer and is brighter while held. At rest nothing shows.
+- Gaps follow the pointer exactly. They hold on within 6 points of the first size and of half, with a tap on a trackpad; Command turns that off. A double-click brings the first size back.
+- 60 points past the least size the panel dims: letting go puts it away.
+- The corner where the gaps meet goes right for a bottom panel over the full width, or down for a right one over the full height.
+- A tab is lifted after 4 points: a card with its icon and name in the hand, and its place dimmed. Where it would land lights up in `BLUE`, thin enough to read through, with a line around it. Where no panel is, the outer third of the files stands for it. A place is left 16 points later than it was entered.
+- Let go anywhere else, or with Escape, everything goes back.
+
+### Thin files
+
+- Beside a large page the files are 240 points wide: the search, the switch, a tree with names only, and at the bottom an arrow back with the name of the folder.
+- The switch has Files and each plugin that shows in their place, with icon, name and how many changes there are. Files is as wide as its name and the others have the rest. Without room for a few letters only the icon stays. Buttons of plugins are at the right of it.
+- With a floating sidebar the window buttons lie on the files, and the search moves under them. Beside them are the button that keeps the sidebar, and the number of open terminals.
+- A panel that is there without anything open has the icon of its plugin, the name of the project in `TITLE`, one line of what to do, and a row for each thing that can be opened.
+- A message that does not fit in one line here has more.
+- A changed file has its name in the colour of the change, with a letter at the end: `M`, `A`, `U`, `D`. On the row that is picked both are in the ink of the row.
+- Under the page a panel at the bottom keeps its place, and does not go under the files.
+
+## Code
+
+- A tab for each file, with the icon of its plugin. One that people only pass by with the arrow keys has its name in medium, not semibold, and the next takes its place.
+- With no room, tabs lose width first, then the last ones go into a `…` menu. The wheel over the row moves it.
+- On top the path from the project on, a switch with `+12 −3`, and Open in the app of the project. The switch is lit while the changes show.
+- Code 12 medium in the mono of macOS. Numbers in 11, dimmed, at the right of their column. The file is shown as it is now. A new line has a green ground over the whole width and a `+` beside its number, for people who do not see the colours. Lines that are gone are not written out: where nothing took their place a short red tick lies between two numbers, and the switch says how many. A deleted file has a page that only says so.
+- The line that was asked for stands a third of the way down, and is picked.
+- The numbers have a column of their own, and the code scrolls beside it with its scrollers. The wheel over the numbers moves the code.
+- Markdown has a button Preview beside the switch, lit while it shows formatted, as in [Preview](#preview): no numbers, nothing about changes, and in a wide panel in the middle, 760 points at most. Each of the two keeps its place. Going to a line shows the text again.
+
+## Source Control
+
+- The branch, and under it how many files changed. Groups Conflicts, Staged, Changed and New, each with its number. A row has icon, name, folder dimmed, `+` and `−`, and the letter.
+
+## Names and values
+
+- A page such as that of a `.env`: title, how many there are, the blue button that adds one, a search, and rows of 44 points. Name in 13 semibold with its note or what is wrong under it, value dimmed, and a pencil. The whole row opens it.
+- The form takes the place of the list: the fields under each other with their names over them, 600 points at most. With several at once each is one line of name, value and note, with a `−`. Without room the note is left out.
+- A field has a rim of 1 point, blue while the keyboard is in it. What an empty one says is dimmed.
+- Under the fields: Add Another, or Remove in red, which asks once more in its own place with Remove for Good; what went wrong in red; and Save. Return saves and Escape goes back. No key acts on the files meanwhile.
+
+## Settings
+
+- A window that starts at 620 by 520 points, on the ground of the panel, with a switch General / Plugins at the top. Command-, opens it and Escape closes it.
+- A choice of a few is a row with all of them in a switch, 300 points wide: the sidebar in General, and the options of a plugin. Those take the place of the list, with an arrow back; Escape goes back too.
+- A plugin has a row of 58 points: icon, name, and under it what it may do and where it is from. At the right a button for its options if it has any, a switch, or a blue Review… while it waits for a yes, and a `…` menu.
+- Rows are dragged for the order; the one in the hand has the look of a held tab.
+- The question takes the whole window: who it is from, what it may do, one line each with an icon, the command it runs in full, and that a program can read files like any app. What an update may do now and could not before says New. Cancel, and Allow in blue.
+
+## Preview
+
+- For everything that is not media, unless a plugin such as Code opens it: a tab in the right panel, or where people moved it. The files keep the rest, in fewer columns, and the one clicked keeps its height in the window.
+- On top the name, size and date, and a button: Open in the app of the folder, Open in its app, or Show in Finder in the Trash. Where it does not fit it is an icon, with its name on hover.
 - Text is that of the app, 13 medium, and code 12 medium in the mono of macOS. Only headings in Markdown go to 20, 17 and 15 semibold. Code scrolls sideways, prose wraps.
 - Colours for code are in `Tone.code`: violet words, green quotes, orange numbers, blue names, dimmed comments. Each has 4.5 to 1 on the ground, dark and light.
 - Media under the arrows is a still picture. Space or a click opens it in the viewer, and closing that comes back here.
 - The keyboard stays with the files. After a click in the text, up, down, Page Up, Page Down, Home, End and Command-C are its own.
 - In a list, the folder leaves first and then the date when names have no room.
+
+## Terminal
+
+- A tab in the bottom panel, or where people moved it. What runs goes on when its tab moves.
+- After a `cd` Strays shows that folder, and the terminal stays where it is with the keyboard.
+- Control-` and Command-J show the panel and put it away, but first take the keyboard there. After its menu, a drag or closing a tab the keyboard goes back to it.
+- Letters are JetBrains Mono, 12 points, with real bold and italic and the icons of Nerd Fonts, which many prompts use. Those of macOS have no such icons. The ground, the ink and the picked text are ours, dark and light; the sixteen colours are those of the package.
+- `stray go`, `stray open` and `stray context` work in it.
+- A shell that ends closes its tab. A command that ends says so under its last line: Return starts it again, Escape closes it.
+- In the menu of a folder there is "Open Terminal", "Open Claude" and the rest. More than three have a menu of their own.
 
 ## Preview window
 
@@ -173,7 +250,9 @@ Keeps the translucent shell and the viewer of 1.3, with far less text.
 
 | What | How | Time |
 |---|---|---|
-| Open or close the viewer | It fades in over the files, and out again. The files take clicks and keys as soon as it starts to leave | 0.25 s |
+| Open or close the viewer | The picture grows out of its tile, from the square cut to its whole shape, and shrinks back into the tile of the file that is on. That place is empty meanwhile. Ground, name, arrows and actions come and go around it. It turns around where it is. The files take clicks and keys as soon as it starts to leave. Without a tile in sight it only comes a little nearer | 0.24 s |
+| Into a project and out of it | The panel with the code slides in or out at the edge of the files, with all that is on it. The files change at once, laid out for their final width. The bar over them is gone at once, and comes back when the panel has left | 0.25 s |
+| From one file of code to the next | At once: the one before stays until the next is read, at most 0.3 s | 0 |
 | Previous and next | At once | 0 |
 | The large preview over the small one | Fades in; the small one stays under it, so nothing gets darker | 0.25 s |
 | Zoom by double-click or Command | A spring | 0.25 s |
@@ -183,15 +262,18 @@ Keeps the translucent shell and the viewer of 1.3, with far less text.
 | Name under the pointer, pressed buttons | Fade, or at once | 0.1 s |
 | Tooltips | Wait, then fade in | 0.3 s |
 | Native bar and PDF | Fade with the viewer; a PDF is gone at once when another file takes its place | 0.15 s |
-| The reader | The files make room at once, and what it shows fades in; it fades out when it closes | 0.15 s |
+| Preview | The files make room at once, and what it shows fades in; it fades out when it closes | 0.15 s |
+| Panels after a drag, a tab let go | Glide to their places | 0.25 s |
+| Where a held tab would land, tabs that make room | A spring from one place to the next | 0.25 s |
 | A group in the sidebar | Folds and unfolds, and what is under it moves along | 0.25 s |
 | Another space, the Trash, or a space just made | The sidebar slides the way they lie in the row; the row stays, the name in it opens and the others make room, and the colours fade | 0.28 s, 0.23 s back |
 | Live panel | Fades in as it rises 14 points; leaves twice as fast | 0.28 s, 0.15 s |
 | The fog of the welcome | A little in the first 2.4 s, then all of it; at the end it clears | 3.2 s, 2.4 s |
 
 - Springs without bounce, except the check. Nothing grows from nothing.
-- Scrolling, the size slider, the selection rectangle, changing folder, and grid or list never animate.
-- Reduce Motion: only the fades stay.
+- Scrolling, the size slider, the selection rectangle, changing folder within the same layout, and grid or list never animate. Neither does a gap in the hand.
+- What macOS draws over the canvas moves with the panel it lies on, in the same frame.
+- Reduce Motion: only the fades stay. The viewer fades, and panels are in their place at once.
 
 ## Notices
 

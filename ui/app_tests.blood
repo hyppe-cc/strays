@@ -119,7 +119,7 @@ test "pins and guards survive a relaunch, and wide folders are refused" {
     send(mut s, .Guard { path: "/u/secure", what: .Hide })
     send(mut s, .Guard { path: "/u/Downloads", what: .Ask })
     send(mut s, .Peek { path: "/u/now" })
-    send(mut s, .Layout { list: true })
+    send(mut s, .PickView { at: 1 })
     send(mut s, .Zoom { want: 240.0 })
     send(mut s, .SortBy { sort: .Largest })
     let text = encode_settings(s)
@@ -133,8 +133,8 @@ test "pins and guards survive a relaunch, and wide folders are refused" {
     assert again.folders[0].path == "/u/secure" && again.folders[0].name == "secure" && again.folders[0].pinned && again.folders[0].hide
     assert !restore_settings("{oops", mut again)
     // Unpinned, it stays at hand until it is closed.
-    send(mut s, .Unpin { path: "/u/secure" })
-    send(mut s, .Unpin { path: "/u/Downloads" })
+    send(mut s, .PinRow { key: "/u/secure", on: false })
+    send(mut s, .PinRow { key: "/u/Downloads", on: false })
     assert s.folders.len() == 3 && s.folders[2].temp && !s.folders[2].hide
     send(mut s, .Go { folder: "/u/secure" })
     send(mut s, .CloseFolder { path: "/u/secure" })

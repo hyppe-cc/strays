@@ -1,4 +1,4 @@
-/// What fades, and what must stay put.
+/// What moves, and what must stay put.
 namespace strays
 
 priv fn with_pic(mut s: State, i: u64) {
@@ -10,22 +10,22 @@ priv fn press(mut s: State, i: u64) {
     send(mut s, .Release { at: i })
 }
 
-test "the files stay under the viewer while it fades in, and not after" {
+test "the files stay under the viewer while it comes in, and not after" {
     let s = state(40)
     with_pic(mut s, 3)
     let body = ui.key("root").child("edge").child("body")
     press(mut s, 3)
     assert s.viewing && s.opening
     let r = rig(s)
-    assert r.scene.rect_of(body.child("files")).is_some() && r.scene.rect_of(body.child("viewer")) == .Some(s.viewer())
+    assert r.scene.rect_of(body.child("main").child("files")).is_some() && r.scene.rect_of(body.child("viewer")) == .Some(s.viewer())
     // A step does not fade anything again.
     send(mut s, .Faded)
     send(mut s, .Step { by: 1 })
     let after = rig(s)
-    assert !s.opening && after.scene.rect_of(body.child("files")).is_none() && after.scene.rect_of(body.child("viewer")).is_some()
+    assert !s.opening && after.scene.rect_of(body.child("main").child("files")).is_none() && after.scene.rect_of(body.child("viewer")).is_some()
 }
 
-test "every way out of the viewer shows its file whole, and a new file does not wait for the fade" {
+test "every way out of the viewer shows its file whole, and a new file does not wait for that" {
     for way in [Msg.Leave, Msg.Close] {
         let s = state(400)
         press(mut s, 3)
@@ -35,12 +35,116 @@ test "every way out of the viewer shows its file whole, and a new file does not 
         // It still shows, and the files are already there for the next click.
         let r = rig(s)
         let body = ui.key("root").child("edge").child("body")
-        assert r.scene.rect_of(body.child("viewer")).is_some() && r.scene.rect_of(body.child("files")).is_some()
+        assert r.scene.rect_of(body.child("viewer")).is_some() && r.scene.rect_of(body.child("main").child("files")).is_some()
         let g = s.grid()
         assert g.reveal(s.cursor_at, s.scroll) == s.scroll && s.scroll > 0.0
         press(mut s, s.cursor_at)
         assert s.viewing && s.opening && !s.closing
     }
+}
+
+priv const LENS: ui.Id = ui.key("root").child("edge").child("body").child("viewer").child("lens").child("room")
+priv fn near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 1.0 }
+/// One turn of the loop, so much later.
+priv fn turn(mut s: State, by: u64) { let _ = s.tend_pane(s.pane.now + by) }
+
+test "a picture grows out of its tile and shrinks back into it" {
+    let s = state(40)
+    with_pic(mut s, 3)
+    let tile = s.tile_rect(3) ?? NOWHERE
+    assert s.grid().at(tile.x + 1.0, tile.y + 1.0, s.scroll) == .Some(3) && s.grid().at(tile.x + tile.w - 1.0, tile.y + tile.h - 1.0, s.scroll) == .Some(3)
+    press(mut s, 3)
+    // However long nothing happened before, it starts at the tile, and shows there what the tile does: its middle, cut to a square.
+    turn(mut s, 60_000_000_000)
+    let r = rig(s)
+    let at = r.scene.rect_of(LENS) ?? NOWHERE
+    let all = r.scene.rect_of(LENS.child("frame")) ?? NOWHERE
+    assert near(at.x, tile.x) && near(at.y, tile.y) && near(at.w, tile.w) && near(at.h, tile.h)
+    assert near(all.h, tile.h) && near(all.w, tile.w * 4.0 / 3.0) && near(all.x + all.w / 2.0, tile.x + tile.w / 2.0) && near(all.y, tile.y)
+    assert s.sheer() == 0.0
+    // On the way it is between the two, and at the end it has its own shape and nothing goes on.
+    turn(mut s, 60_000_000)
+    let half = s.lens(400.0, 300.0)
+    // Its place is empty meanwhile, and only its own.
+    assert s.is_away(3) && !s.is_away(4)
+    assert half.at.w > tile.w && s.flown() > 0.3 && s.flown() < 0.9 && s.gliding()
+    turn(mut s, ZOOM_NS)
+    let full = s.lens(400.0, 300.0)
+    assert !s.gliding() && !s.opening && s.viewing && full.at == s.stage() && full.w == 400.0 && full.h == 300.0
+    let there = rig(s).scene.rect_of(LENS.child("frame")) ?? NOWHERE
+    // Out again: from there to the tile, and then there is no viewer.
+    send(mut s, .Leave)
+    turn(mut s, 1_000_000)
+    let back = rig(s).scene.rect_of(LENS.child("frame")) ?? NOWHERE
+    assert s.closing && near(back.x, there.x) && near(back.y, there.y) && near(back.w, there.w)
+    turn(mut s, ZOOM_NS - 1_000_000)
+    let last = s.lens(400.0, 300.0)
+    assert near(last.at.x, tile.x) && near(last.at.y, tile.y) && near(last.at.w, tile.w) && last.shows < 0.1 && !s.is_away(3)
+    turn(mut s, 2_000_000)
+    assert !s.in_sight() && !s.gliding()
+}
+
+test "what leaves takes no click any more, and is gone when the folder is looked at again" {
+    let s = state(40)
+    with_pic(mut s, 3)
+    press(mut s, 3)
+    let r = landed(mut s)
+    let face = ui.key("root").child("edge").child("body").child("viewer").child("face")
+    let bin = r.scene.rect_of(face.child("acts").child("pill").child("trash")) ?? NOWHERE
+    assert bin.w > 0.0
+    send(mut s, .Leave)
+    turn(mut s, 1_000_000)
+    turn(mut s, 30_000_000)
+    r = rig(s)
+    let had = s.shown.len()
+    s.todo.clear()
+    click(mut r, mut s, bin.x + 10.0, bin.y + 10.0)
+    // The file that lies under the button has it.
+    let under = s.grid().at(bin.x + 10.0, bin.y + 10.0, s.scroll) ?? 99
+    assert s.shown.len() == had && s.todo.is_empty() && s.viewing && s.cursor_at == under && under != 3
+    send(mut s, .Leave)
+    s.sort_by(.Largest)
+    assert !s.in_sight()
+}
+
+test "a picture that is on its way turns around where it is, and arrows do not wait for it" {
+    let s = state(40)
+    with_pic(mut s, 3)
+    press(mut s, 3)
+    turn(mut s, 1_000_000)
+    turn(mut s, 50_000_000)
+    let p = s.flown()
+    send(mut s, .Leave)
+    assert p > 0.2 && p < 0.9 && s.flown() == p
+    turn(mut s, 1_000_000)
+    turn(mut s, 50_000_000)
+    let q = s.flown()
+    assert q < p && q > 0.0
+    press(mut s, 3)
+    assert s.viewing && !s.closing && s.flown() == q
+    turn(mut s, 1_000_000)
+    turn(mut s, 1_000_000)
+    assert s.flown() > q
+    // The next one is there at once.
+    send(mut s, .Step { by: 1 })
+    assert s.flown() == 1.0 && !s.flies()
+    turn(mut s, 1_000_000)
+    assert !s.gliding() && !s.opening
+}
+
+test "in a list it grows out of the small picture, and with less motion it only fades" {
+    let s = state(40)
+    s.list = true
+    with_pic(mut s, 2)
+    let small = s.tile_rect(2) ?? NOWHERE
+    let row = ui.key("root").child("edge").child("body").child("main").child("files").child("middle").child("grid").child("flow").child("rows").index(2).index(2).child("pic")
+    assert rig(s).scene.rect_of(row) == .Some(small)
+    s.calm = true
+    press(mut s, 2)
+    assert s.opening && s.flight.is_none() && s.lens(400.0, 300.0).at == s.stage()
+    send(mut s, .Faded)
+    send(mut s, .Leave)
+    assert s.closing && s.flight.is_none() && s.flown() == 1.0
 }
 
 test "a zoom in one step glides, and dragging follows the hand" {

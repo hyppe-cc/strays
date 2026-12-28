@@ -1,4 +1,4 @@
-/// The main window: a translucent shell with the sidebar, and the panel of files on it.
+/// The main window: a translucent shell with the sidebar and the panels on it, first of all that of the files.
 /// The bar's search, slider, switch and sort menu are native, see `bridge/strays_native.m`.
 namespace strays
 
@@ -31,37 +31,121 @@ pub fn draw(win: Win, s: State, mut v: ui.View<Msg>) {
         if !s.peek.is_empty() { v.scope("peek", |move m: Msg| -> Msg { .Peeked { msg: move m } }) { mut v => draw_viewer(s.peek[0], mut v, k) } }
         return
     }
+    if win == .Settings { draw_settings(s, mut v, k); return }
     let w = v.width()
     let h = v.height()
     // The viewer takes the place of the files, and the sidebar stays.
     let open = s.viewing && s.cursor_at < s.shown.len()
-    v.row("root", ui.Box { h: .Fill }) { mut v =>
-        if s.drafting() { form_keys(mut v) } else if s.naming.what is .Some(what) { name_keys(mut v, what) } else if !open { grid_keys(s, mut v) }
-        draw_sidebar(s, mut v, k)
-        let panel = v.style(ui.Style { bg: .Some(rgb(k.ground)), radius: ROUND, squircle: true, clip_children: true })
+    v.stack("root", ui.Box { h: .Fill }) { mut v =>
+        if s.drafting() { form_keys(mut v) } else if s.naming.what is .Some(what) { name_keys(mut v, what) } else if s.form_page() is .Some(i) { fields_keys(mut v, s.pages[i].no) } else if !open { grid_keys(s, mut v) }
         let g = s.grid_in(w, h)
-        v.col("edge", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: EDGE, right: EDGE, bottom: EDGE } }) { mut v =>
-            v.stack("body", ui.Box { h: .Fill, style: panel }) { mut v =>
+        let lay = s.lay_in(w, h)
+        v.row("edge", ui.Box { h: .Fill, pad: ui.Insets { left: s.side_w(), top: EDGE, right: EDGE, bottom: EDGE } }) { mut v =>
+            // The shell shows between the panels, so nothing here has a ground.
+            v.stack("body", ui.Box { w: px(std.num.max<f32>(w - s.side_w() - EDGE, 0.0)), h: .Fill }) { mut v =>
                 if !open || s.opening {
-                    v.col("files", ui.Box { h: .Fill }) { mut v =>
-                        // The native bar lies here. What is left of it moves the window.
-                        v.spacer("bar", .Fill, px(BAR_H))
-                        if s.has_notice() { draw_notice(s, mut v, k) }
-                        v.row("middle", ui.Box { h: .Fill }) { mut v =>
-                            v.stack("main", ui.Box { w: px(s.files_end() - SIDE_W), h: .Fill }) { mut v =>
-                                if s.shown.is_empty() && s.subs.is_empty() && !s.in_tree() { draw_empty(s, mut v, k) } else { draw_grid(s, mut v, k, g) }
-                                draw_toast(s, mut v, k)
-                            }
-                            if s.reading { draw_reader(s, mut v, k) }
-                        }
-                        if s.has_foot() { draw_foot(s, mut v, k, w, h) }
-                        draw_trail(s, mut v, k, w - SIDE_W - EDGE)
-                    }
+                    draw_leaving(s, mut v, k, .Right)
+                    draw_leaving(s, mut v, k, .Bottom)
+                    placed(mut v, "main", s.side_w(), lay.main) { mut v => draw_files(s, mut v, k, g, lay.main, s.files_w(w, h)) }
+                    draw_panel(s, mut v, k, .Right, lay.right)
+                    draw_panel(s, mut v, k, .Bottom, lay.bottom)
                 }
-                // Over the files, so one fades into the other.
+                if !s.in_sight() {
+                    draw_lit(s, mut v)
+                    draw_gaps(s, mut v, lay)
+                    draw_hand(s, mut v, k, lay)
+                }
+                // Over all of them, so one fades into the other. Nothing may lie around it: what fades would keep the clicks.
                 if s.in_sight() { draw_viewer(s, mut v, k) }
             }
         }
+        // Over the panels. On its way it goes out at the left, as wide as they leave it or as far as it lies on them.
+        let side = s.side_end()
+        if side >= SIDE_W { draw_sidebar(s, mut v, k) } else if side > EDGE {
+            v.row("folded", ui.Box { w: px(side), h: .Fill, justify: .End, style: v.style(ui.Style { clip_children: true }) }) { mut v => draw_sidebar(s, mut v, k) }
+        }
+    }
+    if s.sidebar.floats {
+        v.on_input { move e => match e.kind {
+            .Move => if s.nears(e.rect.x + e.x) is .Some(on) { .Send(.NearSide { on }) } else { .Pass }
+            .Leave => if s.sidebar.near { .Send(.NearSide { on: false }) } else { .Pass }
+            _ => .Pass
+        } }
+    }
+}
+
+/// Over thin files: the native search, and the switch between the files and what plugins show in their place. With a
+/// floating sidebar the window buttons lie there too, and beside them the way to keep it open.
+priv fn draw_thin_bar(s: State, mut v: ui.View<Msg>, k: Tone, w: f32) {
+    v.col("thin bar", ui.Box { h: px(BAR_H + s.thin_bar()) }) { mut v =>
+        if s.sidebar.floats {
+            let open: u64 = 0
+            for x in s.sessions { if x.alive() { open += 1 } }
+            // On one line with the window buttons and the tabs beside it, and where the one of the sidebar is once that is out.
+            v.row("top", ui.Box { h: px(PANEL_HEAD), gap: 4.0, align: .Center, pad: ui.Insets { left: LIGHTS_W - EDGE - 1.0, top: 0.0, right: THIN_PAD, bottom: 0.0 } }) { mut v =>
+                icon_button(mut v, k, "side", tr(s.lang, .KeepSide), "sidebar.left", k.ground, k.lit(k.ground), .FloatSide { on: false })
+                if open > 0 { v.text("open", "$open", v.style(ui.Style { color: .Some(rgb(k.dim)), font: NOTE })) }
+            }
+            v.spacer("find", .Fill, px(BAR_H - PANEL_HEAD + THIN_FIND))
+        } else { v.spacer("find", .Fill, px(BAR_H)) }
+        let items = s.bar_items()
+        if s.has_switch() || !items.is_empty() {
+            v.row("which", ui.Box { w: px(w), h: px(THIN_SWITCH - 8.0), gap: 4.0, justify: .End, pad: ui.Insets.xy(THIN_PAD, 0.0) }) { mut v =>
+                if s.has_switch() { draw_switch(s, mut v, k, w - 2.0 * THIN_PAD - items.len().to_f32() * (THIN_SWITCH - 4.0)) }
+                for i in 0..items.len() {
+                    let it = items[i].1.clone()
+                    let back = if it.on { k.mix(k.card, 0.14) } else { k.card }
+                    v.stack("item $i", ui.Box { w: px(THIN_SWITCH - 8.0), h: .Fill }) { mut v =>
+                        v.button_box("hit", it.title, .Fill, .Fill, v.style(ui.Style { font: UNSEEN, radius: ROUND_ROW, bg: .Some(rgb(back)), hover_bg: .Some(rgb(k.lit(back))), pressed_bg: .Some(rgb(k.lit(back, 1.6))) }), .PressItem { at: i })
+                        v.system_symbol("icon", it.icon, THIN_SWITCH - 8.0, 13.0, 1u8, tint(rgb(if it.on { k.ink } else { k.dim })))
+                    }
+                }
+            }
+        }
+    }
+}
+/// Its parts, each with its icon. The first is as wide as its name, and the others have the rest.
+priv fn draw_switch(s: State, mut v: ui.View<Msg>, k: Tone, w: f32) {
+    let parts = s.view_parts()
+    let on = s.view_on()
+    let n = parts.len().to_f32()
+    let first = std.num.min<f32>(v.measure_text(parts[0].name, NOTE) + 38.0, (w - 4.0) / n)
+    let rest = (w - 4.0 - first - 2.0 * (n - 1.0)) / (n - 1.0)
+    v.row("switch", ui.Box { w: px(w), h: .Fill, gap: 2.0, pad: ui.Insets.all(2.0), style: v.style(ui.Style { bg: .Some(rgb(k.card)), radius: ROUND_ROW }) }) { mut v =>
+        for i in 0..parts.len() {
+            let count = s.view_count(parts[i])
+            thin_part(mut v, k, "view $i", parts[i].name, if i == 0 { first } else { rest }, on == i, .PickView { at: i }, parts[i].icon, if count == 0 { "" } else if count > 999 { "999+" } else { "$count" })
+        }
+    }
+}
+fn thin_part(mut v: ui.View<Msg>, k: Tone, key: str, name: str, w: f32, on: bool, move msg: Msg, icon: str = "", count: str = "") {
+    let back = if on { k.mix(k.card, 0.14) } else { k.card }
+    let ink = rgb(if on { k.ink } else { k.dim })
+    v.stack(key, ui.Box { w: px(w), h: .Fill }) { mut v =>
+        v.button_box("hit", name, .Fill, .Fill, v.style(ui.Style { font: UNSEEN, radius: ROUND_PART, bg: .Some(rgb(back)), hover_bg: .Some(rgb(if on { back } else { k.lit(back) })), pressed_bg: .Some(rgb(k.lit(back, 1.6))) }), move msg)
+        v.row("face", ui.Box { h: .Fill, gap: 5.0, align: .Center, justify: .Center }) { mut v =>
+            let taken: f32 = 8.0
+            if !icon.is_empty() { v.system_symbol("icon", icon, 14.0, 11.0, 1u8, tint(ink)); taken += 19.0 }
+            if !count.is_empty() { taken += v.measure_text(count, NOTE) + 5.0 }
+            // Without room for a few letters the icon says it alone.
+            if w - taken > 24.0 { v.text("name", fit_name(mut v, name, NOTE, w - taken), v.style(ui.Style { color: .Some(ink), font: NOTE })) }
+            if !count.is_empty() { v.text("count", count, v.style(ui.Style { color: .Some(rgb(k.dim)), font: NOTE })) }
+        }
+    }
+}
+
+/// The panel that is always there: the bar, the files, and the path under them.
+priv fn draw_files(s: State, mut v: ui.View<Msg>, k: Tone, g: Grid, at: ui.Rect, wide: f32) {
+    v.col("files", ui.Box { w: px(at.w), h: px(at.h), style: panel_style(mut v, k) }) { mut v =>
+        // The native bar lies here. What is left of it moves the window.
+        if s.thin() { draw_thin_bar(s, mut v, k, wide) } else { v.spacer("bar", .Fill, px(BAR_H)) }
+        if s.has_notice() { draw_notice(s, mut v, k) }
+        v.stack("middle", ui.Box { h: .Fill }) { mut v =>
+            if s.viewed() is .Some(i) { draw_sheet(s, mut v, k, i, ui.Rect { x: at.x, y: 0.0, w: wide, h: s.page_room(i) }) } else if s.shown.is_empty() && s.subs.is_empty() && !s.in_tree() { draw_empty(s, mut v, k) } else { draw_grid(s, mut v, k, g) }
+            draw_toast(s, mut v, k, at.w)
+        }
+        if s.has_foot() { draw_foot(s, mut v, k, at) }
+        draw_trail(s, mut v, k, at.w)
     }
 }
 
@@ -88,8 +172,10 @@ priv fn grid_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'o' }, cmd, .Do { act: .Open })
     v.key(.Char { ch: 'r' }, cmd, .Do { act: .Reveal })
     file_keys(mut v)
-    v.key(.Char { ch: '1' }, cmd, .Layout { list: false })
-    v.key(.Char { ch: '2' }, cmd, .Layout { list: true })
+    v.key(.Char { ch: '1' }, cmd, .PickView { at: 0 })
+    v.key(.Char { ch: '2' }, cmd, .PickView { at: 1 })
+    v.key(.Char { ch: '`' }, ui.Mods { ctrl: true }, .TurnPanel { side: .None, by_key: true })
+    v.key(.Char { ch: 'j' }, cmd, .TurnPanel { side: .None, by_key: true })
     v.key(.Char { ch: '=' }, cmd, .Zoom { want: s.want + 30.0 })
     v.key(.Char { ch: '-' }, cmd, .Zoom { want: s.want - 30.0 })
 }
@@ -127,6 +213,7 @@ priv fn space_keys(mut v: ui.View<Msg>) {
 
 priv fn draw_sidebar(s: State, mut v: ui.View<Msg>, k: Tone) {
     v.stack("side", ui.Box { w: px(SIDE_W), h: .Fill }) { mut v =>
+        if s.sidebar.floats { draw_side_card(s, mut v, k) }
         let slot = s.slot(s.drag_y)
         // From one space to another the sidebar slides, the way they lie in the row.
         let at = v.spring("turn", s.turn.to_f32(), ui.motion.GLIDE)
@@ -140,10 +227,36 @@ priv fn draw_sidebar(s: State, mut v: ui.View<Msg>, k: Tone) {
             }
             draw_page(s, mut v, s.turn.to_f32() - at, slot, s.trash_count())
         }
+        // Right beside the window buttons.
+        v.row("keep", ui.Box { h: px(SIDE_TOP - 6.0), pad: ui.Insets { left: LIGHTS_W, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v => draw_keep(s, mut v, k) }
         let over: Option<(f32, str)> = .None
         v.col("under", ui.Box { h: .Fill, pad: ui.Insets { left: SIDE_PAD, top: spaces_top(s.win_h), right: SIDE_PAD, bottom: 0.0 } }) { mut v => over = draw_spaces(s, mut v) }
         if over is .Some((mid, name)) { if !s.dragging { space_tip(s, mut v, k, mid, name) } }
         if s.dragging { draw_held(s, mut v, k, slot, std.num.min<f32>(s.side_scroll, side_most(s.side(), s.win_h))) }
+    }
+}
+
+/// A floating sidebar lies on the panels, so it has a ground of its own, in the colours of the shell.
+priv fn draw_side_card(s: State, mut v: ui.View<Msg>, k: Tone) {
+    let (top, end) = s.solid_shell()
+    v.col("card at", ui.Box { h: .Fill, pad: ui.Insets.xy(SIDE_AROUND, SIDE_AROUND) }) { mut v =>
+        v.rect("card", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(top), to: rgb(end), vertical: true }), border_w: 1.0, border: .Some(rgb(k.mix(top, 0.16))), radius: ROUND, squircle: true, shadow_blur: 14.0, shadow_dy: 2.0, shadow_alpha: 0.35 }) })
+        // What is under it hears nothing.
+        v.on_input { move e => match e.kind { .Move | .Leave => .Pass, _ => .Take } }
+    }
+}
+
+/// Keeps the sidebar open, or lets it float.
+priv fn draw_keep(s: State, mut v: ui.View<Msg>, k: Tone) {
+    let floats = s.sidebar.floats
+    let name = tr(s.lang, if floats { .KeepSide } else { .FloatSide })
+    let id = v.scope_id().child("button")
+    let ink = s.ink()
+    v.stack("button", ui.Box { w: px(28.0), h: px(28.0) }) { mut v =>
+        v.button_box("hit", name, .Fill, .Fill, v.style(ui.Style { font: UNSEEN, radius: ROUND_ROW, bg: .Some(rgb(ink, 0.0)), hover_bg: .Some(ground(ink, OVER)), pressed_bg: .Some(ground(ink, DOWN)) }), .FloatSide { on: !floats })
+        let over = v.hover_within(id)
+        v.system_symbol("icon", "sidebar.left", 28.0, 14.0, 1u8, tint(rgb(ink, if over || floats { 0.9 } else { 0.55 })))
+        if over { tip(mut v, k, name, false) }
     }
 }
 
@@ -152,7 +265,7 @@ fn State.page_of(s: State, was: Space) -> State {
     let out = State.new([], s.lang)
     out.folders = was.folders.clone()
     out.groups = was.groups.clone()
-    out.tops = was.tops.clone()
+    out.rows = was.rows.clone()
     // The first one gives its theme to those without any.
     out.spaces = [Space { theme: s.spaces[0].theme.clone() }, was.clone()]
     out.space = 1
@@ -163,6 +276,7 @@ fn State.page_of(s: State, was: Space) -> State {
     out.mac = s.mac.clone()
     out.cards = s.cards
     out.win_h = s.win_h
+    out.pictured = .Some(s.runs())
     out
 }
 
@@ -193,13 +307,14 @@ priv fn draw_rows(s: State, mut v: ui.View<Msg>, slot: Option<Slot>) {
     // How far each group is unfolded: everything under it moves along.
     let open: Vec<f32> = []
     for g in s.groups { open.push(v.spring("open ${g.id}", if g.shut { 0.0 } else { 1.0 }, ui.motion.SNAP)) }
-    // The folder on screen stays when its group folds, and leaves once another one is on screen.
+    // What is on screen stays when its group folds, and leaves once something else is.
     let kept: Vec<f32> = []
-    let here = s.stand()
-    for f in s.folders { kept.push(v.spring("kept ${f.path}", if here == f.path { 1.0 } else { 0.0 }, ui.motion.SNAP)) }
+    let all = s.laid()
+    let goals = s.kept(all)
+    for i in 0..all.len() { kept.push(v.spring("kept ${all[i].key}", goals[i], ui.motion.SNAP)) }
     let steps: Vec<f32> = []
     for f in s.folders { steps.push(v.spring("steps ${f.path}", if f.open { 1.0 } else { 0.0 }, ui.motion.SNAP)) }
-    let rows = s.side_rows(open, kept, steps)
+    let rows = s.side_rows(all, open, kept, steps)
     let room = side_room(s.win_h)
     let scroll = std.num.min<f32>(s.side_scroll, side_most(rows, s.win_h))
     let first: u64 = 0
@@ -210,7 +325,7 @@ priv fn draw_rows(s: State, mut v: ui.View<Msg>, slot: Option<Slot>) {
     v.list("rows", ui.Box { h: px(room) }, at) { mut v =>
         for i in first..end {
             let key = s.side_key(rows[i].what)
-            let part: f32 = if rows[i].what is .Folder { .. } | .Step { .. } { rows[i].h / SIDE_STEP } else { 1.0 }
+            let part: f32 = if rows[i].what is .Folder { .. } | .Step { .. } | .Run { .. } { rows[i].h / SIDE_STEP } else { 1.0 }
             let held = s.dragging && s.held_row == key
             v.col(key, ui.Box { h: px(rows[i].h), style: v.style(ui.Style { clip_children: part < 1.0, opacity: if held { 0.35 } else { std.num.max<f32>(2.0 * part - 1.0, 0.0) } }) }) { mut v => side_piece(s, mut v, rows[i].what, open, slot) }
         }
@@ -250,23 +365,27 @@ priv fn draw_held(s: State, mut v: ui.View<Msg>, k: Tone, slot: Option<Slot>, sc
     let emoji = ""
     for f in s.folders { if f.path == s.held_row { name = f.name.clone(); icon = f.icon.clone() } }
     for i in 0..s.groups.len() { if s.side_key(.Group { at: i }) == s.held_row { name = s.group_name(i); icon = group_icon(s.groups[i]); emoji = s.groups[i].emoji.clone() } }
+    if s.run_row(s.held_row) is .Some(r) { name = r.full(); icon = r.icon.clone() }
     let y = std.num.clamp<f32>(s.drag_y - SIDE_ROW / 2.0, 0.0, s.win_h - SIDE_ROW)
     v.col("hand", ui.Box { h: .Fill, pad: ui.Insets { left: SIDE_PAD + 26.0, top: y, right: 0.0, bottom: 0.0 }, style: free }) { mut v =>
-        let card = v.style(ui.Style { bg: .Some(rgb(k.ground)), border_w: 1.0, border: .Some(rgb(k.rim)), radius: ROUND_ROW, shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: 0.35, blocks_input: false })
+        let card = held_style(mut v, k)
         v.row("card", ui.Box { h: px(SIDE_ROW), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: card }) { mut v =>
             if emoji.is_empty() { v.system_symbol("icon", icon, SIDE_ICON, 15.0, 1u8, tint(rgb(k.ink))) } else { draw_emoji(mut v, emoji, SIDE_ICON, SIDE_ICON, 15.0, 1.0) }
             v.text_box("label", name, .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(k.ink)), font: BODY }))
         }
     }
     // Over the card, so the hand never hides it.
-    if slot is .Some(to) {
+    if slot is .Some(to) { if to.onto.is_empty() {
         let y = std.num.clamp<f32>(SIDE_TOP + to.y - scroll - 2.0, SIDE_TOP - 2.0, side_end(s.win_h) - 2.0)
         let left: f32 = SIDE_PAD + if to.group != 0 { INDENT + 6.0 } else { 6.0 }
         v.col("mark", ui.Box { h: .Fill, pad: ui.Insets { left, top: y, right: SIDE_PAD + 6.0, bottom: 0.0 }, style: free }) { mut v =>
             v.rect("line", ui.Box { h: px(2.0), style: v.style(ui.Style { bg: .Some(rgb(BLUE)), corners: .Capsule, blocks_input: false }) })
         }
-    }
+    } }
 }
+
+/// What is in the hand: a row of the sidebar, or a tab.
+fn held_style(mut v: ui.View<Msg>, k: Tone, opacity: f32 = 1.0) -> ui.StyleId { v.style(ui.Style { bg: .Some(rgb(k.ground)), border_w: 1.0, border: .Some(rgb(k.rim)), radius: ROUND_ROW, shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: 0.35, opacity, blocks_input: false }) }
 
 /// How much further in the folders of a group lie, and those inside a folder.
 priv const INDENT: f32 = 14.0
@@ -278,22 +397,24 @@ fn group_icon(g: SideGroup) -> str { if g.id == HOME { "house" } else if g.path.
 
 priv fn side_piece(s: State, mut v: ui.View<Msg>, what: SideWhat, open: Vec<f32>, slot: Option<Slot>) {
     let ink = s.ink()
+    // The row that what is in the hand would join: a group, or the one it would make a group with.
+    let into = if slot is .Some(to) { if what is .Group { at } { to.group == s.groups[at].id } else { !to.onto.is_empty() && to.onto == s.side_key(what) } } else { false }
     match what {
         .All => side_row(mut v, s.ink(), "row", tr(s.lang, .AllFiles), "square.grid.2x2", s.total, s.place().is_empty(), .Go { folder: "" })
         .Group { at } => {
             let id = s.groups[at].id
             let real = s.groups[at].path.clone()
             let on = id == HOME && s.from_home() || !real.is_empty() && s.stand() == real || s.in_group == id
-            let into = if slot is .Some(to) { to.group == id } else { false }
             side_row(mut v, s.ink(), "row", s.group_name(at), group_icon(s.groups[at]), 0, on, if id == HOME { .Go { folder: s.home.clone() } } else if real.is_empty() { .OpenGroup { id } } else { .Go { folder: real.clone() } }
-                false, false, .None, SideMore { fold: .Some((.Fold { id }, open[at], tr(s.lang, if s.groups[at].shut { .Unfold } else { .Fold }))), hold: s.side_key(what), held: s.held_row == s.side_key(what), moved: s.dragging, into, emoji: s.groups[at].emoji.clone(), named: if id == HOME { 0 } else { id }, done: tr(s.lang, .Done), typing: if s.names(.Group { id }) { .Some(s.naming.field.clone()) } else { .None } })
+                false, false, .None, SideMore { fold: .Some((.Fold { id }, open[at], tr(s.lang, if s.groups[at].shut { .Unfold } else { .Fold }))), hold: s.side_key(what), held: s.held_row == s.side_key(what), moved: s.dragging, into, emoji: s.groups[at].emoji.clone(), named: id, done: tr(s.lang, .Done), typing: if s.names(.Group { id }) { .Some(s.naming.field.clone()) } else { .None } })
         }
-        .Folder { at } => folder_row(s, mut v, at)
+        .Folder { at } => folder_row(s, mut v, at, into)
         .Step { at, step } => {
             let path = s.folders[at].steps[step].clone()
-            side_row(mut v, s.ink(), "row", s.place_name(path), "folder", 0, s.on_step(at) == .Some(step), .Go { folder: path.clone() }
-                false, false, .None, SideMore { moved: s.dragging, deep: if s.folders[at].group != 0 { 2 } else { 1 } })
+            side_row(mut v, s.ink(), "row", s.place_name(path), "folder", 0, s.on_step(at) == .Some(step) && s.lit_run() == 0, .Go { folder: path.clone() }
+                false, false, .None, SideMore { moved: s.dragging, deep: if s.group_in(s.folders[at].path) != 0 { 2 } else { 1 } })
         }
+        .Run { at } => run_row(s, mut v, at, into)
         .Gap | .Trash | .Space { .. } | .NewSpace => {}
         .Line => {
             let temps = false
@@ -310,18 +431,35 @@ priv fn side_piece(s: State, mut v: ui.View<Msg>, what: SideWhat, open: Vec<f32>
     }
 }
 
-priv fn folder_row(s: State, mut v: ui.View<Msg>, i: u64) {
+priv fn folder_row(s: State, mut v: ui.View<Msg>, i: u64, into: bool) {
     let path = s.folders[i].path.clone()
     // Only one row is lit: the one furthest in.
-    let on = s.stand() == path && s.on_step(i) is .None
+    let on = s.stand() == path && s.on_step(i) is .None && s.lit_run() == 0
     let temp = s.folders[i].temp
     let id = v.scope_id().child("row")
     let over = temp && v.hover_within(id)
     side_row(mut v, s.ink(), "row", s.folders[i].name, s.folders[i].icon, s.folders[i].count, on, .Go { folder: path.clone() }, s.folders[i].hide || s.folders[i].ask, s.folders[i].live
-        if over { .Some((path.clone(), tr(s.lang, .Pin), tr(s.lang, .CloseFolder))) } else { .None }
-        SideMore { hold: path.clone(), held: s.held_row == path, moved: s.dragging, deep: if s.folders[i].group != 0 { 1 } else { 0 }
+        if over { .Some(RowTools { pin: .Pin { path: path.clone() }, pin_name: tr(s.lang, .Pin), pin_icon: "pin", close: .CloseFolder { path: path.clone() }, close_name: tr(s.lang, .CloseFolder) }) } else { .None }
+        SideMore { hold: path.clone(), held: s.held_row == path, moved: s.dragging, deep: if s.group_in(path) != 0 { 1 } else { 0 }, into
             fold: if s.folders[i].steps.is_empty() { .None } else { .Some((.FoldFolder { path: path.clone() }, if s.folders[i].open { 1.0 } else { 0.0 }, tr(s.lang, if s.folders[i].open { .Fold } else { .Unfold }))) } })
 }
+
+/// A terminal, or a row that a plugin made.
+priv fn run_row(s: State, mut v: ui.View<Msg>, at: u64, into: bool) {
+    let r = s.runs()[at].clone()
+    let over = !s.dragging && v.hover_within(v.scope_id().child("row"))
+    let pinned = r.pin != 0
+    side_row(mut v, s.ink(), "row", r.full(), r.icon, 0, r.lit, .ToRun { key: r.key.clone() }, false, r.busy
+        if over { .Some(RowTools {
+            pin: .PinRow { key: r.key.clone(), on: !pinned }, pin_name: tr(s.lang, if pinned { .Unpin } else { .Pin }), pin_icon: if pinned { "pin.slash" } else { "pin" }
+            // One where nothing runs has nothing to end.
+            close: if r.alive || !pinned { .EndRun { key: r.key.clone() } } else { .Wake }, close_name: tr(s.lang, .Close)
+        }) } else { .None }
+        SideMore { hold: r.key.clone(), held: s.held_row == r.key, moved: s.dragging, deep: if s.group_in(r.key) != 0 { 1 } else { 0 }, into, faint: !r.alive })
+}
+
+/// The two buttons at the end of a row, while the pointer is on it. One without a use, `.Wake`, is left out.
+priv struct RowTools { pin: Msg, pin_name: str, pin_icon: str, close: Msg, close_name: str }
 
 /// What only some rows have.
 priv struct SideMore {
@@ -343,12 +481,16 @@ priv struct SideMore {
     typing: Option<ui.TextField> = .None
     /// What the button that ends it is called.
     done: str = ""
+    /// Nothing is behind it now.
+    faint: bool = false
+    /// Its number always shows.
+    counts: bool = false
 }
 
-/// One place to go. `temp` is the path of a folder open for now and the names of its two buttons, while the pointer is on it.
-priv fn side_row(mut v: ui.View<Msg>, ink: u32, key: str, label: str, icon: str, count: u64, on: bool, move msg: Msg, guarded: bool = false, live: bool = false, temp: Option<(str, str, str)> = .None, more: SideMore = SideMore {}) {
+/// One place to go. `temp` has the buttons of one that is there for now, while the pointer is on it.
+priv fn side_row(mut v: ui.View<Msg>, ink: u32, key: str, label: str, icon: str, count: u64, on: bool, move msg: Msg, guarded: bool = false, live: bool = false, temp: Option<RowTools> = .None, more: SideMore = SideMore {}) {
     let id = v.scope_id().child(key)
-    let words = if on { rgb(ink) } else { rgb(ink, 0.86) }
+    let words = if on { rgb(ink) } else { rgb(ink, if more.faint { 0.5 } else { 0.86 }) }
     let row = if more.typing.is_some() { typing_style(mut v, ink) } else { v.style(ui.Style {
         radius: ROUND_ROW
         bg: .Some(if more.into { rgb(BLUE, 0.3) } else { ground(ink, if on { ON } else { 0.0 }) })
@@ -370,7 +512,7 @@ priv fn side_row(mut v: ui.View<Msg>, ink: u32, key: str, label: str, icon: str,
         // One line: what does not fit is left out of the middle.
         let taken = 18.0 + 8.0 + SIDE_ICON + more.deep.to_f32() * INDENT + if more.fold.is_some() { 26.0 } else { 0.0 } + if temp.is_some() { 48.0 } else { 0.0 } + if live { 16.0 } else { 0.0 } + if guarded { 21.0 } else { 0.0 }
         let font = if on { STRONG } else { BODY }
-        let text = fit_name(mut v, label, font, SIDE_W - 2.0 * SIDE_PAD - taken - if count > 0 && v.hover_within(id) { 40.0 } else { 0.0 })
+        let text = fit_name(mut v, label, font, SIDE_W - 2.0 * SIDE_PAD - taken - if count > 0 && (more.counts || v.hover_within(id)) { 40.0 } else { 0.0 })
         if more.typing is .Some(field) {
             v.text_field("name", label, field, typing_field(mut v, ink, font)) { move change => .NameTyped { change } }
             // A press anywhere else is done with it.
@@ -383,12 +525,12 @@ priv fn side_row(mut v: ui.View<Msg>, ink: u32, key: str, label: str, icon: str,
         }
         if live { v.rect("dot", ui.Box { w: px(7.0), h: px(7.0), style: v.style(ui.Style { bg: .Some(rgb(GREEN)), corners: .Circle }) }) }
         if guarded { v.system_symbol("lock", "lock.fill", 12.0, 9.0, 1u8, tint(rgb(ink, 0.5))) }
-        if temp is .Some((path, pin, close)) {
+        if temp is .Some(t) {
             v.row("tools", ui.Box { w: .Hug, h: .Fill, gap: 0.0, align: .Center }) { mut v =>
-                small_button(mut v, ink, "pin", pin, "pin", .Pin { path: path.clone() })
-                small_button(mut v, ink, "close", close, "xmark", .CloseFolder { path: path.clone() })
+                small_button(mut v, ink, "pin", t.pin_name, t.pin_icon, t.pin.clone())
+                if !(t.close is .Wake) { small_button(mut v, ink, "close", t.close_name, "xmark", t.close.clone()) }
             }
-        } else if count > 0 && !more.moved && v.hover_within(id) {
+        } else if count > 0 && !more.moved && (more.counts || v.hover_within(id)) {
             v.text("count", "$count", v.style(ui.Style { color: .Some(rgb(ink, 0.5)), font: NOTE }))
         }
         // Last, so all the arrows are in one line and none moves when a count shows.
@@ -482,13 +624,18 @@ priv fn draw_notice(s: State, mut v: ui.View<Msg>, k: Tone) {
 
 /// What just happened, at the bottom of the window, with its way back.
 /// It lies over the PDF too.
-fn draw_toast(s: State, mut v: ui.View<Msg>, k: Tone) {
+fn draw_toast(s: State, mut v: ui.View<Msg>, k: Tone, w: f32) {
     if s.toast.text.is_empty() { return }
     let font = BODY
     v.col("toast", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.all(18.0), style: v.style(ui.Style { overlay: true, blocks_input: false, fade_enter: true, fade_exit: true, enter_dy: 16.0, transition: .Curve(SOFT) }) }) { mut v =>
         let card = float_style(mut v, k, ROUND)
-        v.row("card", ui.Box { w: .Hug, h: px(38.0), gap: 12.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: if s.toast.undo { 6.0 } else { 14.0 }, bottom: 0.0 }, style: card }) { mut v =>
-            v.text("what", fit_name(mut v, s.toast.text, font, 380.0), v.style(ui.Style { overlay: true, color: .Some(rgb(k.ink)), font }))
+        let room = std.num.min<f32>(380.0, w - if s.toast.undo { 150.0 } else { 64.0 })
+        // Thin files are too narrow for most messages, so there they have more than one line.
+        let tall = room < 380.0 && v.measure_text(s.toast.text, font) > room
+        let edge: f32 = if tall { 10.0 } else { 0.0 }
+        v.row("card", ui.Box { w: .Hug, h: if tall { .Hug } else { px(38.0) }, gap: 12.0, align: .Center, pad: ui.Insets { left: 14.0, top: edge, right: if s.toast.undo { 6.0 } else { 14.0 }, bottom: edge }, style: card }) { mut v =>
+            let ink = v.style(ui.Style { overlay: true, color: .Some(rgb(k.ink)), font })
+            if tall { v.text_box("what", s.toast.text, px(room), .Hug, ink) } else { v.text("what", fit_name(mut v, s.toast.text, font, room), ink) }
             if s.toast.undo {
                 let st = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets.xy(10.0, 5.0), radius: ROUND_ROW, bg: .Some(rgb(k.lit(k.ground))), hover_bg: .Some(rgb(k.lit(k.ground, 1.8))), color: .Some(rgb(k.ink)), font: STRONG })
                 v.button_styled("undo", tr(s.lang, .Undo), st, .Undo)
@@ -574,7 +721,7 @@ priv fn draw_grid(s: State, mut v: ui.View<Msg>, k: Tone, g: Grid) {
             } else {
                 v.list("rows", ui.Box { h: .Fill }, at) { mut v =>
                     for row in first..end {
-                        v.row_ix(row, ui.Box { h: px(g.row_h()), gap: g.gap, pad: ui.Insets { left: g.left - SIDE_W, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                        v.row_ix(row, ui.Box { h: px(g.row_h()), gap: g.gap, pad: ui.Insets { left: g.left - g.from, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
                             for i in row * g.cols..std.num.min<u64>((row + 1) * g.cols, g.count) {
                                 if tree { draw_twig(s, mut v, k, i, g); continue }
                                 if s.list { draw_line(s, mut v, k, i, g) } else { draw_tile(s, mut v, k, i, g.tile) }
@@ -637,7 +784,7 @@ priv fn draw_folders(s: State, mut v: ui.View<Msg>, k: Tone, g: Grid, scroll: f3
     let at = ui.ListAt { first, end, anchor: first, top: first.to_f32() * g.fold_step() - scroll, sticky: .None, count: g.fold_rows() }
     v.list("folders", ui.Box { h: px(above) }, at) { mut v =>
         for row in first..end {
-            v.row_ix(row, ui.Box { h: px(g.fold_step()), gap: GAP, pad: ui.Insets { left: g.left - SIDE_W, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.row_ix(row, ui.Box { h: px(g.fold_step()), gap: GAP, pad: ui.Insets { left: g.left - g.from, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
                 for i in row * g.fold_cols..std.num.min<u64>((row + 1) * g.fold_cols, g.folders) { draw_folder(s, mut v, i, g) }
             }
         }
@@ -677,7 +824,9 @@ priv fn draw_folder(s: State, mut v: ui.View<Msg>, i: u64, g: Grid) {
             let small = v.style(ui.Style { color: .Some(rgb(ink, 0.88)), font: TINY })
             if count > 0 { v.text("when", fit_name(mut v, updated_text(s.lang, s.subs[i].newest, s.now), TINY, size.w - 2.0 * side), small) }
             v.spacer("rest", px(1.0), .Fill)
-            v.text("count", if count == 0 && hue == .Dev { tr(s.lang, .Project) } else if count == 0 { tr(s.lang, if s.query.media { .NoMedia } else { .NoFiles }) } else { "$count ${tr(s.lang, if count == 1 { .OneFile } else { .Files })}" }, small)
+            v.row("last", ui.Box { h: .Hug, align: .Center }) { mut v =>
+                v.text("count", if count == 0 && hue == .Dev { tr(s.lang, .Project) } else if count == 0 { tr(s.lang, if s.query.media { .NoMedia } else { .NoFiles }) } else { "$count ${tr(s.lang, if count == 1 { .OneFile } else { .Files })}" }, small)
+            }
         }
         if !s.selecting {
             let to = g.fold_more(0, 0.0)
@@ -701,7 +850,8 @@ priv fn draw_trail(s: State, mut v: ui.View<Msg>, k: Tone, w: f32) {
     let wide: Vec<f32> = [v.measure_text(x, font) + 14.0 for x in names]
     // When they do not all fit, those in the middle leave first.
     let from: u64 = 1
-    let room = w - 2.0 * PAD
+    let buttons = s.panel_buttons()
+    let room = w - 2.0 * PAD - buttons
     loop {
         let all = wide[0] + if from > 1 { 30.0 } else { 0.0 }
         for i in from..n { all += wide[i] + 14.0 }
@@ -709,6 +859,17 @@ priv fn draw_trail(s: State, mut v: ui.View<Msg>, k: Tone, w: f32) {
         from += 1
     }
     v.rect("trail line", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(rgb(k.mix(k.ground, 0.09))) }) })
+    // Thin files have room for the folder they show and the way up from it.
+    if s.thin() {
+        v.row("short trail", ui.Box { h: px(TRAIL_H - 1.0), gap: 4.0, align: .Center, pad: ui.Insets { left: THIN_PAD, top: 0.0, right: THIN_PAD, bottom: 0.0 } }) { mut v =>
+            let left = w - 2.0 * THIN_PAD - buttons - if n > 1 { HEAD_ICON + 8.0 } else { 0.0 }
+            if n > 1 { icon_button(mut v, k, "up", if path[n - 2].is_empty() { tr(s.lang, .AllFiles) } else { s.place_name(path[n - 2]) }, "chevron.left", k.ground, k.lit(k.ground), .Enter { path: path[n - 2].clone() }, true) }
+            let name = if path[n - 1].is_empty() { tr(s.lang, .AllFiles) } else { s.place_name(path[n - 1]) }
+            v.text_box("here", fit_name(mut v, name, font, std.num.max<f32>(left, 40.0)), .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(k.ink)), font }))
+            if buttons > 0.0 { draw_panel_buttons(s, mut v, k) }
+        }
+        return
+    }
     v.row("trail", ui.Box { h: px(TRAIL_H - 1.0), align: .Center, pad: ui.Insets.xy(PAD - 7.0, 0.0) }) { mut v =>
         for i in 0..n {
             if i > 0 && i < from { continue }
@@ -721,6 +882,7 @@ priv fn draw_trail(s: State, mut v: ui.View<Msg>, k: Tone, w: f32) {
             let st = v.style(ui.Style { pad: ui.Insets.xy(7.0, 4.0), radius: ROUND_PART, bg: .Some(rgb(k.ground)), hover_bg: .Some(rgb(if last { k.ground } else { k.lit(k.ground) })), pressed_bg: .Some(rgb(if last { k.ground } else { k.lit(k.ground, 1.6) })), color: .Some(rgb(if last { k.ink } else { k.dim })), hover_color: .Some(rgb(k.ink)), font })
             v.button_styled("step $i", names[i], st, if last { .Wake } else { .Enter { path: path[i].clone() } })
         }
+        if buttons > 0.0 { v.spacer("rest", .Fill, px(1.0)); draw_panel_buttons(s, mut v, k) }
     }
 }
 
@@ -758,7 +920,7 @@ priv fn draw_tile(s: State, mut v: ui.View<Msg>, k: Tone, i: u64, side: f32) {
     let picked = s.picked.contains(path)
     let size = ui.Size { w: side, h: side }
     // A picked file steps back a little.
-    let card = v.style(ui.Style { bg: .Some(rgb(k.card)), radius: ROUND_CARD, squircle: true, clip_children: true, scale: if s.selecting && picked { 0.96 } else { 1.0 }, transition: if s.selecting { .Curve(QUICK) } else { .Inherit } })
+    let card = v.style(ui.Style { bg: .Some(rgb(k.card)), radius: ROUND_CARD, squircle: true, clip_children: true, opacity: if s.is_away(i) { 0.0 } else { 1.0 }, scale: if s.selecting && picked { 0.96 } else { 1.0 }, transition: if s.selecting { .Curve(QUICK) } else { .Inherit } })
     v.col_ix(i, ui.Box { w: px(side), h: px(side + LABEL_H) }) { mut v =>
         v.stack("card", ui.Box { w: px(side), h: px(side), style: card }) { mut v =>
             let kind = s.lib.files[ix].kind
@@ -809,7 +971,7 @@ priv fn draw_line(s: State, mut v: ui.View<Msg>, k: Tone, i: u64, g: Grid) {
     let back = rgb(if picked { blend(k.ground, BLUE, if k.light { 0.24 } else { 0.6 }) } else if s.over == .Some(i) { k.lit(k.ground) } else { k.ground })
     v.row_ix(i, ui.Box { w: px(g.tile), h: px(g.tall), gap: 12.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { bg: .Some(back), radius: ROUND_ROW }) }) { mut v =>
         if s.selecting { draw_check(mut v, picked) }
-        v.stack("pic", ui.Box { w: px(small), h: px(small), style: v.style(ui.Style { radius: ROUND_PART, clip_children: true }) }) { mut v =>
+        v.stack("pic", ui.Box { w: px(small), h: px(small), style: v.style(ui.Style { radius: ROUND_PART, clip_children: true, opacity: if s.is_away(i) { 0.0 } else { 1.0 } }) }) { mut v =>
             if !pic.image.is_none() {
                 v.image_styled("img", ui.Size { w: small, h: small }, pic.image, v.style(ui.Style { radius: ROUND_PART, fade_enter: true }))
             } else if pic.failed || kind is .Audio | .Other {

@@ -20,6 +20,10 @@ Moving, deleting and cleaning are only ever tested in temporary folders, never o
 | Delete inside a guarded folder | Asks first | R-21 |
 | Save a file into a live folder with the window closed | Panel shows and the action runs | R-30, R-31, R-32 |
 | Play from a search, a folder and All Files | Each walks only its context | R-13 |
+| Open Claude in a project and let it change a file | The file shows, and opens in Preview | R-137, R-138 |
+| Drag each gap both ways from its very edge, the corner, and a tab to the other panel | What lit up happens, what runs goes on, and no file is picked | R-141, R-142 |
+| `cd` into a folder, into a project, and to `/etc` | Strays goes along to the first two and stays for the last | R-143 |
+| Quit while Claude works | Asks; afterwards nothing runs | R-139 |
 | Deny folder access | Notice shows and its button works | R-06 |
 
 ## Results
@@ -235,12 +239,82 @@ A click in another app closes the picker, as with any popover, so a scripted run
 
 By hand it is left to try: scrolling with a trackpad, selecting and copying, the links, and a file still in iCloud.
 
+### Terminal and plugins (2026-12-27, scripted, sample project)
+
+| Check | Result | Sandboxed too |
+|---|---|---|
+| Shell in the folder, `stty size`, `STRAYS_FOLDER`, the tools of the person, the network | Right, and outside the sandbox | yes |
+| Claude starts, asks about the folder, ends, starts again with Return | Works | yes |
+| `vim`: write and save; a file made in the shell | It shows in the tree by itself | yes |
+| Letters with accents, through the text input of macOS | `á ñ` arrive, and macOS is told the place of the cursor | no |
+| Control-C, `exit`, codes of what ended | Right | no |
+| Command-Backspace, Command-A and Command-Z with a file picked | Nothing happens to the file | no |
+| Several lines to paste, a busy tab to close, quitting while something runs | Each asks; no leaves all as it was | quitting |
+| `yes` without end | 22 % of a core, and Control-C stops it at once | no |
+| A Powerlevel10k prompt, icons of Nerd Fonts, bold, italic | Boxes and plain letters at first; right since the terminal has its own font | no |
+| At rest with two terminals open | 0 to 0.6 % | no |
+| Dragging the line, the `+`, the menu of a folder, a `plugin.json`, a light space, 900 × 520 in Spanish | As in the design. The first try of the drag ran away, and after the `+` letters went to the files; both fixed | no |
+| Closing a tab whose program still says something | It hung while ending, and its helper outlived Strays; since the fix it is gone, 2 of 2 | no |
+| Strays killed with a shell and Claude open | Nothing is left | yes |
+| A bundle made with `TERMINAL=0` | No plugins in menus, path or keys | no |
+
+### Plugins outside and rows in the sidebar (2026-12-27, scripted, sample folders)
+
+| Check | Result | Sandboxed too |
+|---|---|---|
+| `cd inner`, `cd ../../demo/src`, through the program of Terminal | Strays goes along, the terminal stays in front with the keyboard | yes, the first |
+| That program killed between the two | The next `cd` starts it again and is followed | no |
+| Three terminals and Claude, one with `sleep` in it | A row for each; the dot on the busy one | no |
+| A row dragged over the divider with real mouse events | Pinned, with the blue line where it lands | no |
+| The cross on a busy one | Asks with the name of its folder; no keeps it | no |
+| Quit with a pinned one, open again | Dimmed; one press goes to its folder and starts it | no |
+| At rest with one terminal and its program | 0.10 s of CPU in 10 s. Strays 143 MB, helper 11 MB, the program 2 MB | yes |
+| After quitting | Nothing is left | yes |
+
+### Pages, Code, Source Control and Settings (2026-12-27, scripted, temporary projects)
+
+| Check | Result | Sandboxed too |
+|---|---|---|
+| Files opened from the thin tree, eight tabs, the gap dragged out of it, at 1120 points; two at 1512 | The code has about 80 % at 1120. Everything comes back after the drag; the tab in front went out of sight, fixed | no |
+| A file changed from outside, a commit | Colours, letters and numbers follow | no |
+| A project opened, no file yet; Files and Source Control in the switch; a changed file opened from there, at 1120 and 900 points, English and Spanish | Sidebar, files of 240 points and the panel with what can be opened. The layout does not move | no |
+| A floating sidebar: the edge, back over the code, over the full bar of a folder, dark and light | Over the code it stayed out, as the canvas hears nothing of the pointer there; fixed. The bar and the code end where it does | no |
+| The same as a card, over code, dark, and with a theme of two colours | The panels stay where they are. The button is at the same place out, away and always open | no |
+| A terminal dropped on another, and a folder on another, with scripted mouse events; the name typed | The row under the hand lights up, and the group is there with its name to type over | no |
+| Seven tabs in a window of 900 points: each pressed; the X of one behind | They were dead whenever the `…` menu was there: the wheel of the row was heard by the last tab, as wide as the head. Fixed | no |
+| A licence and a line of 120 letters in a panel of 420 points | The first lay under its numbers. Fixed: it wraps beside them, and changed lines are lit to the end of the panel | no |
+| A line longer than the panel, scrolled sideways by selecting, before and after 2026-12-28 | Before, the code showed through the numbers. Now it ends beside them | no |
+| Files dragged with the system pointer to a test window that reads them, and takes only drags that allow Link: from the tree, Source Control and the grid. Before that, without asking for Link, also a folder and the picture in the viewer | All arrived and could be read. Chrome and Transporter themselves were not tried | yes, but the folder |
+| Into a project, out of it and in again with a file open, one file after another, filmed every 16 ms before and after | Before: a cut, ghosts of the bar and of the code for 0.15 s, folders that jumped, black between two files. After: steps of one glide; the code stays within 16 points of its panel coming in, and a little ahead of it going out. With Reduce Motion one frame, without ghosts | yes |
+| The viewer opened by a click and closed by its X, a small and a large picture, and one reached with the arrows, filmed | It grows out of its tile and goes back into its own. With Reduce Motion it fades. The first try had bars at its sides and the tile twice; both fixed | yes |
+| A changed file with lines taken away, replaced and new, and a deleted one, opened from Source Control | The file as it is now: new lines green, one tick where a line is gone. The deleted one only says so. Not tried: a tick after the last line, and a light theme | no |
+| A changed `README.md` with a table, tasks, code and a picture: opened, scrolled, Preview, and back | Code with numbers and changes; formatted without the line that is gone; back at the same line | no |
+| A `.env` opened, one edited and saved, a whole `.env` pasted as a key and saved, a key that is there already, one removed, dark; the list in a light theme (2026-12-28) | On disk only those lines changed, with their quotes, comments and permissions. The paste was given by the script, not from the real clipboard. Not tried: the form in a light theme, and long values in a narrow panel | no |
+| Connecting to the socket of `stray` and hanging up at once, until it refuses, with a terminal open | The helper and the terminal stay. Before the fix they ended | no |
+| The options of Code and of Source Control, and Always open / Floating in Settings | Each counts at once, and Escape goes back to the list | no |
+| A repository with 10,000 changed files | Listed, coloured and scrolled. At rest 0.1 % of CPU; Strays 151 MB, Source Control 12 MB | no |
+| A PHP file of 2 MB, 48,000 lines, opened at line 20,001 | It hung at first, see D-165. Now it is there within a second, at that line. At rest 0.3 %; Strays 207 MB, Code 45 MB | no |
+| A light theme in Spanish, dark in English: the window, Settings and the question | As in the design; long lists of rights are cut | no |
+| Adding from a folder and from a Git repository on disk; no; yes; update; remove | A no leaves nothing. An update says New at what it may do now. Removing goes to the Trash of the test | no |
+| A file of a plugin changed after the yes, while Strays runs | It does not start, a message says so, and Settings has Review… | no |
+| A plugin in Python with a page | Shows | no |
+| `stray context`, `go`, `open FILE:LINE` in a terminal; `/etc`; a missing file; from a terminal out of sight | The first three work in 0.03 s, the others say why not. The socket can be opened only by the person | `open` |
+| After quitting | No process and no socket is left | yes, the processes |
+| A bundle made with `TERMINAL=0` | No helper, plugins, fonts or `Resources/bin` in it. The app was not opened | no |
+
+Not checked: a file dragged to the edge of a floating sidebar, buttons of a plugin in the native bar (by unit tests only), a real Git server, plugins built for Intel, `git` LFS and `autocrlf`, windows of 1800 points and more in the app (by unit tests only), and a tab let go, filmed.
+
+Tests build with `PLUGINS_HOME=path ./tools/build-app.sh`: plugins are then read from there, their Trash is there, and Git may clone from the disk. `tools/release.sh` never sets it.
+`settings` opens the window, `config:STEP` acts on it, `review:ID`, `agree`, `agree:no`, `update:ID`, `remove:ID` and `clone:URL` do what its buttons do. `say` prints the pages and the plugins too.
+
+By hand it is left to try: an accent with two real keys, selecting with the mouse, Command-click on a link, the wheel, and Claude at work for a while.
+
 ## Scripted runs
 
 `STRAYS_ROOTS` (folders separated by `:`), `STRAYS_HOME`, `STRAYS_TRASH` and `STRAYS_SUPPORT` point the app at temporary folders.
 `STRAYS_SCRIPT` runs one step per second and can save pictures of the window; see `dev/script.blood`.
 `film:PATH>COUNT/MS` takes COUNT pictures of what moves, one each MS, and names them after the real milliseconds; `introfilm`
-films the welcome and `panelfilm` the live panel. `panel:PATH` takes a picture of it, `paneltap:X/Y` presses on it and `panelmenu:X/Y` right-clicks it. Start it one step before what it should see. `slowdrag:X/Y/X/Y` drags for a second, `righttap:X/Y` opens a menu. `welcome` opens the welcome,
+films the welcome and `panelfilm` the live panel. `panel:PATH` takes a picture of it, `paneltap:X/Y` presses on it and `panelmenu:X/Y` right-clicks it. Start it one step before what it should see. `slowdrag:X/Y/X/Y` drags for a second, `hold:X/Y/X/Y` does without letting go and `lift:X/Y` lets go (the real mouse is kept out from then on: without that it moved what was held), `righttap:X/Y` opens a menu. `welcome` opens the welcome,
 `welcomepress` presses its main button, `welcomeswitch:N` a switch and `welcomeskip` Skip. `STRAYS_CALM=1` behaves as Reduce Motion.
 `newspace` opens the form for a space, `type:TEXT` writes its name, and `createspace` or `cancelspace` end it. `space:N` goes to one counting from 0, `addto:PATH>ID` adds a folder to one, and `dropspace:ID` removes it. `namespace:ID` types the name of one, and `media` or `media:off` sets Media Only. `unfold:PATH` folds or unfolds a folder of a project, and `steps:PATH` one of the sidebar. Open in an app only prints what it would open.
 `cmdkey:126` is Command with the key of that code, here Up. `back` and `forward` press the side buttons over the sidebar, `back:600` that far from the left, and `ctrl:1` is Control-1. `spaceicon:ID` and `groupicon:ID` open the emoji picker; then `emojitype:TEXT`, `emojikey:CODE`,
@@ -249,6 +323,9 @@ films the welcome and `panelfilm` the live panel. `panel:PATH` takes a picture o
 one of the space on screen: look, opacity and noise of 1000, and its colours.
 `nextmenu:N>PATH` waits for the next menu, lights row N counting from 0 with the lines, takes a picture and chooses it; N of 99 is a press in another app, and without a PATH there is no picture.
 While a menu is open: `menushot:PATH`, `menutap:X/Y`, `menukey:CODE` and `menutype:TEXT`.
+`plugin:ID` runs a plugin in the folder on screen, `plugin:ID@right` in that panel, `turnpane` and `turnpane:right` show or put away a panel, `endtab` closes the tab in front, `torun:KEY`, `pinrun:KEY` and `endrun:KEY` do what the rows in the sidebar do (`ttytext` lists the keys), and `ttytext` prints what the terminal shows.
+`compose:á` types as two keys would, `ctrlkey:CODE` and `optkey:CODE` press a key with Control or Option. `cmd:v` in the terminal pastes the text of `name:`, where `\n` is a new line.
+`STRAYS_DOTS` is a folder with a `.zshrc` for the test, so nothing is written in the history of the real shell. Give one always.
 A click on a video macOS cannot play opens it in its own app, so keep those out of the sample folders.
 The sandboxed app cannot read a temporary folder by itself. Hand it over, as `stray -a` does: `open -n -a /full/path/Strays.app FILE FOLDER /full/path/Strays.app/Contents/Resources/in-app`.
 Pictures show the window as macOS draws it, native controls included. The window waits at the edge of the screen,

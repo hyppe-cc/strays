@@ -2,7 +2,7 @@ namespace strays
 
 /// Downloads holds Trip with 3 files; Work is pinned in a group.
 priv fn yard() -> State {
-    let s = State.new([Folder { path: "/u/Downloads", name: "Downloads", icon: "folder", group: HOME }], .En)
+    let s = State.new([Folder { path: "/u/Downloads", name: "Downloads", icon: "folder" }], .En)
     s.home = "/u"
     s.trash = "/u/.Trash"
     s.spaces[0].media = false
@@ -76,7 +76,7 @@ test "dropped on the sidebar a folder moves in, is trashed, or stays there" {
     let bare: u64 = 0
     for n in 0..trays.len() { if trays[n] != HOME { bare = n } }
     send(mut s, .Dropped { row: [r.what for r in s.side() if r.takes].len() + 1 + bare, paths: [trip.clone()], dirs: true })
-    for f in s.folders { if f.path == trip { assert f.group == trays[bare] && f.pinned } }
+    for f in s.folders { if f.path == trip { assert s.group_in(trip) == trays[bare] && f.pinned } }
     // In the Trash its row is the only one.
     send(mut s, .Go { folder: s.trash.clone() })
     s.todo.clear()

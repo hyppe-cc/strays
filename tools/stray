@@ -11,6 +11,12 @@ stray [-a] [PATH...]    Look at files and folders in Strays.
   stray -a .            Open the folder in the app instead
   stray                 Open the app
 
+In a terminal of Strays, for you and for what runs there:
+
+  stray go FOLDER       Go to the folder in Strays
+  stray open FILE[:N]   Open the file beside the files, at line N
+  stray context         Say where Strays is, as JSON
+
   -a, --app             Use the app's own window instead of the preview
   -h, --help            Show this
 TEXT
@@ -21,6 +27,35 @@ say() { printf 'stray: %s\n' "$1" >&2; }
 self=$(realpath "$0")
 app=${self%/Contents/Resources/stray}
 if [ "$app" = "$self" ]; then say "run it from inside Strays.app, see tools/install-cli.sh"; exit 1; fi
+
+# These are words only where nothing has that name, or with something after them. `stray -- go` is always the file.
+word=""
+case "$#:${1-}" in
+    2:go|2:open) word=$1 ;;
+    1:context) [ -e context ] || word=$1 ;;
+esac
+if [ -n "$word" ]; then
+    if [ -z "${STRAYS_SOCKET-}" ] || [ -z "${STRAYS_KEY-}" ]; then say "$word works in a terminal of Strays"; exit 1; fi
+    to=""
+    line=0
+    if [ "$word" != context ]; then
+        to=$2
+        if [ "$word" = open ] && [ ! -e "$to" ]; then
+            case ${to##*:} in ""|*[!0-9]*) ;; *) line=${to##*:}; to=${to%:*} ;; esac
+        fi
+        if [ ! -e "$to" ]; then say "no such file or folder: $to"; exit 1; fi
+        if [ "$word" = go ] && [ ! -d "$to" ]; then say "not a folder: $to"; exit 1; fi
+        if [ "$word" = open ] && [ -d "$to" ]; then say "this is a folder: $to"; exit 1; fi
+        case $to in /*) ;; *) to=./$to ;; esac
+        to=$(realpath "$to")
+    fi
+    said=$(printf '%s\0%s\0%s\0%s\0' "$STRAYS_KEY" "$word" "$to" "$line" | /usr/bin/nc -U "$STRAYS_SOCKET" 2>/dev/null) || said=""
+    case $said in
+        0*) said=${said#0}; if [ -n "$said" ]; then printf '%s\n' "$said"; fi; exit 0 ;;
+        1*) say "${said#1}"; exit 1 ;;
+        *) say "Strays does not answer"; exit 1 ;;
+    esac
+fi
 
 in_app=0
 plain=0

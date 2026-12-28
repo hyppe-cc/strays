@@ -1,0 +1,13 @@
+{
+  "name": "Environment",
+  "icon": "key.horizontal",
+  "api": 1,
+  "program": "env",
+  "for": "projects",
+  "panel": "right",
+  "size": 0.9,
+  "files": "thin",
+  "opens": [{ "types": [".env", ".env.*"], "priority": 200 }],
+  "may": ["pages"],
+  "order": 11
+}

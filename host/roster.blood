@@ -1,0 +1,137 @@
+/// Which of the plugins that were found can be used, and in which order. Those that come with Strays can. Any other waits until
+/// people read what it may do and agree, and that counts only for the files it had then. This holds also for one that was
+/// put in the home folder by hand.
+namespace strays
+
+/// What people agreed to: this plugin with these files. What it could do is kept to tell what is new the next time.
+@derive(Eq, Show, std.Json)
+pub struct Yes { pub id: str, pub print: str, pub may: Vec<str> = [], pub run: str = "" }
+/// One that people turned on or off.
+@derive(Eq, Show, std.Json)
+pub struct Switched { pub id: str, pub on: bool }
+
+pub struct Roster {
+    /// Everything that was found, in the order of Settings.
+    pub known: Vec<Plugin> = []
+    pub broken: Vec<str> = []
+    /// What the helper said last: name and `plugin.json` of each, and for those in the home folder name, print, address and commit.
+    pub texts: Vec<str> = []
+    pub facts: Vec<str> = []
+    pub yeses: Vec<Yes> = []
+    pub switched: Vec<Switched> = []
+    /// As people dragged them. Those that are not in it come after, by their own numbers.
+    pub order: Vec<str> = []
+    /// What people chose about them, see `PlugOption`.
+    pub chosen: Vec<Chosen> = []
+    /// Those whose waiting was said already.
+    pub told: Vec<str> = []
+}
+
+/// How it stands with one: it comes with Strays, people agreed, nobody was asked, or its files are others than those they agreed to.
+@derive(Copy, Eq, Show) pub enum Stand { Ours, Agreed, New, Changed }
+
+/// The place of one in an order, and after all for one that is not there.
+fn rank_in(order: [str], id: str) -> u64 { for i in 0..order.len() { if order[i] == id { return i } }; std.u64.MAX }
+
+pub fn State.trust_of(s: State, p: Plugin) -> Stand {
+    if !p.brings { return .Ours }
+    if s.any_program { return .Agreed }
+    for y in s.roster.yeses { if y.id == p.id { return if !p.print.is_empty() && y.print == p.print { .Agreed } else { .Changed } } }
+    .New
+}
+pub fn State.turned_on(s: State, p: Plugin) -> bool { for x in s.roster.switched { if x.id == p.id { return x.on } }; !p.off }
+fn State.known(s: State, id: str) -> Option<u64> { for i in 0..s.roster.known.len() { if s.roster.known[i].id == id { return .Some(i) } }; .None }
+
+/// What the files of plugins say now.
+pub fn State.set_plugins(mut s: State, texts: Vec<str>, facts: Vec<str> = []) {
+    s.roster.texts = texts.clone()
+    s.roster.facts = facts.clone()
+    s.sort_plugins()
+}
+
+/// Decides again which can be used: after they were read, and after people changed something in Settings.
+fn State.sort_plugins(mut s: State) {
+    let found = read_plugins(s.roster.texts)
+    let i: u64 = 0
+    while i + 3 < s.roster.facts.len() {
+        for p in mut found.all { if p.added && p.id == s.roster.facts[i] { p.print = s.roster.facts[i + 1].clone(); p.from = s.roster.facts[i + 2].clone(); p.commit = s.roster.facts[i + 3].clone() } }
+        i += 4
+    }
+    s.roster.known = ranked(found.all, s.roster.order)
+
+    let was = std.mem.take(mut s.plugins)
+    for p in s.roster.known {
+        let stand = s.trust_of(p)
+        if !s.turned_on(p) { continue }
+        if stand is .Ours | .Agreed { s.plugins.push(p.clone()); continue }
+        // Under one that waits is the one of ours that it wants to change.
+        for o in found.ours { if o.id == p.id { s.plugins.push(o.clone()) } }
+        let mark = "${p.id} ${p.print}"
+        if !s.roster.told.contains(mark) { s.roster.told.push(mark); say(mut s, "${p.name} ${tr(s.lang, if stand is .New { .PluginNew } else { .PluginChanged })}", false) }
+    }
+    // Once for each time it changes: this comes whenever Strays does.
+    if found.broken != s.roster.broken && !found.broken.is_empty() { say(mut s, "${tr(s.lang, .BadPlugin)} ${std.text.join(found.broken, ", ")}", false) }
+    s.roster.broken = found.broken.clone()
+
+    // One that is gone says nothing any more, and one with other files starts again when it is needed.
+    let over: Vec<str> = []
+    for l in s.links {
+        let same = false
+        if s.plugin(l.id) is .Some(n) { let p = s.plugins[n].clone(); for w in was { if w.id == p.id && w.program == p.program && w.own == p.own && w.print == p.print { same = true } } }
+        if !same { s.todo.push(.LinkClose { no: l.no }); over.push(l.id.clone()) }
+    }
+    for p in s.pages { if s.plugin(p.plugin) is .None && !over.contains(p.plugin) { over.push(p.plugin.clone()) } }
+    for id in over { s.drop_pages(id) }
+}
+
+/// The order of Settings. Without one that people gave, those that open files stand among themselves as they are asked.
+priv fn ranked(all: Vec<Plugin>, order: [str]) -> Vec<Plugin> {
+    let places: Vec<u64> = [i for i in 0..all.len() if !all[i].opens.is_empty()]
+    let openers: Vec<Plugin> = [all[i].clone() for i in places]
+    openers.sort_by { a, b => most_of(b).cmp(most_of(a)) }
+    let out = all.clone()
+    for n in 0..places.len() { out[places[n]] = openers[n].clone() }
+    if !order.is_empty() { out.sort_by { a, b => rank_in(order, a.id).cmp(rank_in(order, b.id)) } }
+    out
+}
+priv fn most_of(p: Plugin) -> i64 { let most = std.i64.MIN; for o in p.opens { most = std.num.max<i64>(most, o.priority) }; most }
+
+/// Puts one at another place, before the one that is there now.
+fn State.move_plugin(mut s: State, id: str, to: u64) {
+    let ids: Vec<str> = [p.id.clone() for p in s.roster.known if p.id != id]
+    if ids.len() == s.roster.known.len() { return }
+    let at = std.num.min<u64>(to, ids.len())
+    let order: Vec<str> = []
+    for i in 0..=ids.len() { if i == at { order.push(id.clone()) }; if i < ids.len() { order.push(ids[i].clone()) } }
+    s.roster.order = move order
+    s.sort_plugins()
+    s.todo.push(.Keep)
+}
+fn State.turn_plugin(mut s: State, id: str, on: bool) {
+    s.roster.switched.retain { x => x.id != id }
+    s.roster.switched.push(Switched { id: id.clone(), on })
+    // Turning it on is another try for one that kept stopping.
+    if on { s.falls.retain { f => f.id != id } }
+    s.sort_plugins()
+    s.todo.push(.Keep)
+}
+/// People agreed to this plugin with these files.
+fn State.agree(mut s: State, p: Plugin) { s.trust(p); s.sort_plugins() }
+/// The same for one whose files were not read yet where they lie now.
+fn State.trust(mut s: State, p: Plugin) {
+    if p.print.is_empty() { return }
+    s.roster.yeses.retain { y => y.id != p.id }
+    s.roster.yeses.push(Yes { id: p.id.clone(), print: p.print.clone(), may: p.may.clone(), run: p.run.clone() })
+    s.falls.retain { f => f.id != p.id }
+    s.todo.push(.Keep)
+}
+/// It was taken out: another one with this name is asked for from the start.
+fn State.forget_plugin(mut s: State, id: str) {
+    s.roster.yeses.retain { y => y.id != id }
+    s.roster.switched.retain { x => x.id != id }
+    s.roster.order.retain { o => o != id }
+    s.todo.push(.Keep)
+}
+
+/// What one may do in Strays, in the order of the question. The last part is what any of them can do.
+pub fn rights_of(p: Plugin) -> Vec<str> { [w.clone() for w in ["navigate", "pages", "side", "open", "changes.read", "changes.write", "bar"] if p.may.contains(w)] }

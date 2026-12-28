@@ -1,0 +1,164 @@
+/// What stands over the files: the switch between the ways to see them, and the buttons and wishes of plugins. A plugin
+/// can have a view of its own there, as Source Control does. Then its page lies in the place of the files until people
+/// go back to them, which they always can.
+namespace strays
+
+/// A part of the switch. `plugin` is "" for the files themselves.
+@derive(Eq, Show) pub struct ViewPart { pub icon: str, pub name: str, pub plugin: str = "" }
+
+/// What a plugin asked of the bar, while its program runs.
+pub struct BarWish { pub plugin: str, pub items: Vec<BarItem> = [], pub hide: Vec<str> = [] }
+/// A button of a plugin. `on` lights it.
+@derive(Eq, std.Json) pub struct BarItem { pub id: str, pub title: str, pub icon: str, pub on: bool = false }
+/// More would take the room of the search.
+pub const ITEMS_MOST: u64 = 3
+/// What can be left out. The search and the way back to the files always stay.
+pub const BAR_PARTS: [str; 4] = ["layout", "media", "sort", "select"]
+
+/// Where a plugin can be used: in this kind of folder, and with what it looks for in it.
+pub fn State.fits(s: State, p: Plugin) -> bool {
+    let dir = s.pane_dir()
+    if dir.is_empty() { return false }
+    (!p.projects || !s.lib.project_of(dir).is_empty()) && s.has_marks(dir, p.marks)
+}
+
+// ---- What people chose about a plugin -----------------------------------------------------
+
+/// The choice that counts, or "" for one that the plugin does not have.
+pub fn State.option_of(s: State, p: Plugin, id: str) -> str {
+    for o in p.options {
+        if o.id != id { continue }
+        for c in s.roster.chosen { if c.plugin == p.id && c.id == id { for x in o.choices { if x.id == c.to { return c.to.clone() } } } }
+        return o.choices[0].id.clone()
+    }
+    ""
+}
+/// It has its page among the files, and its panel is there all the time: as people chose, or else as its file says.
+pub fn State.is_among(s: State, p: Plugin) -> bool { let to = s.option_of(p, "panel"); if to.is_empty() { p.among } else { to == "files" } }
+pub fn State.is_always(s: State, p: Plugin) -> bool { let to = s.option_of(p, "open"); if to.is_empty() { p.always } else { to == "always" } }
+/// All of them, as its program hears them.
+pub fn State.options_of(s: State, p: Plugin) -> Vec<Chosen> { [Chosen { plugin: p.id.clone(), id: o.id.clone(), to: s.option_of(p, o.id) } for o in p.options] }
+
+fn State.choose_option(mut s: State, plugin: str, id: str, to: str) {
+    let .Some(n) = s.known(plugin) else { return }
+    let p = s.roster.known[n].clone()
+    if s.option_of(p, id) == to { return }
+    let from = s.lay()
+    s.roster.chosen.retain { c => c.plugin != plugin || c.id != id }
+    s.roster.chosen.push(Chosen { plugin: plugin.clone(), id: id.clone(), to: to.clone() })
+    // Where they dragged it before counts no more.
+    if id == "panel" {
+        let _ = s.panels.homes.remove(plugin)
+        if s.among == plugin { s.see_files() }
+    }
+    s.glide_from(from)
+    // One that does not run hears of it when it starts.
+    if s.link_of(plugin) is .Some(i) { s.tell_link(i, "options.changed", std.json.encode(OptionsNow { options: s.options_of(p) })) }
+    s.todo.push(.Keep)
+}
+
+/// The plugin whose panel is there before anything is open in it.
+pub fn State.keeper(s: State) -> Option<u64> {
+    for i in 0..s.plugins.len() {
+        let p = s.plugins[i].clone()
+        if !p.program.is_empty() && !s.is_among(p) && s.home_side(p) is .Right && s.is_always(p) && s.fits(p) { return .Some(i) }
+    }
+    .None
+}
+
+// ---- The switch ---------------------------------------------------------------------------
+
+/// The plugins with a view here.
+priv fn State.viewers(s: State) -> Vec<u64> { [i for i in s.plugins_for(s.pane_dir()) if !s.plugins[i].terms && s.is_among(s.plugins[i])] }
+/// The parts of the switch, from left to right. A project has only its tree.
+pub fn State.view_parts(s: State) -> Vec<ViewPart> {
+    let out: Vec<ViewPart> = if s.project().is_empty() { [ViewPart { icon: "square.grid.2x2", name: tr(s.lang, .Grid) }, ViewPart { icon: "list.bullet", name: tr(s.lang, .List) }] } else { [ViewPart { icon: "folder", name: tr(s.lang, .FilesView) }] }
+    for i in s.viewers() { out.push(ViewPart { icon: s.plugins[i].icon.clone(), name: s.plugins[i].name.clone(), plugin: s.plugins[i].id.clone() }) }
+    out
+}
+/// There is something to choose. The tree alone needs no switch.
+pub fn State.has_switch(s: State) -> bool { s.view_parts().len() > 1 }
+/// The part that is on.
+pub fn State.view_on(s: State) -> u64 {
+    let parts = s.view_parts()
+    if s.viewed().is_some() { for i in 0..parts.len() { if parts[i].plugin == s.among { return i } } }
+    if s.list && s.project().is_empty() { 1 } else { 0 }
+}
+/// The page in the place of the files. A search is always about files.
+pub fn State.viewed(s: State) -> Option<u64> {
+    if s.among.is_empty() || s.alone || s.viewing || !s.query.text.is_empty() { return .None }
+    for i in s.pages_here() { if s.pages[i].plugin == s.among && s.is_inside(i) { return .Some(i) } }
+    .None
+}
+/// A page whose place is among the files.
+pub fn State.is_inside(s: State, i: u64) -> bool {
+    if s.pages[i].apart { return false }
+    if s.plugin(s.pages[i].plugin) is .Some(p) { s.is_among(s.plugins[p]) } else { false }
+}
+
+fn State.pick_view(mut s: State, at: u64) {
+    let parts = s.view_parts()
+    if at >= parts.len() { return }
+    if !parts[at].plugin.is_empty() {
+        s.query.text = ""
+        s.selecting = false
+        s.picked = Set.new()
+        s.refresh(true)
+        s.among = parts[at].plugin.clone()
+        s.asked_view = ""
+        s.tend_views()
+        return
+    }
+    s.see_files()
+    if s.project().is_empty() { s.set_layout(at == 1) }
+}
+fn State.see_files(mut s: State) { s.among = ""; s.asked_view = "" }
+fn State.set_layout(mut s: State, list: bool) {
+    s.list = list
+    s.over = .None
+    s.todo.push(.Keep)
+    s.scroll = if s.cursor.is_empty() { 0.0 } else { s.reveal(s.cursor_at, 0.0) }
+}
+
+/// Whoever has the view is asked for its page once in each folder. What changed is asked for as soon as a switch can say it.
+fn State.tend_views(mut s: State) {
+    let dir = s.pane_dir()
+    if dir.is_empty() || s.viewers().is_empty() { return }
+    if s.asked_changes != dir { s.asked_changes = dir.clone(); if !s.knows_changes() { s.wake_changes() } }
+    if s.among.is_empty() || s.asked_view == dir || s.viewed().is_some() || !s.query.text.is_empty() { return }
+    for i in s.viewers() {
+        if s.plugins[i].id != s.among { continue }
+        s.asked_view = dir.clone()
+        let id = s.among.clone()
+        s.tell_plugin(id, "plugin.open", std.json.encode(Opened { folder: dir.clone() }), true)
+        return
+    }
+}
+/// How many files changed, for the part of the plugin that says so.
+pub fn State.view_count(s: State, part: ViewPart) -> u64 { if !part.plugin.is_empty() && s.changes.by == part.plugin && s.knows_changes() { s.changes.files.len() } else { 0 } }
+
+// ---- The rest of the bar ------------------------------------------------------------------
+
+/// The buttons that plugins put there, each with its plugin.
+pub fn State.bar_items(s: State) -> Vec<(str, BarItem)> {
+    let out: Vec<(str, BarItem)> = []
+    for w in s.wishes { if s.wish_counts(w) { for it in w.items { if out.len() < ITEMS_MOST { out.push((w.plugin.clone(), it.clone())) } } } }
+    out
+}
+priv fn State.wish_counts(s: State, w: BarWish) -> bool { if s.plugin(w.plugin) is .Some(p) { s.fits(s.plugins[p]) } else { false } }
+/// Whether a part of the bar is there. What would do nothing here is left out, not greyed: a tree has one order and shows
+/// all it has, and so does the Trash.
+pub fn State.bar_has(s: State, part: str) -> bool {
+    for w in s.wishes { if w.hide.contains(part) && s.wish_counts(w) { return false } }
+    if part == "layout" { return s.project().is_empty() || s.has_switch() }
+    if s.viewed().is_some() { return false }
+    if part == "sort" { return s.project().is_empty() }
+    if part == "media" { return s.project().is_empty() && !s.in_trash() }
+    true
+}
+fn State.press_item(mut s: State, at: u64) {
+    let all = s.bar_items()
+    if at >= all.len() { return }
+    let (plugin, it) = all[at].clone()
+    s.tell_plugin(plugin, "bar.pressed", std.json.encode(PageRef { id: it.id.clone() }), true)
+}

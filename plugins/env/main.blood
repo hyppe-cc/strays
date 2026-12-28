@@ -1,0 +1,114 @@
+/// Opens a `.env` as a list of names and values. Strays asks with `file.open`, draws the list and the form, and says what
+/// people saved. The values go to Strays, on this Mac, and nowhere else: they are never in the log.
+namespace strays_env
+
+@derive(std.Json) priv struct Context { language: str = "en" }
+@derive(std.Json) priv struct Hello { context: Context }
+@derive(std.Json) priv struct Open { path: str, glance: bool = false }
+@derive(std.Json) priv struct PageOpen { id: str, title: str, path: str, glance: bool }
+@derive(std.Json) priv struct PageRef { id: str }
+@derive(std.Json) priv struct Paths { paths: Vec<str> = [] }
+@derive(std.Json) priv struct Fields { title: str, note: str, add: str, hint: str, paste: str, rows: Vec<Row> }
+@derive(std.Json) priv struct PageSet { id: str, fields: Fields }
+@derive(std.Json) priv struct PageFill { id: str, rows: Vec<Row> }
+@derive(std.Json) priv struct Save { page: str, rows: Vec<Row> }
+@derive(std.Json) priv struct Remove { page: str, id: str }
+@derive(std.Json) priv struct Pasted { page: str, text: str }
+@derive(std.Json) priv struct Done { wrong: str = "" }
+
+struct Desk { spanish: bool = false, open: Vec<str> = [] }
+
+/// Larger than any that people wrote.
+priv const MOST: u64 = 1024 * 1024
+priv const ROWS_MOST: u64 = 2_000
+
+pub fn main() fails { std.sys.IoError, jsonrpc.Error } {
+    provide { std.sys.Host } {
+        let strays = strays_kit.Strays.new()
+        let desk = Desk {}
+        while strays.next()? is .Some(said) { hear(strays, mut desk, said)? }
+    }
+}
+
+priv fn hear(strays: strays_kit.Strays, mut d: Desk, said: strays_kit.Said) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, jsonrpc.Error } {
+    if said.what == "hello" {
+        let read = try said.read<Hello>()
+        if read is .Ok(h) { d.spanish = h.context.language == "es" }
+    } else if said.what == "context.changed" {
+        let read = try said.read<Context>()
+        if read is .Ok(c) { d.spanish = c.language == "es" }
+    } else if said.what == "file.open" {
+        let read = try said.read<Open>()
+        let .Ok(o) = read else { strays.answer(said, false)?; return }
+        let .Some(text) = text_of(o.path) else { strays.answer(said, false)?; return }
+        if read_env(text).len() > ROWS_MOST { strays.answer(said, false)?; return }
+        strays.answer(said, true)?
+        strays.tell("page.open", PageOpen { id: o.path.clone(), title: std.path.file_name(o.path) ?? o.path.clone(), path: o.path.clone(), glance: o.glance })?
+        if !d.open.contains(o.path) { d.open.push(o.path.clone()) }
+        show(strays, d, o.path, text)?
+    } else if said.what == "page.closed" {
+        let read = try said.read<PageRef>()
+        if read is .Ok(p) { d.open.retain { x => x != p.id } }
+    } else if said.what == "files.changed" {
+        let read = try said.read<Paths>()
+        let .Ok(p) = read else { return }
+        for path in d.open { if p.paths.is_empty() || p.paths.contains(path) { if text_of(path) is .Some(text) { show(strays, d, path, text)? } } }
+    } else if said.what == "fields.pasted" {
+        let read = try said.read<Pasted>()
+        let .Ok(p) = read else { return }
+        if !d.open.contains(p.page) { return }
+        strays.tell("page.fill", PageFill { id: p.page.clone(), rows: pasted(p.text, text_of(p.page) ?? "") })?
+    } else if said.what == "fields.save" {
+        let read = try said.read<Save>()
+        let .Ok(p) = read else { strays.answer(said, Done { wrong: d.lost() })?; return }
+        let .Some(text) = d.text(p.page) else { strays.answer(said, Done { wrong: d.lost() })?; return }
+        let made = try with_rows(text, p.rows, d.spanish)
+        strays.answer(said, Done { wrong: put(strays, d, p.page, text, made)? })?
+    } else if said.what == "fields.remove" {
+        let read = try said.read<Remove>()
+        let .Ok(p) = read else { strays.answer(said, Done { wrong: d.lost() })?; return }
+        let .Some(text) = d.text(p.page) else { strays.answer(said, Done { wrong: d.lost() })?; return }
+        let made = try without(text, p.id, d.spanish)
+        strays.answer(said, Done { wrong: put(strays, d, p.page, text, made)? })?
+    }
+}
+/// A file that is open here, as it is on disk now.
+priv fn Desk.text(d: Desk, path: str) -> Option<str> needs { std.sys.Fs } { if d.open.contains(path) { text_of(path) } else { .None } }
+priv fn Desk.lost(d: Desk) -> str { if d.spanish { "No se pudo escribir el archivo" } else { "The file could not be written" } }
+
+/// Writes what became of a file, and shows it. Answers why it did not, or "".
+priv fn put(strays: strays_kit.Strays, d: Desk, path: str, was: str, made: Result<str, Wrong>) -> str needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, jsonrpc.Error } {
+    match made {
+        .Err(e) => e.say.clone()
+        .Ok(now) => {
+            // Into the same file, so it keeps who may read it, and one that is a link stays one.
+            if now != was { let wrote = try std.sys.write_text(path, now); if wrote is .Err(_) { return d.lost() } }
+            show(strays, d, path, now)?
+            ""
+        }
+    }
+}
+
+priv fn show(strays: strays_kit.Strays, d: Desk, path: str, text: str) needs { std.sys.Stdio } fails { std.sys.IoError, jsonrpc.Error } {
+    let rows = rows_of(text, d.spanish)
+    let n = rows.len()
+    strays.tell("page.set", PageSet { id: path.clone(), fields: Fields {
+        title: std.path.file_name(path) ?? path.clone()
+        note: "$n variable${if n == 1 { "" } else { "s" }}"
+        add: if d.spanish { "Agregar variable" } else { "Add Variable" }
+        hint: "CLIENT_KEY…"
+        paste: if d.spanish { "O pega un .env entero en Clave" } else { "Or paste a whole .env into Key" }
+        rows
+    } })?
+}
+
+/// All of it, when it is text and not too large.
+priv fn text_of(path: str) -> Option<str> needs { std.sys.Fs } {
+    let st = try std.sys.Fs.stat(path)
+    let .Ok(info) = st else { return .None }
+    if !(info.kind is .File) || info.len > MOST { return .None }
+    let got: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(text) = got else { return .None }
+    for i in 0..text.len() { if text.byte(i) == 0 { return .None } }
+    .Some(text)
+}

@@ -13,7 +13,8 @@ const ARROW: f32 = 44.0
 /// Where the viewer lies in its window.
 pub fn State.viewer(s: State) -> ui.Rect {
     if s.alone { return ui.Rect { x: 0.0, y: 0.0, w: s.win_w, h: s.win_h } }
-    ui.Rect { x: SIDE_W, y: EDGE, w: std.num.max<f32>(s.win_w - SIDE_W - EDGE, 0.0), h: std.num.max<f32>(s.win_h - 2.0 * EDGE, 0.0) }
+    let x = s.side_x()
+    ui.Rect { x, y: EDGE, w: std.num.max<f32>(s.win_w - x - EDGE, 0.0), h: std.num.max<f32>(s.win_h - 2.0 * EDGE, 0.0) }
 }
 
 /// The part of it for the picture. It depends only on what is shown, never on what has loaded, so nothing moves meanwhile.
@@ -48,23 +49,35 @@ fn draw_viewer(s: State, mut v: ui.View<Msg>, k: Tone) {
     let some = s.in_sight()
     let clip = some && s.is_clip()
     let at = s.stage()
-    // It fades in over the files, and out again. The preview window does that by itself.
-    let bg = v.style(if s.alone { ui.Style { bg: .Some(rgb(k.ground)) } } else { ui.Style { bg: .Some(rgb(k.ground)), radius: ROUND, squircle: true, clip_children: true, fade_enter: true, blocks_input: !s.closing, opacity: if s.closing { 0.0 } else { 1.0 }, transition: .Curve(SOFT) } })
-    v.col("viewer", ui.Box { h: .Fill, style: bg }) { mut v =>
+    // With less motion it fades in over the files, and out again. Otherwise its picture grows out of the tile, and the rest
+    // comes with it. The preview window does that by itself.
+    let fades = !s.alone && s.calm
+    let part = s.sheer()
+    let outer = v.style(if s.alone { ui.Style { bg: .Some(rgb(k.ground)) } } else if fades { ui.Style { radius: ROUND, squircle: true, clip_children: true, fade_enter: true, blocks_input: !s.closing, opacity: if s.closing { 0.0 } else { 1.0 }, transition: .Curve(SOFT) } } else { ui.Style { radius: ROUND, squircle: true, clip_children: true, blocks_input: !s.closing, transition: .Snap } })
+    // On its way out it is gone already for whoever presses: at 0 the toolkit lets every click through, and only shows it fading.
+    let around = if s.alone || fades { ui.Style {} } else if s.closing { ui.Style { opacity: 0.0, blocks_input: false, transition: .Curve(ui.motion.SNAP.exit) } } else { ui.Style { opacity: part, transition: .Snap } }
+    let held = some && s.is_held()
+    v.stack("viewer", ui.Box { h: .Fill, style: outer }) { mut v =>
         if !s.closing { viewer_keys(s, mut v) }
-        // After its last file left, the preview stays for as long as that can be undone.
-        if some { viewer_top(s, mut v, k, at.w) } else { v.spacer("top", .Fill, px(TOP)) }
-        v.stack("room", ui.Box { h: px(at.h), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-            v.col("stage", ui.Box { h: .Fill, gap: 12.0, align: .Center, justify: .Center }) { mut v =>
-                // A PDF fades by itself, over this and in another size.
-                if some && !(s.closing && s.is_pdf_open()) { viewer_picture(s, mut v, k) }
-                if s.alone && s.guests.is_empty() {
-                    v.system_symbol("icon", "photo.on.rectangle.angled", 44.0, 32.0, 0u8, tint(rgb(k.dim, 0.6)))
-                    v.text("nothing", tr(s.lang, .NothingHere), v.style(ui.Style { color: .Some(rgb(k.dim)), font: BODY }))
+        if !s.alone { v.rect("ground", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(k.ground)), radius: ROUND, squircle: true, ..around }) }) }
+        // The picture lies under what surrounds it and has its own way in. A PDF goes by itself, over this and in another size.
+        if some && !held && !(s.closing && s.is_pdf_open()) { viewer_picture(s, mut v, k) }
+        v.col("face", ui.Box { h: .Fill, style: v.style(around) }) { mut v =>
+            // After its last file left, the preview stays for as long as that can be undone.
+            if some { viewer_top(s, mut v, k, at.w) } else { v.spacer("top", .Fill, px(TOP)) }
+            v.stack("sides", ui.Box { h: px(at.h) }) { mut v =>
+                v.col("middle", ui.Box { h: .Fill, gap: 12.0, align: .Center, justify: .Center }) { mut v =>
+                    if held { viewer_stand_in(s, mut v, k) }
+                    if s.alone && s.guests.is_empty() {
+                        v.system_symbol("icon", "photo.on.rectangle.angled", 44.0, 32.0, 0u8, tint(rgb(k.dim, 0.6)))
+                        v.text("nothing", tr(s.lang, .NothingHere), v.style(ui.Style { color: .Some(rgb(k.dim)), font: BODY }))
+                    }
                 }
+                if some { viewer_arrows(s, mut v, k) }
+                if !s.closing { draw_toast(s, mut v, k, at.w) }
             }
-            if some { viewer_arrows(s, mut v, k) }
-            if !s.closing { draw_toast(s, mut v, k) }
+            if clip { viewer_clip(s, mut v, k, at.w) }
+            if some { viewer_acts(s, mut v, k) }
         }
         if !s.closing { v.on_input { move e => match e.kind {
             .Down { clicks, .. } => {
@@ -81,8 +94,6 @@ fn draw_viewer(s: State, mut v: ui.View<Msg>, k: Tone) {
             if s.zoom <= 1.0 || s.closing { return .None }
             match ev.kind { .Start => .Some(.Grab), .Move => .Some(.PanTo { x: ev.x - ev.start_x, y: ev.y - ev.start_y }), _ => .None }
         }
-        if clip { viewer_clip(s, mut v, k, at.w) }
-        if some { viewer_acts(s, mut v, k) }
     }
 }
 
@@ -145,48 +156,65 @@ priv fn viewer_arrows(s: State, mut v: ui.View<Msg>, k: Tone) {
     }
 }
 
-/// What surrounds the picture comes once the picture is there.
+/// There is no picture to show, and will not be one.
+priv fn State.is_held(s: State) -> bool {
+    let ix = s.shown[s.cursor_at].to_u64()
+    let pic = s.large.map.lookup(s.lib.path_of(ix)) ?? Pic {}
+    !(s.clip.open && s.clip.frame && s.clip.w > 0.0) && pic.image.is_none() && (s.lib.files[ix].kind is .Audio | .Other || pic.failed || s.clip.bad)
+}
+/// What shows in place of one, which comes a little nearer.
+priv fn viewer_stand_in(s: State, mut v: ui.View<Msg>, k: Tone) {
+    let ix = s.shown[s.cursor_at].to_u64()
+    let kind = s.lib.files[ix].kind
+    v.col("none", ui.Box { w: .Hug, h: .Hug, gap: 14.0, align: .Center, style: v.style(ui.Style { scale: 0.8 + 0.2 * s.flown(), transition: .Snap }) }) { mut v =>
+        draw_stand_in(s, mut v, k, ix, std.num.min<f32>(260.0, s.room().1 / 2.0))
+        if s.clip.bad { v.text("why", tr(s.lang, .CantPlay), v.style(ui.Style { color: .Some(rgb(k.dim)), font: BODY })) }
+        if s.clip.bad || !opens_here(s.lib.path_of(ix), kind) { v.button_styled("app", tr(s.lang, .OpenInApp), push_style(mut v, k, true), .Do { act: .Open }) }
+    }
+}
+
 /// Every step from the first small preview to the video itself fills the same frame, one over the other.
 priv fn viewer_picture(s: State, mut v: ui.View<Msg>, k: Tone) {
     let ix = s.shown[s.cursor_at].to_u64()
     let path = s.lib.path_of(ix)
     let kind = s.lib.files[ix].kind
-    let (w, h) = s.room()
     let own = s.shape(path)
     let pic = s.large.map.lookup(path) ?? Pic {}
     let video = s.clip.open && s.clip.frame && s.clip.w > 0.0
-    if !video && pic.image.is_none() && (kind is .Audio | .Other || pic.failed || s.clip.bad) {
-        v.col("none", ui.Box { w: .Hug, h: .Hug, gap: 14.0, align: .Center }) { mut v =>
-            draw_stand_in(s, mut v, k, ix, std.num.min<f32>(260.0, h / 2.0))
-            if s.clip.bad { v.text("why", tr(s.lang, .CantPlay), v.style(ui.Style { color: .Some(rgb(k.dim)), font: BODY })) }
-            if s.clip.bad || !opens_here(path, kind) { v.button_styled("app", tr(s.lang, .OpenInApp), push_style(mut v, k, true), .Do { act: .Open }) }
-        }
-        return
-    }
-    let size = if own.w > 0.0 { fit_in(own.w, own.h, w, h) } else if video { fit_in(s.clip.w, s.clip.h, w, h) } else { return }
+    let lens = if own.w > 0.0 { s.lens(own.w, own.h) } else if video { s.lens(s.clip.w, s.clip.h) } else { return }
+    let size = ui.Size { w: lens.w, h: lens.h }
+    let flies = s.flies()
     let whole = video || !pic.image.is_none()
     let small = s.tiles.map.lookup(path) ?? Pic {}
     let side = std.num.min<f32>(size.w, size.h)
     let (zoom, pan) = zoom_now(s, mut v)
-    let back = v.style(ui.Style { bg: .Some(rgb(k.card, if whole { 0.0 } else { 1.0 })) })
-    v.stack("frame", ui.Box { w: px(size.w), h: px(size.h), style: back }) { mut v =>
-        // The small one lies where the middle of the picture will be: it was cut from there, or from the top of a page.
-        v.col("middle", ui.Box { w: px(size.w), h: px(size.h), align: .Center, justify: if kind == .Doc { .Start } else { .Center } }) { mut v =>
-            if !small.image.is_none() {
-                // It stays until the picture over it is nearly there: two halves over black would blink darker.
-                let under = v.style(ui.Style { opacity: if whole { 0.0 } else { 1.0 }, opacity_window: ui.OpacityWindow { start: 0.0, end: 0.2 }, transition: .Curve(SOFT) })
-                v.image_styled("small", ui.Size { w: side, h: side }, small.image, under)
+    // Beside a small picture there is nothing until the large one brings its sides: bars would come and go.
+    let back = v.style(ui.Style { bg: .Some(rgb(k.card, if whole || !small.image.is_none() { 0.0 } else { 1.0 })) })
+    let all = s.viewer()
+    v.col("lens", ui.Box { h: .Fill, pad: ui.Insets { left: std.num.max<f32>(lens.at.x - all.x, 0.0), top: std.num.max<f32>(lens.at.y - all.y, 0.0), right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.col("room", ui.Box { w: px(lens.at.w), h: px(lens.at.h), align: .Center, justify: .Center, style: v.style(ui.Style { clip_children: true, radius: lens.round, squircle: true, opacity: lens.shows, blocks_input: !s.closing, transition: .Snap }) }) { mut v =>
+            v.stack("frame", ui.Box { w: px(size.w), h: px(size.h), style: back }) { mut v =>
+                // The small one lies where the middle of the picture will be: it was cut from there, or from the top of a page.
+                v.col("middle", ui.Box { w: px(size.w), h: px(size.h), align: .Center, justify: if kind == .Doc { .Start } else { .Center } }) { mut v =>
+                    if !small.image.is_none() {
+                        // It stays until the picture over it is nearly there: two halves over black would blink darker.
+                        // On the way it has to follow the frame, and not a spring of its own.
+                        let under = v.style(if flies { ui.Style {} } else { ui.Style { opacity: if whole { 0.0 } else { 1.0 }, opacity_window: ui.OpacityWindow { start: 0.0, end: 0.2 }, transition: .Curve(SOFT) } })
+                        v.image_styled("small", ui.Size { w: side, h: side }, small.image, under)
+                    }
+                }
+                if !whole { return }
+                if video {
+                    if ui.ExternalSlot.new(VIDEO_SLOT) is .Some(slot) { v.image("video", size, ui.ImageId.external(slot)) }
+                } else if zoom <= 1.0 || flies {
+                    // Near the tile it takes the place of the small one at once: fading, the files would show through its sides.
+                    v.image_styled("img", size, pic.image, v.style(ui.Style { fade_enter: s.flown() > 0.5 }))
+                } else {
+                    // Growing around this point of the picture leaves its centre `pan` away from the middle.
+                    let grow = zoom - 1.0
+                    v.image_styled("img", size, pic.image, v.style(ui.Style { fade_enter: true, scale: zoom, anchor_x: 0.5 - pan.x / (size.w * grow), anchor_y: 0.5 - pan.y / (size.h * grow) }))
+                }
             }
-        }
-        if !whole { return }
-        if video {
-            if ui.ExternalSlot.new(VIDEO_SLOT) is .Some(slot) { v.image("video", size, ui.ImageId.external(slot)) }
-        } else if zoom <= 1.0 {
-            v.image_styled("img", size, pic.image, v.style(ui.Style { fade_enter: true }))
-        } else {
-            // Growing around this point of the picture leaves its centre `pan` away from the middle.
-            let grow = zoom - 1.0
-            v.image_styled("img", size, pic.image, v.style(ui.Style { fade_enter: true, scale: zoom, anchor_x: 0.5 - pan.x / (size.w * grow), anchor_y: 0.5 - pan.y / (size.h * grow) }))
         }
     }
 }

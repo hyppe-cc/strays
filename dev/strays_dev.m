@@ -14,6 +14,7 @@ void strays_dev_press(uint64_t host, float x, float y, float to_x, float to_y, u
 void strays_dev_side(uint64_t host, uint32_t forward, float x) {}
 void strays_dev_hover(uint64_t host, float x, float y) {}
 void strays_dev_key(uint64_t host, const uint8_t *chars, uint64_t len, uint32_t code, uint32_t mods) {}
+void strays_dev_compose(uint64_t host, const uint8_t *chars, uint64_t len) {}
 void strays_dev_aside(uint64_t host) {}
 void strays_dev_place(uint64_t host, float *x, float *y) {}
 void strays_dev_shot(uint64_t host, const uint8_t *path, uint64_t len) {}
@@ -41,14 +42,21 @@ void strays_dev_press(uint64_t host, float x, float y, float to_x, float to_y, u
     // A popover has a border around what it holds, for its arrow.
     NSPoint in = win.contentView.frame.origin, a = NSMakePoint(in.x + x, in.y + h - y), b = NSMakePoint(in.x + to_x, in.y + h - to_y);
     NSEventModifierFlags f = (mods & 1 ? NSEventModifierFlagCommand : 0) | (mods & 2 ? NSEventModifierFlagShift : 0);
+    if (mods & 64) { dev_mouse(win, NSEventTypeLeftMouseDragged, a, f, 1); dev_mouse(win, NSEventTypeLeftMouseUp, a, f, 1); return; }
     dev_mouse(win, NSEventTypeMouseMoved, a, f, 0);
     if (mods & 16) { dev_mouse(win, NSEventTypeRightMouseDown, a, 0, 1); dev_mouse(win, NSEventTypeRightMouseUp, a, 0, 1); return; }
+    // The real mouse stays out of a scripted drag. In a real one macOS has only one mouse to tell of.
+    static id g_alone;
+    if (!g_alone) g_alone = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskMouseMoved | NSEventMaskLeftMouseDragged | NSEventMaskMouseEntered | NSEventMaskMouseExited handler:^NSEvent *(NSEvent *e) {
+        return e.CGEvent && CGEventGetIntegerValueField(e.CGEvent, kCGEventSourceUnixProcessID) != getpid() ? nil : e;
+    }];
     dev_mouse(win, NSEventTypeLeftMouseDown, a, f, 1);
     if (mods & 8) {
         // Slow enough to be filmed.
         for (int i = 1; i <= 40; i++) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, i * 20 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
             dev_mouse(win, NSEventTypeLeftMouseDragged, NSMakePoint(a.x + (b.x - a.x) * i / 40, a.y + (b.y - a.y) * i / 40), f, 1);
         });
+        if (mods & 32) return;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ dev_mouse(win, NSEventTypeLeftMouseUp, b, f, 1); });
         return;
     }
@@ -102,18 +110,22 @@ void strays_dev_key(uint64_t host, const uint8_t *chars, uint64_t len, uint32_t 
         for (NSUInteger i = 0; i < s.length; i++) {
             NSString *one = [s substringWithRange:NSMakeRange(i, 1)];
             const char *at = memchr(keys, (int)[one.lowercaseString characterAtIndex:0], sizeof keys - 1);
-            for (int down = 1; down >= 0; down--)
-                [NSApp postEvent:[NSEvent keyEventWithType:down ? NSEventTypeKeyDown : NSEventTypeKeyUp location:NSZeroPoint modifierFlags:0
-                    timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:win.windowNumber context:nil characters:one charactersIgnoringModifiers:one
-                    isARepeat:NO keyCode:(unsigned short)(at ? at - keys : [one isEqualToString:@" "] ? 49 : 0)] atStart:NO];
+            unsigned short place = (unsigned short)(at ? at - keys : [one isEqualToString:@" "] ? 49 : 0);
+            // One after the other: where accents can be typed, the toolkit holds sixteen letters each turn and drops the rest.
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(i * 8 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+                for (int down = 1; down >= 0; down--)
+                    [NSApp postEvent:[NSEvent keyEventWithType:down ? NSEventTypeKeyDown : NSEventTypeKeyUp location:NSZeroPoint modifierFlags:0
+                        timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:win.windowNumber context:nil characters:one charactersIgnoringModifiers:one
+                        isARepeat:NO keyCode:place] atStart:NO];
+            });
         }
         return;
     }
-    // With Control, a keyboard sends other letters than the ones on its keys: these are what macOS makes of them.
+    // With Control or Option, a keyboard sends other letters than the ones on its keys: these are what macOS makes of them.
     NSString *plain = s;
-    if (mods & 32 && code) {
+    if (mods & 96 && code) {
         CGEventRef c = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)code, true);
-        CGEventSetFlags(c, kCGEventFlagMaskControl);
+        CGEventSetFlags(c, mods & 32 ? kCGEventFlagMaskControl : kCGEventFlagMaskAlternate);
         NSEvent *e = [NSEvent eventWithCGEvent:c];
         CFRelease(c);
         s = e.characters ?: s;
@@ -121,9 +133,22 @@ void strays_dev_key(uint64_t host, const uint8_t *chars, uint64_t len, uint32_t 
     }
     for (int down = 1; down >= 0; down--) {
         [NSApp postEvent:[NSEvent keyEventWithType:down ? NSEventTypeKeyDown : NSEventTypeKeyUp location:NSZeroPoint
-            modifierFlags:(mods & 1 ? NSEventModifierFlagCommand : 0) | (mods & 32 ? NSEventModifierFlagControl : 0) timestamp:NSProcessInfo.processInfo.systemUptime
+            modifierFlags:(mods & 1 ? NSEventModifierFlagCommand : 0) | (mods & 32 ? NSEventModifierFlagControl : 0) | (mods & 64 ? NSEventModifierFlagOption : 0) timestamp:NSProcessInfo.processInfo.systemUptime
             windowNumber:win.windowNumber context:nil characters:s charactersIgnoringModifiers:plain isARepeat:NO keyCode:(unsigned short)code] atStart:NO];
     }
+}
+
+// What an accent of two keys does. Events made by hand never get that far, in no app.
+void strays_dev_compose(uint64_t host, const uint8_t *chars, uint64_t len) {
+    NSView<NSTextInputClient> *v = (NSView<NSTextInputClient> *)dev_window(host).firstResponder;
+    NSString *s = [[NSString alloc] initWithBytes:chars length:len encoding:NSUTF8StringEncoding];
+    if (![v conformsToProtocol:@protocol(NSTextInputClient)]) { fprintf(stderr, "nothing to type in\n"); return; }
+    NSRange none = NSMakeRange(NSNotFound, 0);
+    [v setMarkedText:@"´" selectedRange:NSMakeRange(1, 0) replacementRange:none];
+    NSRect at = [v firstRectForCharacterRange:NSMakeRange(0, 0) actualRange:NULL];
+    NSRect in = [v.window convertRectFromScreen:at];
+    fprintf(stderr, "composing in %s ", object_getClassName(v)); fprintf(stderr, "%d at %.0f %.0f\n", v.hasMarkedText, in.origin.x, v.window.contentView.bounds.size.height - NSMaxY(in));
+    [v insertText:s replacementRange:none];
 }
 
 // Leaves only a corner of the window on screen, so a test run is not in anyone's way.
@@ -137,7 +162,12 @@ void strays_dev_aside(uint64_t host) {
     }];
     const char *here = getenv("STRAYS_HERE");  // stay in view, for a real mouse, or at X/Y/W/H for a recording
     double x, y, w, high;
-    if (here && sscanf(here, "%lf/%lf/%lf/%lf", &x, &y, &w, &high) == 4) [win setFrame:NSMakeRect(x, y, w, high) display:YES];
+    if (here && sscanf(here, "%lf/%lf/%lf/%lf", &x, &y, &w, &high) == 4) {
+        // Only the first window gets that size. The others keep theirs, in the same corner.
+        static BOOL sized;
+        if (!sized) [win setFrame:NSMakeRect(x, y, w, high) display:YES]; else [win setFrameOrigin:NSMakePoint(x, y)];
+        sized = YES;
+    }
     if (here) return;
     NSRect screen = NSScreen.screens.firstObject.frame;
     [win setFrameOrigin:NSMakePoint(NSMaxX(screen) - 24, NSMinY(screen) + 80)];

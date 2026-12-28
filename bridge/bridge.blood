@@ -23,9 +23,14 @@ pub extern service Native {
     fn track_clicks(host: u64) -> i32 = "strays_track_clicks"
     fn menu(host: u64, items: [u8], x: f32, y: f32, w: f32, h: f32, roomy: u32) -> u64 = "strays_menu"
     fn drag(host: u64, paths: [u8]) -> i32 = "strays_drag"
+    fn drag_places(spans: [f32]) = "strays_drag_places"
+    fn pages_dim(on: u32) = "strays_pages_dim"
+    fn bar_room(left: f32, room: f32) = "strays_bar_room"
+    fn bar_parts(views: [u8], items: [u8]) = "strays_bar_parts"
+    fn cover(to: f32) = "strays_cover"
     fn drop_rows(host: u64, spans: [f32], plain: u64) = "strays_drop_rows"
     fn bar_make(host: u64, labels: [u8], left: f32, right: f32, mid: f32) = "strays_bar_make"
-    fn bar_set(shown: u32, list: u32, selecting: u32, media: u32, size: f32, sort: u32, text: [u8]) = "strays_bar_set"
+    fn bar_set(has: u32, view: u32, selecting: u32, media: u32, size: f32, sort: u32, text: [u8]) = "strays_bar_set"
     fn bar_focus() = "strays_bar_focus"
     fn pdf_show(host: u64, path: [u8], stamp: i64, keys: u32, x: f32, y: f32, w: f32, h: f32) -> i32 = "strays_pdf_show"
     fn pdf_hide(softly: u32) = "strays_pdf_hide"
@@ -35,6 +40,13 @@ pub extern service Native {
     fn reader_place(host: u64, x: f32, y: f32, w: f32, h: f32) = "strays_reader_place"
     fn reader_hide(softly: u32) = "strays_reader_hide"
     fn reader_state(mut scroll: f32) -> u64 = "strays_reader_state"
+    fn code_text(which: u32, page: u64, path: [u8], text: [u8], runs: [u32], lines: [u32], inks: [u32], note: [u8], look: u32) = "strays_code_text"
+    fn code_line(which: u32, line: u32) = "strays_code_line"
+    fn code_place(which: u32, host: u64, x: f32, y: f32, w: f32, h: f32, softly: u32) = "strays_code_place"
+    fn code_hide(which: u32, softly: u32) = "strays_code_hide"
+    fn code_state(which: u32, mut top: u32) -> u32 = "strays_code_state"
+    fn leaves(side: u32, on: u32, x: f32, y: f32) = "strays_leaves"
+    fn bar_thin(on: u32, x: f32, top: f32, w: f32) = "strays_bar_thin"
     fn confirm(title: [u8], info: [u8], ok: [u8], cancel: [u8]) -> i32 = "strays_confirm"
     fn ask_name(title: [u8], info: [u8], value: [u8], ok: [u8], cancel: [u8], mut out: [u8]) -> u64 = "strays_ask_name"
     fn emoji_words(words: [u8], spanish: u32) = "strays_emoji_words"
@@ -67,6 +79,7 @@ pub extern service Native {
     fn airdrop(paths: [u8]) -> i32 = "strays_airdrop"
     fn home(mut out: [u8]) -> u64 = "strays_home"
     fn support(mut out: [u8]) -> u64 = "strays_support"
+    fn resources(mut out: [u8]) -> u64 = "strays_resources"
     fn sandboxed() -> u32 = "strays_sandboxed"
     fn can_read(path: [u8]) -> i32 = "strays_can_read"
     fn pick_folder(dir: [u8], message: [u8], prompt: [u8], mut out: [u8]) -> u64 = "strays_pick_folder"
@@ -75,6 +88,26 @@ pub extern service Native {
     fn restore_access() -> u64 = "strays_restore_access"
     fn language(mut out: [u8]) -> u64 = "strays_language"
     fn mac_name(mut out: [u8]) -> u64 = "strays_mac_name"
+    fn tty_there() -> u32 = "strays_tty_there"
+    fn plugins() = "strays_plugins"
+    fn plugins_ask() = "strays_plugins_ask"
+    fn plugin_fetch(no: u64, from: [u8], git: u32) = "strays_plugin_fetch"
+    fn plugin_settle(waiting: [u8], id: [u8], print: [u8], keep: u32) = "strays_plugin_settle"
+    fn plugin_drop(id: [u8]) = "strays_plugin_drop"
+    fn plugin_show(id: [u8], own: u32, log: u32) = "strays_plugin_show"
+    fn window_tone(host: u64, light: u32) = "strays_window_tone"
+    fn settings_item(title: [u8]) = "strays_settings_item"
+    fn tty_open(no: u64, dir: [u8], run: [u8], env: [u8], rows: u32, cols: u32) = "strays_tty_open"
+    fn link_open(no: u64, id: [u8], program: [u8], own: u32, print: [u8]) = "strays_link_open"
+    fn tty_read(fd: i32, mut out: [u8]) -> i64 = "strays_tty_read"
+    fn tty_write(fd: i32, bytes: [u8]) -> i64 = "strays_tty_write"
+    fn tty_size(fd: i32, rows: u32, cols: u32, width: u32, height: u32) = "strays_tty_size"
+    fn tty_busy(fd: i32) -> u32 = "strays_tty_busy"
+    fn tty_answer(no: u64, fine: u32, text: [u8]) = "strays_tty_answer"
+    fn tty_look(pid: i32) = "strays_tty_look"
+    fn tty_end(pid: i32) = "strays_tty_end"
+    fn tty_close(fd: i32) = "strays_tty_close"
+    fn tty_words(words: [u8]) = "strays_tty_words"
     fn now() -> i64 = "strays_now"
     fn zone(i: u32, mut from: i64, mut offset: i64) -> i32 = "strays_zone"
 }
@@ -123,7 +156,9 @@ pub enum NativeEvent {
     Drop { row: u64, paths: Vec<str>, dirs: bool }
     /// The controls of the bar.
     Search { text: str }
-    Layout { list: bool }
+    /// A part of the switch, and a button of a plugin.
+    View { at: u64 }
+    Item { at: u64 }
     Size { ratio: f32 }
     Sort { which: u64 }
     Select { on: bool }
@@ -149,6 +184,25 @@ pub enum NativeEvent {
     Menu { host: u64, no: u64, at: Option<u64> }
     /// Changed in the editor of a theme, see `read_theme`.
     Theme { text: str }
+    /// The terminal that was asked for as `no` is open, or could not open: then `fd` is -1.
+    TtyOpen { no: u64, pid: i32, fd: i32, why: str }
+    /// The same for the program of a plugin.
+    LinkOpen { no: u64, pid: i32, fd: i32, why: str }
+    /// What ran in one ended. `status` is as in a shell, or -1 when nobody knows.
+    TtyEnd { pid: i32, status: i32 }
+    /// Its shell is in another folder now.
+    TtyDir { pid: i32, dir: str }
+    /// The name of each folder of plugins, and after it what its file says, see `read_plugins`.
+    /// For those in the home folder come name, print, address and commit after it.
+    Plugins { texts: Vec<str>, facts: Vec<str> }
+    /// One that was asked for waits for a yes, or `why` says why not. Then: one was moved, or `why`.
+    PluginCame { no: u64, waiting: str, text: str, print: str, commit: str, why: str }
+    PluginDone { why: str }
+    /// `stray` in a terminal, which waits for the answer.
+    Asked { no: u64, pid: i32, word: str, to: str, line: u64 }
+    Settings
+    /// A file in the hand came to the edge at the left, or went away from the sidebar.
+    Near { on: bool }
 }
 
 /// The next waiting event, or `.None` when the queue is empty.
@@ -188,11 +242,12 @@ pub fn next_event() -> Option<NativeEvent> needs { Native } {
         }
         if kind == 10 {
             if a == 1 { return .Some(.Search { text: payload_text(len) ?? "" }) }
-            if a == 2 { return .Some(.Layout { list: b == 1 }) }
+            if a == 2 { return .Some(.View { at: b }) }
             if a == 3 { return .Some(.Size { ratio: b.to_f32() / 65536.0 }) }
             if a == 4 { return .Some(.Sort { which: b }) }
             if a == 5 { return .Some(.Select { on: b == 1 }) }
             if a == 6 { return .Some(.Media { on: b == 1 }) }
+            if a == 7 { return .Some(.Item { at: b }) }
         }
         if kind == 11 {
             let all = payload_text(len) ?? ""
@@ -211,6 +266,24 @@ pub fn next_event() -> Option<NativeEvent> needs { Native } {
         if kind == 19 { return .Some(.Number { host: a, n: b }) }
         if kind == 17 { return .Some(.Emoji { face: if len == 0 { "" } else { payload_text(len) ?? "" } }) }
         if kind == 18 { return .Some(.Theme { text: if len == 0 { "" } else { payload_text(len) ?? "" } }) }
+        if kind == 21 { return .Some(.TtyOpen { no: a, pid: (b >> 32).to_i32(), fd: if b == 0 { -1 } else { (b & 0xffff_ffff).to_i32() }, why: if len == 0 { "" } else { payload_text(len) ?? "" } }) }
+        if kind == 25 { return .Some(.LinkOpen { no: a, pid: (b >> 32).to_i32(), fd: if b == 0 { -1 } else { (b & 0xffff_ffff).to_i32() }, why: if len == 0 { "" } else { payload_text(len) ?? "" } }) }
+        if kind == 22 { return .Some(.TtyEnd { pid: a.to_i32(), status: if b > 255 { -1 } else { b.to_i32() } }) }
+        if kind == 24 { return .Some(.TtyDir { pid: a.to_i32(), dir: if len == 0 { "" } else { payload_text(len) ?? "" } }) }
+        if kind == 23 { let all = if len == 0 { "" } else { payload_text(len) ?? "" }; let parts: Vec<str> = if all.is_empty() { [] } else { all.split("\0") }; let n = std.num.min<u64>(b, parts.len()); return .Some(.Plugins { texts: parts.slice(0, n), facts: parts.slice(n, parts.len()) }) }
+        if kind == 26 {
+            let parts = (if len == 0 { "" } else { payload_text(len) ?? "" }).split("\0")
+            if parts.len() != 5 { return .Some(.PluginCame { no: a, waiting: "", text: "", print: "", commit: "", why: "no plugin.json" }) }
+            return .Some(.PluginCame { no: a, waiting: parts[0].clone(), text: parts[1].clone(), print: parts[2].clone(), commit: parts[3].clone(), why: parts[4].clone() })
+        }
+        if kind == 27 { return .Some(.PluginDone { why: if len == 0 { "" } else { payload_text(len) ?? "" } }) }
+        if kind == 29 {
+            let parts = (if len == 0 { "" } else { payload_text(len) ?? "" }).split("\0")
+            if parts.len() != 3 { return .Some(.Asked { no: a, pid: b.to_i32(), word: "", to: "", line: 0 }) }
+            return .Some(.Asked { no: a, pid: b.to_i32(), word: parts[0].clone(), to: parts[1].clone(), line: std.num.parse_u64(parts[2]) ?? 0 })
+        }
+        if kind == 28 { return .Some(.Settings) }
+        if kind == 30 { return .Some(.Near { on: a == 1 }) }
         if kind == 15 {
             if a == 1 { return .Some(.Shelf { act: .View }) }
             if a == 2 { return .Some(.Shelf { act: .AirDrop }) }
@@ -249,6 +322,15 @@ pub fn home_dir() -> str needs { Native } {
     let raw = std.bytes.Bytes.zeroed(PATH_CAP)
     let dst: [u8] = raw.slice_mut(0, PATH_CAP)
     let n = Native.home(mut dst)
+    raw.truncate(n)
+    raw.to_str() ?? ""
+}
+
+/// Where the files that come with the app are.
+pub fn resource_dir() -> str needs { Native } {
+    let raw = std.bytes.Bytes.zeroed(PATH_CAP)
+    let dst: [u8] = raw.slice_mut(0, PATH_CAP)
+    let n = Native.resources(mut dst)
     raw.truncate(n)
     raw.to_str() ?? ""
 }

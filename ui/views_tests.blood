@@ -1,0 +1,194 @@
+namespace strays
+
+priv const KEEPS: str = "{\"name\":\"Code\",\"program\":\"code\",\"for\":\"projects\",\"panel\":\"right\",\"size\":0.9,\"files\":\"thin\",\"open\":\"always\",\"options\":[{\"id\":\"open\",\"title\":\"Code view\",\"choices\":[{\"id\":\"always\",\"title\":\"Always\"},{\"id\":\"asked\",\"title\":\"When a file opens\"}]}],\"opens\":[{\"types\":[\"code\",\"text\"],\"priority\":100}],\"may\":[\"pages\",\"open\",\"changes.read\"]}"
+priv const LOOKS: str = "{\"name\":\"Source\",\"program\":\"source\",\"for\":\"projects\",\"panel\":\"files\",\"options\":[{\"id\":\"panel\",\"title\":\"Where\",\"choices\":[{\"id\":\"files\",\"title\":\"With the files\"},{\"id\":\"right\",\"title\":\"In a panel\"}]}],\"may\":[\"pages\",\"open\",\"changes.write\",\"bar\"]}"
+priv const PLAIN: str = "/u/Work/plain"
+
+/// The project with both of ours, as they come.
+priv fn bureau() -> State {
+    let s = studio()
+    s.set_plugins(["code", KEEPS.clone(), "source", LOOKS.clone()])
+    at_rest(mut s)
+    s
+}
+/// Source Control answers with its page.
+priv fn in_source(mut s: State) {
+    send(mut s, .PickView { at: 1 })
+    let teller = s.link_of("source") ?? 99
+    assert mail(mut s, teller).contains("plugin.open")
+    assert calls_in(mut s, "source", "page.open", "{\"id\":\"list\",\"title\":\"Source\"}").contains("null")
+    assert calls_in(mut s, "source", "page.set", "{\"id\":\"list\",\"tree\":{\"title\":\"main\",\"rows\":[{\"id\":\"r\",\"title\":\"b.ts\",\"path\":\"$DEMO/b.ts\"}]}}").contains("null")
+    at_rest(mut s)
+}
+
+test "a project opens as code at once, and without a file the panel says what to do" {
+    let s = bureau()
+    assert s.pages.is_empty() && s.thin() && s.stands(.Right) && s.front(.Right).is_none()
+    let lay = s.lay()
+    assert lay.main.x == SIDE_W && lay.main.w >= THIN_LEAST && lay.main.w <= THIN_W && lay.right.w > 600.0
+    let ready = ui.key("root").child("edge").child("body").child("right").child("panel").child("page").child("ready")
+    let r = rig(s)
+    assert (r.scene.rect_of(ready.child("title")) ?? NOWHERE).w > 10.0 || (r.scene.rect_of(ui.key("root").child("edge").child("body").child("right").child("panel").child("ready").child("title")) ?? NOWHERE).w > 10.0
+    // The first file and the last change nothing of the layout.
+    in_code(mut s, "a.ts")
+    at_rest(mut s)
+    assert s.lay() == lay && s.front(.Right).is_some()
+    send(mut s, .ClosePage { no: s.pages[0].no })
+    at_rest(mut s)
+    assert s.lay() == lay && s.thin()
+    // It can be put away and comes back, and elsewhere it is not there.
+    send(mut s, .TurnPanel { side: .Some(.Right), by_key: false })
+    at_rest(mut s)
+    assert !s.thin() && s.lay().right.w == 0.0 && s.can_turn(.Right)
+    send(mut s, .TurnPanel { side: .Some(.Right), by_key: false })
+    at_rest(mut s)
+    assert s.lay() == lay
+    send(mut s, .Go { folder: PLAIN.clone() })
+    at_rest(mut s)
+    assert !s.stands(.Right) && !s.thin() && !s.can_turn(.Right)
+}
+
+test "people choose when code shows and where Source Control is, and that is kept" {
+    let s = bureau()
+    send(mut s, .ChooseOption { plugin: "code", id: "open", to: "asked" })
+    at_rest(mut s)
+    assert !s.stands(.Right) && !s.thin()
+    let kept = false
+    for t in s.todo { if t is .Keep { kept = true } }
+    assert kept
+    in_code(mut s, "a.ts")
+    assert s.thin()
+    assert s.view_parts().len() == 2
+    send(mut s, .ChooseOption { plugin: "source", id: "panel", to: "right" })
+    assert s.view_parts().len() == 1 && !s.has_switch() && s.more_plugins().len() == 1
+    let t = bureau()
+    assert restore_settings(encode_settings(s), mut t)
+    let (code, source) = (t.known("code") ?? 9, t.known("source") ?? 9)
+    assert t.option_of(t.roster.known[code], "open") == "asked" && t.home_side(t.roster.known[source]) == .Right && !t.is_among(t.roster.known[source])
+    // A choice that a newer version no longer has counts as none.
+    t.roster.chosen = [Chosen { plugin: "code", id: "open", to: "sometimes" }]
+    assert t.option_of(t.roster.known[code], "open") == "always"
+}
+
+test "a plugin hears what people chose about it" {
+    let s = bureau()
+    let at = s.wake_plugin("code") ?? 99
+    assert mail(mut s, at).contains("\"options\":[{\"plugin\":\"code\",\"id\":\"open\",\"to\":\"always\"}]")
+    send(mut s, .ChooseOption { plugin: "code", id: "open", to: "asked" })
+    let told = mail(mut s, at)
+    assert told.contains("options.changed") && told.contains("\"to\":\"asked\"")
+}
+
+test "options that say nothing, or something Strays does not know, make a plugin unreadable" {
+    for bad in ["{\"id\":\"a\",\"title\":\"A\",\"choices\":[{\"id\":\"x\",\"title\":\"X\"}]}", "{\"id\":\"panel\",\"title\":\"A\",\"choices\":[{\"id\":\"right\",\"title\":\"X\"},{\"id\":\"top\",\"title\":\"Y\"}]}", "{\"id\":\"\",\"title\":\"A\",\"choices\":[{\"id\":\"x\",\"title\":\"X\"},{\"id\":\"y\",\"title\":\"Y\"}]}"] {
+        assert read_plugins(["p", "{\"run\":\"x\",\"options\":[$bad]}"]).broken == ["p"]
+    }
+    assert read_plugins(["p", "{\"run\":\"x\",\"open\":\"never\"}"]).broken == ["p"]
+}
+
+test "the switch over the files goes to Source Control and back, in the same place" {
+    let s = bureau()
+    assert [p.plugin.clone() for p in s.view_parts()] == ["", "source"] && s.view_on() == 0
+    let lay = s.lay()
+    in_source(mut s)
+    let page = s.viewed() ?? 99
+    assert page == 0 && s.view_on() == 1 && s.lay() == lay && s.front(.Right).is_none() && s.tabs_in(.Right).is_empty()
+    assert s.context().bar.view == "source"
+    let r = rig(s)
+    let files = ui.key("root").child("edge").child("body").child("main").child("files")
+    for key in [files.child("thin bar").child("which").child("switch").child("view 0"), files.child("thin bar").child("which").child("switch").child("view 1"), files.child("middle").child("rows page")] {
+        let at = r.scene.rect_of(key) ?? NOWHERE
+        assert at.w > 20.0 && at.h > 16.0 && at.x >= lay.main.x && at.x + at.w <= lay.main.x + lay.main.w
+    }
+    // Keys do not act on files that nobody sees.
+    let cursor = s.cursor.clone()
+    send(mut s, .Move { dx: 0, dy: 1, extend: false })
+    send(mut s, .Do { act: .Trash })
+    assert s.cursor == cursor && s.file_at(lay.main.x + 40.0, s.grid().top + 10.0).is_none()
+    // A search is about files, and after it the view is there again.
+    send(mut s, .Find { text: "a" })
+    assert s.viewed().is_none() && s.view_on() == 0
+    send(mut s, .Find { text: "" })
+    assert s.viewed() == .Some(0)
+    send(mut s, .PickView { at: 0 })
+    assert s.viewed().is_none() && s.view_on() == 0 && s.pages.len() == 1
+    // It has its page already.
+    send(mut s, .PickView { at: 1 })
+    assert s.viewed() == .Some(0)
+}
+
+test "a row of Source Control is dragged out as its file, from where it is drawn" {
+    let s = bureau()
+    in_source(mut s)
+    let rows = "{\"id\":\"h\",\"title\":\"Changed\",\"head\":true},{\"id\":\"r\",\"title\":\"b.ts\",\"path\":\"$DEMO/b.ts\"},{\"id\":\"o\",\"title\":\"other\",\"path\":\"/u/other.txt\"},{\"id\":\"u\",\"title\":\"up\",\"path\":\"$DEMO/../up.txt\"}"
+    assert calls_in(mut s, "source", "page.set", "{\"id\":\"list\",\"tree\":{\"title\":\"main\",\"rows\":[$rows]}}").contains("null")
+    at_rest(mut s)
+    let r = rig(s)
+    let page = r.scene.rect_of(ui.key("root").child("edge").child("body").child("main").child("files").child("middle").child("rows page")) ?? NOWHERE
+    let (x, top) = (page.x + 40.0, page.y + TREE_HEAD)
+    let file: Option<str> = .Some("$DEMO/b.ts")
+    assert page.w > 20.0 && s.page_file_at(x, top + TREE_ROW + 1.0) == file && s.page_file_at(x, top + 2.0 * TREE_ROW - 1.0) == file
+    // Not a heading, nor what lies outside of the project, nor under the last row, nor beside the page.
+    for n in [0.5f32, 2.5, 3.5, 4.5] { assert s.page_file_at(x, top + n * TREE_ROW).is_none() }
+    assert s.page_file_at(x, page.y + 5.0).is_none() && s.page_file_at(page.x + page.w + 5.0, top + TREE_ROW + 1.0).is_none()
+    // With the files back it is theirs to say.
+    send(mut s, .PickView { at: 0 })
+    assert s.page_file_at(x, top + TREE_ROW + 1.0).is_none()
+}
+
+test "a file that is gone opens beside its view, not in its place" {
+    let s = bureau()
+    in_source(mut s)
+    // Its row was pressed.
+    send(mut s, .PressRow { no: s.pages[0].no, row: "r" })
+    assert calls_in(mut s, "source", "page.open", "{\"id\":\"gone\",\"title\":\"x\",\"side\":\"right\",\"files\":\"thin\"}").contains("null")
+    assert s.viewed() == .Some(0) && s.tabs_in(.Right).len() == 1
+}
+
+test "the bar has only what does something here" {
+    let s = bureau()
+    assert !s.bar_has("sort") && !s.bar_has("media") && s.bar_has("select") && s.bar_has("layout")
+    in_source(mut s)
+    assert !s.bar_has("select")
+    send(mut s, .Go { folder: PLAIN.clone() })
+    at_rest(mut s)
+    for part in BAR_PARTS { assert s.bar_has(part) }
+    assert [p.name.clone() for p in s.view_parts()] == ["Grid", "List"]
+    send(mut s, .PickView { at: 1 })
+    assert s.list && s.view_on() == 1 && s.context().bar.view == "list"
+}
+
+test "a plugin puts buttons over the files, leaves parts out, and hears of a press" {
+    let s = bureau()
+    let set = "{\"items\":[{\"id\":\"pull\",\"title\":\"Pull\",\"icon\":\"arrow.down\",\"on\":true}],\"hide\":[\"select\"]}"
+    assert calls_in(mut s, "code", "bar.set", set).contains("\\\"bar\\\"")
+    assert calls_in(mut s, "source", "bar.set", set).contains("null")
+    assert s.bar_items().len() == 1 && !s.bar_has("select")
+    let _ = rig(s)
+    let at = s.link_of("source") ?? 99
+    let _ = mail(mut s, at)
+    send(mut s, .PressItem { at: 0 })
+    assert mail(mut s, at).contains("bar.pressed")
+    for bad in ["{\"hide\":[\"search\"]}", "{\"items\":[{\"id\":\"a\",\"title\":\"\",\"icon\":\"x\"}]}", "{\"items\":[{\"id\":\"a\",\"title\":\"a\",\"icon\":\"x\"},{\"id\":\"b\",\"title\":\"a\",\"icon\":\"x\"},{\"id\":\"c\",\"title\":\"a\",\"icon\":\"x\"},{\"id\":\"d\",\"title\":\"a\",\"icon\":\"x\"}]}"] { assert calls_in(mut s, "source", "bar.set", bad).contains("error") }
+    // Only where it can be used, and only while it runs.
+    send(mut s, .Go { folder: PLAIN.clone() })
+    assert s.bar_items().is_empty() && s.bar_has("select")
+    send(mut s, .Go { folder: DEMO.clone() })
+    assert s.bar_items().len() == 1
+    s.link_fell(s.links[at].no)
+    assert s.bar_items().is_empty() && s.bar_has("select")
+}
+
+test "a plugin changes how files show only after people did something" {
+    let s = bureau()
+    send(mut s, .Go { folder: PLAIN.clone() })
+    at_rest(mut s)
+    let at = s.wake_plugin("source") ?? 99
+    s.links[at].asked = .None
+    assert calls_in(mut s, "source", "bar.choose", "{\"view\":\"list\"}").contains("nobody did anything") && !s.list
+    s.links[at].asked = .Some(s.pane.now)
+    assert calls_in(mut s, "source", "bar.choose", "{\"view\":\"list\",\"sort\":\"name\",\"media\":true}").contains("null")
+    assert s.list && s.query.sort == .Name && s.query.media
+    assert s.context().bar == (BarNow { view: "list", sort: "name", media: true })
+    for bad in ["{\"view\":\"map\"}", "{\"sort\":\"color\"}"] { assert calls_in(mut s, "source", "bar.choose", bad).contains("error") }
+}

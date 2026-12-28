@@ -1,7 +1,7 @@
 /// The folders above the files, and the way into them and back.
 namespace strays
 
-priv fn flow() -> ui.Id { ui.key("root").child("edge").child("body").child("files").child("middle").child("main").child("grid").child("flow") }
+priv fn flow() -> ui.Id { ui.key("root").child("edge").child("body").child("main").child("files").child("middle").child("grid").child("flow") }
 
 /// Two folders in the sidebar, folders in those, and one in the home folder that only Home knows.
 priv fn nested() -> State {
@@ -105,7 +105,7 @@ test "folders are a grid above the files, also in a list, and a click goes in" {
         let trip = r.scene.rect_of(flow().child("folders").index(0).index(0)) ?? NOWHERE
         click(mut r, mut s, trip.x + 60.0, trip.y + 20.0)
         assert s.trail.len() == 2
-        let step = r.scene.rect_of(ui.key("root").child("edge").child("body").child("files").child("trail").child("step 1")) ?? NOWHERE
+        let step = r.scene.rect_of(ui.key("root").child("edge").child("body").child("main").child("files").child("trail").child("step 1")) ?? NOWHERE
         assert step.w > 0.0
         click(mut r, mut s, step.x + 5.0, step.y + step.h / 2.0)
         assert s.query.folder == "/u/Downloads" && s.trail.is_empty()
@@ -193,7 +193,7 @@ priv fn path_names(s: State) -> str { std.text.join([if p.is_empty() { "All" } e
 test "the path is always at the bottom, and each step of it goes there" {
     let s = nested()
     let r = rig(s)
-    let files = ui.key("root").child("edge").child("body").child("files")
+    let files = ui.key("root").child("edge").child("body").child("main").child("files")
     let bar = r.scene.rect_of(files.child("trail")) ?? NOWHERE
     assert path_names(s) == "All" && bar.y + bar.h == s.win_h - EDGE && s.grid().top + s.grid().view_h == bar.y - 1.0
     send(mut s, .Enter { path: "/u/Downloads" })

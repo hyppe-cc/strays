@@ -1,0 +1,112 @@
+/// How the page of a plugin looks. Code is a native text view over the canvas, see `strays_reader.m`, under a head that
+/// says which file it is and what changed. Rows are drawn here, as the tree of a project is.
+namespace strays
+
+priv const PAGE_PAD: f32 = 12.0
+priv const ROW_IN: f32 = 16.0
+
+fn draw_sheet(s: State, mut v: ui.View<Msg>, k: Tone, i: u64, at: ui.Rect) {
+    match s.pages[i].what {
+        .Code => draw_code_head(s, mut v, k, i, at.w)
+        .Tree => draw_rows_page(s, mut v, k, i, at)
+        .Fields => draw_fields(s, mut v, k, i, at)
+        // Its file is known before what is in it.
+        .Nothing => if !s.pages[i].path.is_empty() { draw_code_head(s, mut v, k, i, at.w) }
+    }
+}
+
+/// Where the file lies in its project, the switch for what changed, and the one that shows Markdown formatted.
+priv fn draw_code_head(s: State, mut v: ui.View<Msg>, k: Tone, i: u64, w: f32) {
+    let no = s.pages[i].no
+    let path = s.pages[i].path.clone()
+    let dir = s.pages[i].dir.clone()
+    let place: str = if is_under(path, dir) && path.len() > dir.len() + 1 { path[dir.len() + 1..].clone() } else { path.clone() }
+    let c = (s.pages[i].code.plus, s.pages[i].code.minus, s.pages[i].code.shows)
+    let on = s.is_formatted(i)
+    // Formatted it is the file as it is now, so there is nothing to switch.
+    let turns = c.0 + c.1 > 0 && !on
+    let (plus, minus): (str, str) = ("+${c.0}", "−${c.1}")
+    let wide = v.measure_text(plus, NOTE) + v.measure_text(minus, NOTE) + 24.0
+    let word = tr(s.lang, .Preview)
+    let long = v.measure_text(word, NOTE) + 18.0
+    let rest = w - PAGE_PAD - HEAD_PAD - 38.0 - if turns { wide + 8.0 } else { 0.0 } - if s.pages[i].code.markdown { long + 8.0 } else { 0.0 }
+    v.col("code", ui.Box { w: px(w), h: .Fill }) { mut v =>
+        v.row("top", ui.Box { h: px(CODE_HEAD - 1.0), gap: 8.0, align: .Center, pad: ui.Insets { left: PAGE_PAD, top: 0.0, right: HEAD_PAD, bottom: 0.0 } }) { mut v =>
+            v.text_box("place", if rest > 40.0 { fit_name(mut v, place, NOTE, rest) } else { "" }, .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(k.dim)), font: NOTE }))
+            if turns {
+                let name = tr(s.lang, if c.2 { .HideChanges } else { .ShowChanges })
+                v.stack("changes", ui.Box { w: px(wide), h: px(HEAD_ICON) }) { mut v =>
+                    v.button_box("hit", name, .Fill, .Fill, switch_style(mut v, k, c.2), .TurnChanges { no })
+                    v.row("face", ui.Box { h: .Fill, gap: 6.0, align: .Center, justify: .Center }) { mut v =>
+                        v.text("plus", plus, v.style(ui.Style { color: .Some(rgb(if c.2 { k.tone_of("new") } else { k.dim })), font: NOTE }))
+                        v.text("minus", minus, v.style(ui.Style { color: .Some(rgb(if c.2 { k.tone_of("gone") } else { k.dim })), font: NOTE }))
+                    }
+                }
+            }
+            if s.pages[i].code.markdown {
+                v.stack("preview", ui.Box { w: px(long), h: px(HEAD_ICON) }) { mut v =>
+                    v.button_box("hit", if on { tr(s.lang, .ShowSource) } else { word }, .Fill, .Fill, switch_style(mut v, k, on), .TurnPreview { no })
+                    v.row("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.text("word", word, v.style(ui.Style { color: .Some(rgb(if on { k.ink } else { k.dim })), font: NOTE }))
+                    }
+                }
+            }
+            icon_button(mut v, k, "open", tr(s.lang, .Open), "arrow.up.forward.app", k.ground, k.lit(k.ground), .OpenAway { path: path.clone() }, true)
+        }
+        v.rect("line", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(rgb(k.mix(k.ground, 0.09))) }) })
+    }
+}
+
+/// The ground of a switch in the head, lit while it is on.
+priv fn switch_style(mut v: ui.View<Msg>, k: Tone, on: bool) -> ui.StyleId {
+    let back = if on { k.card } else { k.ground }
+    v.style(ui.Style { font: UNSEEN, radius: ROUND_PART, bg: .Some(rgb(back)), hover_bg: .Some(rgb(k.lit(back))), pressed_bg: .Some(rgb(k.lit(back, 1.6))) })
+}
+
+priv fn draw_rows_page(s: State, mut v: ui.View<Msg>, k: Tone, i: u64, at: ui.Rect) {
+    let no = s.pages[i].no
+    let n = s.pages[i].tree.rows.len()
+    let scroll = std.num.min<f32>(s.pages[i].scroll, s.page_most(i))
+    let room = std.num.max<f32>(s.page_room(i) - TREE_HEAD, 0.0)
+    let first = std.num.min<u64>((scroll / TREE_ROW).to_u64(), n)
+    let end = std.num.min<u64>(((scroll + room) / TREE_ROW).to_u64() + 1, n)
+    v.col("rows page", ui.Box { w: px(at.w), h: .Fill }) { mut v =>
+        v.col("top", ui.Box { h: px(TREE_HEAD), justify: .Center, gap: 1.0, pad: ui.Insets.xy(PAGE_PAD, 0.0) }) { mut v =>
+            v.text("title", fit_name(mut v, s.pages[i].tree.title, STRONG, at.w - 2.0 * PAGE_PAD), v.style(ui.Style { color: .Some(rgb(k.ink)), font: STRONG }))
+            if !s.pages[i].tree.note.is_empty() { v.text("note", fit_name(mut v, s.pages[i].tree.note, TINY, at.w - 2.0 * PAGE_PAD), v.style(ui.Style { color: .Some(rgb(k.dim)), font: TINY })) }
+        }
+        v.list("rows", ui.Box { h: .Fill }, ui.ListAt { first, end, anchor: first, top: first.to_f32() * TREE_ROW - scroll, sticky: .None, count: n }) { mut v =>
+            for r in first..end { draw_line_row(s, mut v, k, i, r, no, at.w - 2.0 * HEAD_PAD) }
+        }
+    }
+    v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.ScrollPage { no, dy }) } else { .Pass } }
+}
+priv fn draw_line_row(s: State, mut v: ui.View<Msg>, k: Tone, i: u64, r: u64, no: u64, w: f32) {
+    let t = s.pages[i].tree.rows[r].clone()
+    v.row_ix(r, ui.Box { h: px(TREE_ROW), pad: ui.Insets.xy(HEAD_PAD, 0.0) }) { mut v =>
+        if t.head {
+            v.row("head", ui.Box { h: .Fill, align: .End, pad: ui.Insets { left: 4.0, top: 0.0, right: 4.0, bottom: 5.0 } }) { mut v =>
+                v.text_box("name", t.title, .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(k.dim)), font: TINY }))
+                if !t.note.is_empty() { v.text("note", t.note, v.style(ui.Style { color: .Some(rgb(k.dim)), font: TINY })) }
+            }
+            return
+        }
+        // The file that is open beside it is the one that is on.
+        let on = !t.path.is_empty() && if s.file_page() is .Some(p) { s.pages[p].path == t.path } else { s.reading && s.read == t.path }
+        let back = if on { k.card } else { k.ground }
+        v.stack("row", ui.Box { w: px(w), h: .Fill }) { mut v =>
+            v.button_box("hit", t.title, .Fill, .Fill, v.style(ui.Style { font: UNSEEN, radius: ROUND_PART, bg: .Some(rgb(back)), hover_bg: .Some(rgb(k.lit(back))), pressed_bg: .Some(rgb(k.lit(back, 1.6))) }), .PressRow { no, row: t.id.clone() })
+            let facts: str = "${if t.plus > 0 { "+${t.plus}" } else { "" }}${if t.plus > 0 && t.minus > 0 { " " } else { "" }}${if t.minus > 0 { "−${t.minus}" } else { "" }}"
+            let left = w - 60.0 - t.depth.to_f32() * ROW_IN - v.measure_text(facts, TINY)
+            let name = fit_name(mut v, t.title, BODY, std.num.max<f32>(left, 40.0))
+            v.row("face", ui.Box { h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets { left: 4.0 + t.depth.to_f32() * ROW_IN, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v =>
+                if !t.path.is_empty() { v.icon("icon", t.path, ui.Size { w: 18.0, h: 18.0 }, ui.IconSpec { kind: .File, tint: .Native { alpha: 1.0 } }) }
+                let rest = left - v.measure_text(name, BODY) - 6.0
+                v.text("name", name, v.style(ui.Style { color: .Some(rgb(k.ink)), font: BODY }))
+                v.text_box("note", if rest > 30.0 { fit_name(mut v, t.note, TINY, rest) } else { "" }, .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(k.dim)), font: TINY }))
+                if !facts.is_empty() { v.text("facts", facts, v.style(ui.Style { color: .Some(rgb(k.dim)), font: TINY })) }
+                if !t.mark.is_empty() { v.text("mark", t.mark, v.style(ui.Style { color: .Some(rgb(k.tone_of(t.tone))), font: NOTE })) }
+            }
+        }
+    }
+}

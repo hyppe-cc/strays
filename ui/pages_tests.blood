@@ -1,0 +1,323 @@
+namespace strays
+
+priv const OPENER: str = "{\"name\":\"Code\",\"program\":\"code\",\"for\":\"projects\",\"panel\":\"right\",\"size\":0.9,\"files\":\"thin\",\"opens\":[{\"types\":[\"code\",\"text\"],\"priority\":100}],\"may\":[\"pages\",\"open\",\"changes.read\"]}"
+priv const TELLER: str = "{\"name\":\"Source\",\"program\":\"source\",\"for\":\"projects\",\"panel\":\"right\",\"size\":320,\"may\":[\"pages\",\"open\",\"changes.write\"]}"
+priv const DEMO: str = "/u/Work/demo"
+
+/// A project on screen, with one plugin that opens code and another that knows what changed.
+priv fn studio(w: f32 = 1120.0) -> State {
+    let s = bench()
+    s.any_program = true
+    s.win_w = w
+    s.set_plugins(["code", OPENER.clone(), "source", TELLER.clone()])
+    for n in ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts", "f.ts", "g.ts"] { let _ = s.lib.put(Found { path: "$DEMO/$n", kind: .Other, size: 1, modified: 1, project: true }) }
+    send(mut s, .Go { folder: DEMO.clone() })
+    let _ = s.tend_pane(1)
+    s
+}
+/// What a plugin says, and what Strays answers.
+priv fn calls_in(mut s: State, id: str, what: str, params: str, no: i64 = 1) -> str {
+    let at = s.wake_plugin(id) ?? return "gone"
+    api_says(mut s, at, "{\"jsonrpc\":\"2.0\",\"id\":$no,\"method\":\"$what\",\"params\":$params}")
+}
+/// The answer to the last question about a file.
+priv fn agrees(mut s: State, id: str, yes: bool) {
+    let at = s.wake_plugin(id) ?? return
+    let _ = api_says(mut s, at, "{\"jsonrpc\":\"2.0\",\"id\":${s.asked_no},\"result\":$yes}")
+}
+/// A click on a file, the plugin that takes it, and its page.
+priv fn in_code(mut s: State, name: str) {
+    let path = "$DEMO/$name"
+    s.open_file(path, 0, false)
+    if s.asked_files.is_empty() { return }
+    agrees(mut s, "code", true)
+    assert calls_in(mut s, "code", "page.open", "{\"id\":\"$path\",\"title\":\"$name\",\"path\":\"$path\"}").contains("\"result\":null")
+    assert calls_in(mut s, "code", "page.set", "{\"id\":\"$path\",\"code\":{\"text\":\"one\\ntwo\\n\"}}").contains("\"result\":null")
+}
+/// What moves starts in the first turn, and is there long before the second.
+priv fn at_rest(mut s: State) { for _i in 0u64..2 { let _ = s.tend_pane(s.pane.now + 5_000_000_000) } }
+
+test "the plugin with the highest priority opens a file, and people's click shows Preview when none does" {
+    let s = studio()
+    assert s.openers("$DEMO/a.ts") == ["code"]
+    // Only in a project, and only what it says it opens.
+    assert s.openers("/u/Work/plain/n.txt").is_empty() && s.openers("$DEMO/x.png").is_empty() && s.openers("$DEMO/README.md").is_empty()
+    s.set_plugins(["low", OPENER.replace("100", "10"), "code", OPENER.clone(), "same", OPENER.clone(), "none", OPENER.replace("100", "0")])
+    let who = s.openers("$DEMO/a.ts")
+    assert who.len() == 3 && who[2] == "low" && !who.contains("none")
+    // The first says no, so the next is asked, and at last Preview has it.
+    s.open_file("$DEMO/a.ts", 0, false)
+    for id in who { assert s.asked_files.len() == 1 && s.asked_files[0].plugin == id && !s.previews(); agrees(mut s, id, false) }
+    assert s.asked_files.is_empty() && s.previews() && s.read == "$DEMO/a.ts"
+}
+
+test "one that says nothing is passed over, and one that is late changes nothing" {
+    let s = studio()
+    s.open_file("$DEMO/a.ts", 0, false)
+    let no = s.asked_no
+    let _ = s.tend_pane(s.pane.now + 100_000_000)
+    assert !s.previews() && s.asked_files.len() == 1
+    at_rest(mut s)
+    assert s.previews() && s.asked_files.is_empty()
+    s.answered("code", no, true)
+    assert s.previews()
+}
+
+test "code takes most of the window, the files get thin beside it, and all comes back with its last page" {
+    for (w, least) in [(1120.0f32, 0.57f32), (1512.0, 0.68), (2200.0, 0.78)] {
+        let s = studio(w)
+        let before = s.lay().main
+        assert !s.thin() && before.x == SIDE_W
+        in_code(mut s, "a.ts")
+        at_rest(mut s)
+        let l = s.lay()
+        assert s.thin() && l.main.x == SIDE_W && s.has_side() && l.main.w >= THIN_LEAST && l.main.w <= THIN_W
+        assert l.right.w >= w * least && l.right.w <= w * 0.9 + 1.0 && l.right.x == l.main.x + l.main.w + PANEL_GAP
+        in_code(mut s, "b.ts")
+        assert s.pages.len() == 2 && s.tabs_in(.Right).len() == 2
+        for i in [1u64, 0] { send(mut s, .ClosePage { no: s.pages[i].no }) }
+        at_rest(mut s)
+        assert !s.thin() && s.lay().main == before
+    }
+}
+
+test "a click on an open file goes to its tab, and the arrow keys use one tab for all they pass" {
+    let s = studio()
+    in_code(mut s, "a.ts")
+    in_code(mut s, "b.ts")
+    let first = s.pages[0].no
+    s.open_file("$DEMO/a.ts", 7, false)
+    assert s.asked_files.is_empty() && s.pages.len() == 2 && s.front(.Right) == .Some(.Page { no: first }) && s.pages[0].line == 7
+    for n in ["c.ts", "d.ts", "e.ts"] {
+        s.open_file("$DEMO/$n", 0, true)
+        agrees(mut s, "code", true)
+        let _ = calls_in(mut s, "code", "page.open", "{\"id\":\"$DEMO/$n\",\"path\":\"$DEMO/$n\",\"glance\":true}")
+    }
+    assert s.pages.len() == 3 && s.pages[2].id == "$DEMO/e.ts" && s.pages[2].glance
+    // A click on it makes it stay.
+    s.open_file("$DEMO/e.ts", 0, false)
+    assert !s.pages[2].glance
+}
+
+test "pages belong to their project" {
+    let s = studio()
+    in_code(mut s, "a.ts")
+    send(mut s, .Go { folder: "/u/Work/plain" })
+    at_rest(mut s)
+    assert s.pages_here().is_empty() && !s.thin() && s.pages.len() == 1
+    send(mut s, .Go { folder: "$DEMO/src" })
+    assert s.pages_here().len() == 1 && s.thin()
+}
+
+test "going into a project and out of it glides, and what lies on the panels is laid out only once" {
+    let s = studio()
+    in_code(mut s, "a.ts")
+    at_rest(mut s)
+    let code = s.lay()
+    s.calm = false
+    send(mut s, .Go { folder: "/u/Work/plain" })
+    // However long nothing happened before, it starts where it was.
+    let _ = s.tend_pane(s.pane.now + 60_000_000_000)
+    assert s.gliding() && s.lay().main == code.main && s.leaving(.Right) == code.right
+    let wide = s.files_w(s.win_w, s.win_h)
+    let tile = s.grid().tile
+    let _ = s.tend_pane(s.pane.now + 100_000_000)
+    assert s.lay().main.w > code.main.w && s.lay().main.w < wide && s.leaving(.Right).x > code.right.x && s.leaving(.Right).w == code.right.w
+    assert s.files_w(s.win_w, s.win_h) == wide && s.grid().tile == tile
+    // Back before it is there: it goes on from where it is.
+    let half = s.lay().main
+    send(mut s, .Go { folder: "$DEMO/src" })
+    let _ = s.tend_pane(s.pane.now + 1_000_000)
+    assert s.gliding() && std.num.max<f32>(s.lay().main.w - half.w, half.w - s.lay().main.w) < 8.0
+    at_rest(mut s)
+    assert !s.gliding() && s.lay() == code && s.leaving(.Right).w == 0.0
+    // The one that comes is as large as it will be from the start.
+    send(mut s, .Go { folder: "/u/Work/plain" })
+    at_rest(mut s)
+    let plain = s.lay()
+    send(mut s, .Go { folder: "$DEMO/src" })
+    let _ = s.tend_pane(s.pane.now + 1_000_000)
+    assert s.lay().main == plain.main && s.lay().right.w == code.right.w && s.lay().right.x == plain.main.x + plain.main.w + PANEL_GAP
+    // Another width of the window is not a reason to glide, and neither is anything with less motion.
+    at_rest(mut s)
+    s.win_w += 200.0
+    let _ = s.tend_pane(s.pane.now + 1_000_000)
+    assert !s.gliding()
+    s.calm = true
+    send(mut s, .Go { folder: "/u/Work/plain" })
+    let _ = s.tend_pane(s.pane.now + 1_000_000)
+    assert !s.gliding() && !s.thin()
+}
+
+test "the file before stays until the next one is read, but not for long" {
+    let s = studio()
+    let path = "$DEMO/a.ts"
+    s.open_file(path, 0, false)
+    agrees(mut s, "code", true)
+    let _ = calls_in(mut s, "code", "page.open", "{\"id\":\"$path\",\"path\":\"$path\"}")
+    assert s.is_awaited(0)
+    // The panel has opened with it, and the turn after that is its own.
+    for _i in 0u64..2 { let _ = s.tend_pane(s.pane.now + 1_000_000) }
+    assert (s.pane.due ?? 0) == s.pages[0].born + BLANK_NS
+    let _ = s.tend_pane(s.pane.now + BLANK_NS)
+    assert !s.is_awaited(0)
+    in_code(mut s, "b.ts")
+    assert !s.is_awaited(1)
+}
+
+test "the files get large again on request, and thin with the next one" {
+    let s = studio()
+    in_code(mut s, "a.ts")
+    at_rest(mut s)
+    s.set_thin(false)
+    at_rest(mut s)
+    assert !s.thin() && s.lay().main.x == SIDE_W && s.lay().main.w >= FILES_W && s.front(.Right).is_some()
+    assert s.thin_place(false) == s.lay().right
+    s.set_thin(true)
+    at_rest(mut s)
+    assert s.thin() && s.thin_place(true).x == s.lay().right.x
+}
+
+test "thin files are a tree with names, coloured by whoever knows what changed" {
+    let s = studio()
+    s.list = false
+    in_code(mut s, "a.ts")
+    at_rest(mut s)
+    assert s.in_tree() && !s.knows_changes()
+    let set = "{\"project\":\"$DEMO\",\"files\":[{\"path\":\"$DEMO/b.ts\",\"mark\":\"M\"},{\"path\":\"$DEMO/src/a.js\",\"mark\":\"U\",\"tone\":\"new\"}]}"
+    assert calls_in(mut s, "source", "changes.set", set).contains("\"result\"")
+    assert s.knows_changes()
+    assert (s.change("$DEMO/b.ts") ?? Change { path: "" }).tone == "changed" && s.change("$DEMO/a.ts").is_none()
+    // Whoever said so is gone, and so is what it said.
+    s.drop_changes("source")
+    assert !s.knows_changes() && s.change("$DEMO/b.ts").is_none()
+}
+
+test "a question how a file was goes to who knows, and the answer to who asked" {
+    let s = studio()
+    // Nobody knows yet, so whoever could is started.
+    assert calls_in(mut s, "code", "changes.of", "{\"path\":\"$DEMO/b.ts\"}", 41).contains("\"changed\":false")
+    let teller = s.link_of("source") ?? 99
+    assert teller == 1
+    let code = s.link_of("code") ?? 99
+    let _ = mail(mut s, code)
+    let _ = calls_in(mut s, "source", "changes.set", "{\"project\":\"$DEMO\",\"files\":[{\"path\":\"$DEMO/b.ts\"}]}")
+    assert mail(mut s, code).contains("changes.changed")
+    let _ = mail(mut s, teller)
+    assert calls_in(mut s, "code", "changes.of", "{\"path\":\"$DEMO/b.ts\"}", 42).is_empty()
+    assert mail(mut s, teller).contains("changes.before")
+    let _ = api_says(mut s, teller, "{\"jsonrpc\":\"2.0\",\"id\":${s.asked_no},\"result\":{\"changed\":true,\"text\":\"was\"}}")
+    let back = mail(mut s, code)
+    assert back.contains("\"id\":42") && back.contains("\"text\":\"was\"")
+    // And without one, that nothing changed.
+    let _ = calls_in(mut s, "code", "changes.of", "{\"path\":\"$DEMO/b.ts\"}", 43)
+    let _ = mail(mut s, code)
+    at_rest(mut s)
+    let late = mail(mut s, code)
+    assert late.contains("\"id\":43") && late.contains("\"changed\":false")
+}
+
+test "plugins may only what they said, and what they send has to fit" {
+    let s = studio()
+    in_code(mut s, "a.ts")
+    assert calls_in(mut s, "code", "changes.set", "{\"project\":\"$DEMO\",\"files\":[]}").contains("changes.write")
+    assert calls_in(mut s, "source", "changes.of", "{\"path\":\"x\"}").contains("changes.read")
+    let id = "$DEMO/a.ts"
+    for bad in ["\"text\":\"ab\",\"colors\":[5,1]", "\"text\":\"ab\",\"colors\":[1]", "\"text\":\"ab\",\"colors\":[1,99]", "\"text\":\"ab\",\"lines\":[0,1,7]", "\"text\":\"ab\",\"lines\":[3,1,1,0,1,1]"] {
+        assert calls_in(mut s, "code", "page.set", "{\"id\":\"$id\",\"code\":{$bad}}").contains("do not fit")
+    }
+    assert calls_in(mut s, "code", "page.set", "{\"id\":\"other\",\"code\":{\"text\":\"\"}}").contains("no such page")
+    assert calls_in(mut s, "code", "page.set", "{\"id\":\"$id\"}").contains("\"error\"")
+    assert calls_in(mut s, "code", "files.open", "{\"path\":\"/etc/passwd\"}").contains("\"error\"")
+    // Unasked nothing comes to the front.
+    at_rest(mut s)
+    s.pane.now += 60_000_000_000
+    assert calls_in(mut s, "code", "page.open", "{\"id\":\"pop\"}").contains("nobody did anything")
+}
+
+test "what git keeps for itself is one message, and many files at once are too" {
+    let s = studio()
+    in_code(mut s, "a.ts")
+    let code = s.link_of("code") ?? 99
+    let _ = mail(mut s, code)
+    s.disk_touched("$DEMO/.git/index")
+    s.disk_touched("$DEMO/.git/refs/heads/main")
+    s.disk_touched("$DEMO/.git/objects/ab/cd")
+    s.disk_touched("$DEMO/a.ts")
+    s.disk_touched("/u/Work/plain/n.txt")
+    at_rest(mut s)
+    let first = mail(mut s, code)
+    assert first.split("repo.changed").len() == 2 && first.contains("\"paths\":[\"$DEMO/a.ts\"]")
+    for i in 0..900 { s.disk_touched("$DEMO/made/$i.ts") }
+    at_rest(mut s)
+    assert mail(mut s, code).contains("\"paths\":[]")
+}
+
+test "the page and the thin files draw, and what can be pressed has room" {
+    for w in [1120.0f32, 2200.0] {
+        let s = studio(w)
+        let _ = calls_in(mut s, "source", "changes.set", "{\"project\":\"$DEMO\",\"files\":[{\"path\":\"$DEMO/b.ts\",\"mark\":\"M\"}]}")
+        in_code(mut s, "a.ts")
+        let _ = calls_in(mut s, "code", "page.set", "{\"id\":\"$DEMO/a.ts\",\"code\":{\"text\":\"a\\nb\\n\",\"lines\":[0,1,2],\"plus\":3,\"minus\":1}}")
+        at_rest(mut s)
+        let r = rig(s)
+        let body = ui.key("root").child("edge").child("body")
+        let head = body.child("right").child("panel").child("page").child("code").child("top")
+        for key in [head.child("changes"), head.child("open")] {
+            let at = r.scene.rect_of(key) ?? NOWHERE
+            assert at.w > 20.0 && at.h > 16.0 && at.x + at.w <= w
+        }
+        // A page with rows in its place.
+        send(mut s, .RunPlugin { id: "source", dir: "" })
+        let _ = calls_in(mut s, "source", "page.open", "{\"id\":\"list\",\"title\":\"List\"}")
+        let rows = ""
+        for i in 0..200 { rows.push("${if i > 0 { "," } else { "" }}{\"id\":\"r$i\",\"title\":\"File $i\",\"path\":\"$DEMO/a.ts\",\"mark\":\"M\",\"plus\":2}") }
+        assert calls_in(mut s, "source", "page.set", "{\"id\":\"list\",\"tree\":{\"title\":\"main\",\"rows\":[$rows]}}").contains("null")
+        at_rest(mut s)
+        let _ = rig(s)
+        let i = s.page_in_front(.Right) ?? 99
+        assert s.pages[i].id == "list" && s.page_most(i) > 4000.0
+        send(mut s, .ScrollPage { no: s.pages[i].no, dy: 99_999.0 })
+        assert s.pages[i].scroll == s.page_most(i)
+        let teller = s.link_of("source") ?? 99
+        let _ = mail(mut s, teller)
+        send(mut s, .PressRow { no: s.pages[i].no, row: "r3" })
+        assert mail(mut s, teller).contains("\"row\":\"r3\"")
+    }
+}
+
+test "Markdown opens as code, and a button shows it formatted until a line is asked for" {
+    let s = studio()
+    s.set_plugins(["code", OPENER.replace("\"text\"]", "\"text\",\"markdown\"]")])
+    let path = "$DEMO/README.md"
+    assert s.openers(path) == ["code"] && s.openers("/u/Work/plain/README.md").is_empty()
+    in_code(mut s, "README.md")
+    let no = s.pages[0].no
+    // Only for text that its plugin calls Markdown.
+    send(mut s, .TurnPreview { no })
+    assert !s.pages[0].formatted
+    let set = "{\"id\":\"$path\",\"code\":{\"text\":\"# Old\\n# Hi\\nyou\\n\",\"lines\":[0,1,2,1,1,1],\"plus\":1,\"minus\":1,\"markdown\":true}}"
+    assert calls_in(mut s, "code", "page.set", set).contains("null")
+    at_rest(mut s)
+    let head = ui.key("root").child("edge").child("body").child("right").child("panel").child("page").child("code").child("top")
+    assert !s.is_formatted(0)
+    let r = rig(s)
+    let at = r.scene.rect_of(head.child("preview")) ?? NOWHERE
+    assert at.w > 40.0 && at.h > 16.0 && r.scene.rect_of(head.child("changes")).is_some()
+    send(mut s, .TurnPreview { no })
+    assert s.is_formatted(0) && rig(s).scene.rect_of(head.child("changes")).is_none()
+    // It stays so when the file changes.
+    assert calls_in(mut s, "code", "page.set", set).contains("null") && s.is_formatted(0)
+    s.open_file(path, 2, false)
+    assert !s.is_formatted(0) && s.pages[0].line == 2
+}
+
+priv fn now(text: str, lines: Vec<u32>) -> str { CodeSheet { text: text.clone(), lines: lines.clone() }.as_now() }
+
+test "formatted text is the file as it is now, without the lines that are gone" {
+    assert now("a\nb\n", []) == "a\nb\n"
+    assert now("a\nold\nnew\nb\ngone\ntoo\n", [1, 1, 2, 2, 1, 1, 4, 2, 2]) == "a\nnew\nb\n"
+    assert now("x\ny\n", [0, 2, 2]) == "" && now("é\nñ", [0, 1, 2]) == "ñ"
+    // More lines than there are only end it.
+    assert now("a\nb", [1, 9, 2]) == "a\n"
+}

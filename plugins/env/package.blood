@@ -1,0 +1,9 @@
+/// Shows a `.env` as names and values, and changes them.
+Package {
+    name: "strays_env"
+    entry: "strays_env.main"
+    deps: [
+        Dep { name: "strays_kit", source: .Path { path: "../kit" }, caps: [.Stdio] }
+        Dep { name: "jsonrpc", source: .Blood }
+    ]
+}

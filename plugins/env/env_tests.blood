@@ -1,0 +1,70 @@
+namespace strays_env
+
+priv const FILE: str = "# Shop\nAPP_NAME=\"My Shop\"\nAPP_KEY=base64:abc=  # from the vault\n\nexport DB_HOST = 127.0.0.1\nDB_PASS='it$$s#1'\n# MAIL_HOST=off\nMAIL_PORT=\nPEM=\"-----BEGIN\nabc\n-----END\"\n# ------\nLAST=x"
+
+priv fn save(text: str, rows: Vec<Row>) -> str { (try with_rows(text, rows, false)).ok() ?? "wrong" }
+priv fn why(text: str, rows: Vec<Row>) -> str { let r = try with_rows(text, rows, false); match r { .Ok(_) => "", .Err(e) => e.say.clone() } }
+priv fn row(text: str, name: str) -> Row { for r in rows_of(text, false) { if r.name == name { return r.clone() } }; Row {} }
+
+test "every kind of line is read, and what is no variable is left out" {
+    let all = rows_of(FILE, false)
+    assert [r.name.clone() for r in all] == ["APP_NAME", "APP_KEY", "DB_HOST", "DB_PASS", "MAIL_PORT", "PEM", "LAST"]
+    assert [r.value.clone() for r in all] == ["My Shop", "base64:abc=", "127.0.0.1", "it$$s#1", "", "-----BEGIN\nabc\n-----END", "x"]
+    assert [r.note.clone() for r in all] == ["Shop", "from the vault", "", "", "", "", ""]
+    assert read_env("").is_empty() && read_env("just words\n= 1\n9A=1\n").is_empty()
+    // A quote that never closes is only a letter.
+    assert row("A=\"b\nC=d", "A").value == "\"b" && row("A=\"b\nC=d", "C").value == "d"
+}
+
+test "saving without a change writes the same file, to the last byte" {
+    for text in [FILE.clone(), FILE.replace("\n", "\r\n"), "A=1", "A=\r\nB= # note\r\n", "A=''\n\n\n"] { assert save(text, rows_of(text, false)) == text }
+}
+
+test "a change touches only its own line" {
+    assert save(FILE, [Row { value: "10.0.0.1", ..row(FILE, "DB_HOST") }]) == FILE.replace("127.0.0.1", "10.0.0.1")
+    assert save(FILE, [Row { name: "DB_SERVER", ..row(FILE, "DB_HOST") }]) == FILE.replace("DB_HOST", "DB_SERVER")
+    assert save(FILE, [Row { value: "new", ..row(FILE, "APP_KEY") }]) == FILE.replace("base64:abc=", "new")
+    assert save(FILE, [Row { note: "", ..row(FILE, "APP_KEY") }]) == FILE.replace("  # from the vault", "")
+    assert save(FILE, [Row { note: "The shop", ..row(FILE, "APP_NAME") }]) == FILE.replace("# Shop", "# The shop")
+    assert save(FILE, [Row { value: "25", note: "Local", ..row(FILE, "MAIL_PORT") }]) == FILE.replace("MAIL_PORT=", "# Local\nMAIL_PORT=25")
+    assert save("A=\r\nB=2\r\n", [Row { id: "A#0", name: "A", value: "1" }]) == "A=1\r\nB=2\r\n"
+    assert save("A= # note\n", [Row { id: "A#0", name: "A", value: "1", note: "note" }]) == "A= 1 # note\n"
+}
+
+test "a value gets the quotes it needs, and reads back as it was typed" {
+    for value in ["plain", "two words", "a#b", "it's", "say \"hi\"", "it's \"both\"", "C:\\new", "pa$$s word", "$${APP_NAME} x", " edges ", "a\nb", "ñandú ⏎", "`x`"] {
+        for start in ["", "K=old\n", "K=\"old\"\n", "K='old'\n"] {
+            let made = save(start, [Row { id: if start.is_empty() { "" } else { "K#0" }, name: "K", value: value.clone() }])
+            assert row(made, "K").value == value
+        }
+    }
+    assert save("", [Row { name: "K", value: "two words" }]) == "K=\"two words\"\n" && save("", [Row { name: "K", value: "pa$$s word" }]) == "K='pa$$s word'\n"
+    // Nothing is written that would be read as something else.
+    assert why("", [Row { name: "K", value: "it's \\\"" }]).contains("cannot be written")
+}
+
+test "new ones go to the end, and none comes twice" {
+    assert save("A=1", [Row { name: "B", value: "2", note: "Two" }, Row { name: "C", value: "" }]) == "A=1\n# Two\nB=2\nC=\n"
+    assert save("A=1\r\n", [Row { name: "B", value: "2" }]) == "A=1\r\nB=2\r\n"
+    assert why("A=1", [Row { name: "A", value: "2" }]) == "A is already there"
+    assert why("A=1\nB=2", [Row { id: "B#0", name: "A", value: "2" }]) == "A is already there"
+    assert why("", [Row { name: "K", value: "1" }, Row { name: "K", value: "2" }]) == "K is already there"
+    assert !why("", [Row { name: "my key", value: "2" }]).is_empty() && !why("", [Row { value: "2" }]).is_empty()
+    assert why("A=1", [Row { id: "GONE#0", name: "GONE", value: "2" }]).contains("no longer")
+    // One that is there twice already can still be changed, and is marked.
+    assert save("A=1\nA=2\n", [Row { id: "A#1", name: "A", value: "3" }]) == "A=1\nA=3\n"
+    assert !rows_of("A=1\nA=2\n", false)[0].warn.is_empty()
+}
+
+test "taking one away leaves the rest, and a heading over others" {
+    assert (try without(FILE, "PEM#0", false)).ok() == .Some(FILE.replace("PEM=\"-----BEGIN\nabc\n-----END\"\n", ""))
+    assert (try without("# DB\nHOST=1\nPORT=2\n", "HOST#0", false)).ok() == .Some("# DB\nPORT=2\n")
+    assert (try without("A=1\n\n# Only this\nB=2\n\nC=3\n", "B#0", false)).ok() == .Some("A=1\n\n\nC=3\n")
+    assert (try without("A=1\n", "B#0", false)).is_err()
+}
+
+test "a pasted file changes what is there and adds the rest" {
+    let got = pasted("A=9\n# Hello\nNEW=\"x y\"\nNEW=z\n", "A=1 # one\nB=2\n")
+    assert got.len() == 2 && got[0].id == "A#0" && got[0].value == "9" && got[0].note == "one" && got[1].id == "" && got[1].value == "z"
+    assert save("A=1 # one\nB=2\n", got) == "A=9 # one\nB=2\nNEW=z\n"
+}

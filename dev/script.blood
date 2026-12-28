@@ -10,6 +10,8 @@ pub const DEV: bool = true
 pub fn test_switch(name: str) -> Option<str> needs { std.sys.Env } { if DEV { std.sys.Env.var(name) } else { .None } }
 
 pub enum ScriptStep {
+    /// Clones a plugin from the disk, as its Git address would.
+    Clone { from: str }
     Send { msg: Msg }
     Shot { path: str }
     /// The live panel: a picture of it, or a real press on it.
@@ -24,7 +26,7 @@ pub enum ScriptStep {
     Answer { yes: bool }
     /// What to call the next new folder.
     Name { text: str }
-    /// A real press at one point, let go at another. `mods`: 1 = Command, 2 = Shift, 4 = twice.
+    /// A real press at one point, let go at another. `mods`: 1 = Command, 2 = Shift, 4 = twice, 8 = slowly, 32 = without letting go, 64 = only that.
     Press { x: f32, y: f32, to_x: f32, to_y: f32, mods: u32 }
     Hover { x: f32, y: f32 }
     /// A side button of the mouse, that far from the left: over the sidebar unless it says so.
@@ -38,6 +40,8 @@ pub enum ScriptStep {
     PressTheme { x: f32, y: f32, to_x: f32, to_y: f32 }
     KeyTheme { chars: str, code: u32 }
     Key { chars: str, code: u32, mods: u32 }
+    /// Text with an accent, as from two keys.
+    Compose { text: str }
     /// Choose from the sort menu, counting from 1.
     Choose { item: u32 }
     /// A picture of the menu, a press on it, or a key.
@@ -48,6 +52,8 @@ pub enum ScriptStep {
     NextMenu { item: u32, path: str }
     /// What Finder does when it opens files with Strays.
     FromFinder { paths: Vec<str> }
+    /// Print what the terminal on screen shows.
+    PaneText
     /// Print where the window is and what the app shows.
     Say
     Wait
@@ -60,6 +66,7 @@ pub extern service Dev {
     fn hover(host: u64, x: f32, y: f32) = "strays_dev_hover"
     fn side(host: u64, forward: u32, x: f32) = "strays_dev_side"
     fn key(host: u64, chars: [u8], code: u32, mods: u32) = "strays_dev_key"
+    fn compose(host: u64, chars: [u8]) = "strays_dev_compose"
     fn aside(host: u64) = "strays_dev_aside"
     fn place(host: u64, mut x: f32, mut y: f32) = "strays_dev_place"
     fn choose(host: u64, item: u32) = "strays_dev_choose"
@@ -94,8 +101,18 @@ pub fn script_step(s: State, text: str) -> ScriptStep {
         return .Film { path: rest[..at].clone(), count: n[0].to_u32(), every: n[1].to_u32(), of: word }
     }
     if word == "hidemain" { return .HideMain }
+    if word == "settings" { return .Send { msg: .Settings } }
+    if word == "update" { return .Send { msg: .UpdatePlugin { id: rest } } }
+    if word == "remove" { return .Send { msg: .RemovePlugin { id: rest } } }
+    if word == "review" { return .Send { msg: .ReviewPlugin { id: rest } } }
+    if word == "agree" { return .Send { msg: .AnswerOffer { yes: rest != "no" } } }
     if word == "quit" { return .Quit }
+    if word == "clone" { return .Clone { from: rest } }
     if word == "say" { return .Say }
+    if word == "ttytext" { return .PaneText }
+    if word == "compose" { return .Compose { text: rest } }
+    if word == "optkey" { return .Key { chars: "", code: numbers(rest)[0].to_u32(), mods: 64 } }
+    if word == "ctrlkey" { return .Key { chars: "", code: numbers(rest)[0].to_u32(), mods: 32 } }
     if word == "tap" || word == "cmdtap" || word == "shifttap" {
         let n = numbers(rest)
         return .Press { x: n[0], y: n[1], to_x: n[0], to_y: n[1], mods: if word == "tap" { 0 } else if word == "cmdtap" { 1 } else { 2 } }
@@ -103,6 +120,9 @@ pub fn script_step(s: State, text: str) -> ScriptStep {
     if word == "twice" { let n = numbers(rest); return .Press { x: n[0], y: n[1], to_x: n[0], to_y: n[1], mods: 4 } }
     if word == "drag" { let n = numbers(rest); return .Press { x: n[0], y: n[1], to_x: n[2], to_y: n[3], mods: 0 } }
     if word == "righttap" { let n = numbers(rest); return .Press { x: n[0], y: n[1], to_x: n[0], to_y: n[1], mods: 16 } }
+    // Drags there and holds on, until `lift` lets go at a point.
+    if word == "hold" || word == "cmdhold" { let n = numbers(rest); return .Press { x: n[0], y: n[1], to_x: n[2], to_y: n[3], mods: if word == "hold" { 40 } else { 41 } } }
+    if word == "lift" { let n = numbers(rest); return .Press { x: n[0], y: n[1], to_x: n[0], to_y: n[1], mods: 64 } }
     if word == "slowdrag" { let n = numbers(rest); return .Press { x: n[0], y: n[1], to_x: n[2], to_y: n[3], mods: 8 } }
     if word == "hover" { let n = numbers(rest); return .Hover { x: n[0], y: n[1] } }
     if word == "back" || word == "forward" { return .Side { forward: word == "forward", x: if rest.is_empty() { 100.0 } else { numbers(rest)[0] } } }
@@ -138,6 +158,18 @@ pub fn script_step(s: State, text: str) -> ScriptStep {
         .InStrays
     } else if word == "close" {
         .Close
+    } else if word == "plugin" {
+        if rest.ends_with("@right") { .RunAt { id: rest[..rest.len() - 6].clone(), side: .Right } } else { .RunPlugin { id: rest, dir: "" } }
+    } else if word == "turnpane" {
+        .TurnPanel { side: .Some(if rest == "right" { Side.Right } else { .Bottom }), by_key: false }
+    } else if word == "torun" {
+        .ToRun { key: rest }
+    } else if word == "pinrun" {
+        .PinRow { key: rest, on: true }
+    } else if word == "endrun" {
+        .EndRun { key: rest }
+    } else if word == "endtab" {
+        if s.in_pane() is .Some(i) { .CloseTab { no: s.sessions[i].no } } else { .Wake }
     } else if word == "find" {
         .Find { text: rest }
     } else if word == "go" {
@@ -217,9 +249,9 @@ pub fn script_step(s: State, text: str) -> ScriptStep {
     } else if word == "clear" {
         .ClearFolders
     } else if word == "list" {
-        .Layout { list: true }
+        .PickView { at: 1 }
     } else if word == "grid" {
-        .Layout { list: false }
+        .PickView { at: 0 }
     } else if word == "closer" {
         .Closer { by: 2.0, x: s.win_w / 2.0, y: s.win_h / 2.0 }
     } else if word == "enter" {
@@ -235,11 +267,11 @@ pub fn script_step(s: State, text: str) -> ScriptStep {
     } else if word == "fold" {
         .Fold { id: number.to_u64() }
     } else if word == "sidegroup" {
-        .NewGroup { path: rest }
+        .NewGroup { key: rest }
     } else if word == "pin" {
         .Pin { path: rest }
     } else if word == "unpin" {
-        .Unpin { path: rest }
+        .PinRow { key: rest, on: false }
     } else if word == "hide" {
         .Guard { path: rest, what: .Hide }
     } else if word == "ask" {

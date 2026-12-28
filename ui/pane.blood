@@ -1,0 +1,422 @@
+/// The terminals in the panels, where plugins run: which there are, and what goes in and out of them. `panels.blood` says
+/// where they lie and `view_panel.blood` draws them, and the loop carries what is typed and what is answered.
+/// Each plugin has one session in each folder, and it goes on while people are elsewhere.
+namespace strays
+
+/// The room around the text.
+pub const PANE_PAD_X: f32 = 14.0
+pub const PANE_PAD_Y: f32 = 8.0
+/// How far a wheel with steps goes in one.
+priv const NOTCH: f32 = 40.0
+priv const NOTCH_LINES: f32 = 3.0
+
+/// Someone chose the plugin in a menu, in this folder.
+@derive(std.Json) struct Opened { folder: str }
+
+pub struct Pane {
+    /// The side that has the keyboard, and the one that lost it last, and when.
+    pub keys: Option<Side> = .None
+    pub lost: Option<Side> = .None
+    pub lost_at: u64 = 0
+    /// How large a letter is, once a window could say.
+    pub cell: ui.terminal.CellMetrics = ui.terminal.CellMetrics { cell_w: 7.2, cell_h: 16.0, ascent: 11.0, descent: 3.0, pad_x: PANE_PAD_X, pad_y: PANE_PAD_Y }
+    /// The clock of the window, and when a cursor has to blink or a size settles.
+    pub now: u64 = 0
+    pub due: Option<u64> = .None
+    /// Descriptors to close once the window no longer watches them.
+    pub spent: Vec<i32> = []
+    /// The last number given, and how often one came to the front.
+    pub no: u64 = 0
+    pub turns: u64 = 0
+}
+
+// ---- Which one shows ----------------------------------------------------------------------
+
+/// Where a plugin runs from here: the project, wherever in it people are, or the folder on screen. Nowhere with "".
+pub fn State.pane_dir(s: State) -> str {
+    if s.plugins.is_empty() || s.alone || s.in_trash() || s.drafting() { return "" }
+    let project = s.project()
+    if project.is_empty() { s.query.folder.clone() } else { project }
+}
+
+/// The sessions of this folder, in the order they were opened.
+pub fn State.tabs(s: State) -> Vec<u64> {
+    let dir = s.pane_dir()
+    if dir.is_empty() { return [] }
+    [i for i in 0..s.sessions.len() if s.sessions[i].dir == dir]
+}
+/// The one that people type in, or else one that shows.
+pub fn State.in_pane(s: State) -> Option<u64> {
+    if s.pane.keys is .Some(side) { return s.run_in(side) }
+    if s.run_in(.Bottom) is .Some(i) { .Some(i) } else { s.run_in(.Right) }
+}
+/// The side that has the keyboard. Under the viewer none has.
+pub fn State.types_in(s: State) -> Option<Side> {
+    let .Some(side) = s.pane.keys else { return .None }
+    if s.viewing || s.run_in(side).is_none() { .None } else { .Some(side) }
+}
+
+/// The plugins that can be started in a folder, by their place in the list.
+pub fn State.plugins_for(s: State, dir: str) -> Vec<u64> {
+    if dir.is_empty() || s.alone { return [] }
+    let project = !s.lib.project_of(dir).is_empty()
+    [i for i in 0..s.plugins.len() if (project || !s.plugins[i].projects) && s.plugins[i].starts() && s.has_marks(dir, s.plugins[i].marks)]
+}
+/// Those that could be opened beside the ones that are.
+pub fn State.more_plugins(s: State) -> Vec<u64> {
+    let there: Vec<str> = [s.sessions[i].plugin.id.clone() for i in s.tabs()]
+    for i in s.pages_here() { there.push(s.pages[i].plugin.clone()) }
+    // Those among the files are in the switch over them.
+    [i for i in s.plugins_for(s.pane_dir()) if !there.contains(s.plugins[i].id) && !s.is_among(s.plugins[i])]
+}
+
+/// Where the next letter comes, for the window in which macOS offers accents.
+pub fn State.pane_caret(s: State) -> ui.Rect {
+    let side = s.types_in() ?? .Bottom
+    let page = s.page_in(side)
+    let c = s.pane.cell
+    let at = ui.Rect { x: page.x + c.pad_x, y: page.y + c.pad_y, w: c.cell_w, h: c.cell_h }
+    if s.run_in(side) is .Some(i) { if s.sessions[i].pane.snap.cursor is .Visible { row, col, .. } { at.x += col.to_f32() * c.cell_w; at.y += row.to_f32() * c.cell_h } }
+    at
+}
+
+// ---- Opening and closing ------------------------------------------------------------------
+
+/// Runs a plugin in a folder, or shows it where it runs already. "" is the folder on screen.
+fn State.run_plugin(mut s: State, id: str, dir: str) {
+    if !dir.is_empty() {
+        let project = s.lib.project_of(dir)
+        if (if project.is_empty() { dir } else { project }) != s.pane_dir() { enter_folder(mut s, dir) }
+    }
+    let here = s.pane_dir()
+    for i in s.tabs() { if s.sessions[i].plugin.id == id { s.show_tab(.Run { no: s.sessions[i].no }); if !s.sessions[i].alive() { s.start_again(i) }; return } }
+    for n in s.plugins_for(here) {
+        if s.plugins[n].id != id { continue }
+        // One without a terminal opens its page itself.
+        if !s.plugins[n].terms {
+            for i in s.pages_here() { if s.pages[i].plugin == id && s.pages[i].path.is_empty() { s.show_tab(.Page { no: s.pages[i].no }); return } }
+            s.tell_plugin(id, "plugin.open", std.json.encode(Opened { folder: here }), true)
+            return
+        }
+        s.pane.no += 1
+        s.sessions.push(Session.new(s.pane.no, s.plugins[n], here, 24, 80))
+        let i = s.sessions.len() - 1
+        s.join_pin(i)
+        s.show_tab(.Run { no: s.pane.no })
+        // It starts at the size it has, so nothing it says first is laid out twice.
+        let page = s.page_in(s.home_side(s.plugins[n]))
+        let size = s.pane.cell.grid_for(page.w, page.h)
+        s.sessions[i].pane = ui.terminal.PaneState.new(size.rows, size.cols, .Dark)
+        s.sessions[i].pane.set_metrics(s.pane.cell, NOTE.size_pt)
+        s.sessions[i].pane.mono_face = PANE_FACE
+        s.sessions[i].pane.bold_face = PANE_FACE + 1
+        s.sessions[i].pane.italic_face = PANE_FACE + 2
+        s.sessions[i].pane.bold_italic_face = PANE_FACE + 3
+        s.todo.push(.TtyOpen { no: s.pane.no })
+        // Its program hears what happens in its terminals.
+        let _ = s.wake_plugin(id)
+        return
+    }
+}
+/// The same command in the same place, on a clean page.
+fn State.start_again(mut s: State, i: u64) {
+    let was = s.sessions[i].plugin.clone()
+    let _ = try s.sessions.remove(i)
+    s.tend_pins()
+    s.run_plugin(was.id, "")
+}
+
+fn State.session(s: State, no: u64) -> Option<u64> {
+    for i in 0..s.sessions.len() { if s.sessions[i].no == no { return .Some(i) } }
+    .None
+}
+/// Takes one out. The loop ends what still runs in it.
+fn State.drop_session(mut s: State, no: u64) {
+    let .Some(i) = s.session(no) else { return }
+    let _ = try s.sessions.remove(i)
+    if s.types_in().is_none() { s.pane.keys = .None }
+    s.tend_pins()
+    s.settle_files()
+    side_to(mut s, s.side_scroll)
+}
+
+/// It has a terminal now. `false` when nobody wants it any more.
+pub fn State.tty_opened(mut s: State, no: u64, pid: i32, fd: i32) -> bool {
+    let .Some(i) = s.session(no) else { return false }
+    s.sessions[i].fd = fd
+    s.sessions[i].pid = pid
+    s.sessions[i].since = s.pane.now
+    // Its size may have changed since it was asked for.
+    let size = s.sessions[i].pane.snap.size
+    s.todo.push(.TtySize { no, rows: size.rows, cols: size.cols, w: 0, h: 0 })
+    true
+}
+pub fn State.tty_failed(mut s: State, no: u64) {
+    let .Some(i) = s.session(no) else { return }
+    say(mut s, "${s.sessions[i].plugin.name} ${tr(s.lang, .NotStarted)}", false)
+    s.drop_session(no)
+}
+/// What ran in one ended. The last it said may still be on its way.
+pub fn State.tty_left(mut s: State, pid: i32, status: i32) {
+    for i in 0..s.sessions.len() { if s.sessions[i].fd >= 0 && s.sessions[i].pid == pid { s.sessions[i].left = .Some(status) } }
+}
+/// Its shell went to another folder. What that means is for the plugin to say.
+pub fn State.tty_moved(mut s: State, pid: i32, dir: str) {
+    for i in 0..s.sessions.len() {
+        if s.sessions[i].fd < 0 || s.sessions[i].pid != pid { continue }
+        let told = Moved { page: s.sessions[i].page(), folder: dir.clone(), from: s.sessions[i].at.clone() }
+        s.sessions[i].at = dir.clone()
+        if s.sessions[i].is_led() && !dir.is_empty() { let id = s.sessions[i].plugin.id.clone(); s.tell_plugin(id, "terminal.moved", std.json.encode(told), true) }
+        return
+    }
+}
+/// The session that a plugin calls by this name.
+fn State.page(s: State, id: str, page: str) -> Option<u64> {
+    for i in 0..s.sessions.len() { if s.sessions[i].plugin.id == id && s.sessions[i].page() == page { return .Some(i) } }
+    .None
+}
+/// Strays has this folder, and shows such folders.
+pub fn State.shows_folder(s: State, dir: str) -> bool { dir.starts_with("/") && s.has_place(dir) && !in_noise(dir) }
+/// A page goes to a folder, and people with it when it is on screen. It belongs to the folder it is in, so it stays in
+/// front. Inside a project it belongs to the project.
+fn State.go_along(mut s: State, i: u64, dir: str) {
+    let no = s.sessions[i].no
+    let side = s.home_side(s.sessions[i].plugin)
+    let seen = !s.viewing && s.run_in(side) == .Some(i)
+    let project = s.lib.project_of(dir)
+    s.sessions[i].dir = if project.is_empty() { dir.clone() } else { project }
+    if !seen || s.query.folder == dir { return }
+    let typing = s.pane.keys == .Some(side)
+    enter_folder(mut s, dir)
+    s.show_tab(.Run { no }, typing)
+}
+/// Folders that Strays never shows, such as those of git.
+priv fn in_noise(dir: str) -> bool {
+    for part in dir.split("/") { if is_tree_noise(part) { return true } }
+    false
+}
+/// It ended, and all it said was read.
+pub fn State.tty_ended(mut s: State, no: u64, status: i32) {
+    let .Some(i) = s.session(no) else { return }
+    s.sessions[i].ended = .Some(status)
+    s.sessions[i].fd = -1
+    if s.sessions[i].is_over(s.pane.now) { s.drop_session(no); return }
+    // Under the last it said, which may be why: off its full screen, without a cursor, and in plain colours.
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("\u{1b}[?1049l\u{1b}[?25l\u{1b}[0m\r\n${s.sessions[i].plugin.name} ${tr(s.lang, .ItEnded)} \u{1b}[2m${tr(s.lang, .EndedHow)}\u{1b}[0m")
+    s.hear(i, bytes.view_of())
+}
+
+/// The letters of this window, which everything is laid out by.
+pub fn State.set_cell(mut s: State, cell: ui.terminal.CellMetrics) {
+    s.pane.cell = cell
+    for i in 0..s.sessions.len() { s.sessions[i].pane.set_metrics(cell, NOTE.size_pt); s.sessions[i].w = 0.0 }
+}
+
+// ---- Each turn of the loop ----------------------------------------------------------------
+
+/// The loop has to come back by then.
+fn State.wake_at(mut s: State, at: u64) { s.pane.due = .Some(if s.pane.due is .Some(due) { std.num.min<u64>(at, due) } else { at }) }
+
+/// Brings sizes, colours and the cursor up to date. Answers whether something of it changed on screen.
+pub fn State.tend_pane(mut s: State, now: u64) -> bool {
+    s.pane.now = now
+    s.pane.due = .None
+    s.tend_links()
+    s.tend_marks()
+    s.tend_files()
+    s.tend_changes()
+    s.tend_disk()
+    s.tend_pins()
+    s.tend_tabs()
+    s.tend_views()
+    let slides = s.tend_side()
+    let rows = s.runs()
+    let fresh = rows != s.runs_seen || slides
+    s.runs_seen = move rows
+    // The tree and the list of a search look another way in thin files.
+    if s.thin() != s.panels.was_thin { s.panels.was_thin = s.thin(); s.panels.turns = true; s.refresh(true); s.settle_files(); fresh = true }
+    for x in s.sessions { if x.check is .Some(at) { s.pane.due = .Some(if s.pane.due is .Some(due) { std.num.min<u64>(at, due) } else { at }) } }
+    s.tend_lay()
+    if s.tend_flight() { fresh = true }
+    if s.panels.glide is .Some(g) { fresh = true; if way(g.since, now) >= 1.0 { s.panels.glide = .None; s.settle_files() } else { s.scroll = s.grid().clamp(s.scroll) } }
+    if s.panels.landing is .Some(l) { fresh = true; if way(l.since, now) >= 1.0 { s.panels.landing = .None } }
+    if s.pane.keys is .Some(side) { if s.run_in(side).is_none() { s.pane.keys = .None } }
+    for i in 0..s.pages.len() { if s.is_awaited(i) { s.wake_at(s.pages[i].born + BLANK_NS) } }
+    let typing = s.types_in()
+    let fronts: [Option<u64>; 2] = [s.run_in(.Right), s.run_in(.Bottom)]
+    let pages: [ui.Rect; 2] = [s.page_in(.Right), s.page_in(.Bottom)]
+    let tone = s.tone()
+    for i in 0..s.sessions.len() {
+        let side: Side = if fronts[0] == .Some(i) { .Right } else { .Bottom }
+        let on = fronts[0] == .Some(i) || fronts[1] == .Some(i)
+        let page = pages[if side is .Right { 0 } else { 1 }]
+        let lit = on && typing == .Some(side)
+        let acts: Vec<ui.terminal.PaneAction> = []
+        if s.sessions[i].lit != lit { s.sessions[i].lit = lit; s.sessions[i].pane.handle_input(.Focus(lit), now, mut acts) }
+        if on {
+            if s.sessions[i].tone != .Some(tone) { s.sessions[i].tone = .Some(tone); s.sessions[i].pane.set_custom_theme(pane_theme(tone), if tone.light { .Light } else { .Dark }) }
+            // What ended stays as it was.
+            if s.sessions[i].alive() && (s.sessions[i].w != page.w || s.sessions[i].h != page.h) {
+                s.sessions[i].w = page.w
+                s.sessions[i].h = page.h
+                s.sessions[i].pane.handle_input(.Resize { width_pt: page.w, height_pt: page.h }, now, mut acts)
+            }
+            s.sessions[i].pane.tick(now, mut acts)
+            if s.sessions[i].pane.next_tick_deadline_ns(now) is .Some(at) { s.pane.due = .Some(if s.pane.due is .Some(due) { std.num.min<u64>(at, due) } else { at }) }
+            if s.sessions[i].pane.dirty { s.sessions[i].pane.dirty = false; fresh = true }
+        }
+        s.answer_pane(i, move acts, false)
+    }
+    fresh
+}
+
+/// What a program said. It may want an answer, whether it is on screen or not.
+pub fn State.hear(mut s: State, i: u64, bytes: [u8]) {
+    let acts: Vec<ui.terminal.PaneAction> = []
+    s.sessions[i].pane.feed_deferred(bytes, s.pane.now, mut acts)
+    s.answer_pane(i, move acts, false)
+}
+
+/// What the terminal asks for. `asked` when a person did something, and not only the program.
+priv fn State.answer_pane(mut s: State, i: u64, move acts: Vec<ui.terminal.PaneAction>, asked: bool) {
+    for act in move acts {
+        match move act {
+            .SendBytes(bytes) => s.sessions[i].tell(bytes.view_of())
+            .ResizePty { size, pixels } => {
+                let (w, h): (u64, u64) = if pixels is .Some(p) { (p.width.to_u64(), p.height.to_u64()) } else { (0, 0) }
+                s.todo.push(.TtySize { no: s.sessions[i].no, rows: size.rows, cols: size.cols, w, h })
+            }
+            // A program does not get to change what people copied: it may run on another computer.
+            .CopyText(text) => { if asked && !text.is_empty() { s.todo.push(.CopyText { text }) } }
+            .OpenLink(target) => { if asked { s.open_link(i, move target) } }
+            .RequestPaste => { if asked { s.todo.push(.TtyPaste) } }
+            _ => {}
+        }
+    }
+}
+
+/// A link in what a program said: a page opens in the browser, and a file in the reader. Nothing else ever opens.
+priv fn State.open_link(mut s: State, i: u64, move to: ui.terminal.LinkTarget) {
+    match move to {
+        .Url(url) => {
+            let low = std.text.ascii_lower_str(url)
+            if low.starts_with("https://") || low.starts_with("http://") || low.starts_with("mailto:") { s.todo.push(.OpenUrl { url }) }
+        }
+        .File { path, .. } => {
+            let full = std.path.normalize(if path.starts_with("/") { path } else { std.path.join(s.sessions[i].at, path) })
+            if s.lib.find(full) is .None { s.todo.push(.Reveal { path: full }); return }
+            s.read = full
+            open_read(mut s)
+        }
+    }
+}
+
+// ---- The keyboard and the mouse -----------------------------------------------------------
+
+/// Whether the terminal takes this. Strays keeps Command and Control with a number, and the keys of the pane itself.
+pub fn pane_takes(e: ui.InputEvent) -> bool {
+    let .Key { key, .. } = e.kind else { return !(e.kind is .KeyUp { .. } | .Mods) }
+    let .Char { ch } = key else { return true }
+    if e.mods.ctrl && !e.mods.cmd { return !(ch == '`' || (ch >= '1' && ch <= '9')) }
+    // Those that would do something to the files stop here.
+    !(e.mods.cmd && (ch == 'f' || ch == 'j' || ch == '[' || ch == ']'))
+}
+
+priv fn key_of(k: ui.KeyIn) -> Option<vt.Key> {
+    match k {
+        .Tab => .Some(.Tab)
+        .Enter => .Some(.Enter)
+        .Escape => .Some(.Escape)
+        .Backspace => .Some(.Backspace)
+        .Space => .Some(.Char(32))
+        .Insert => .Some(.Insert)
+        .Delete => .Some(.Delete)
+        .Home => .Some(.Home)
+        .End => .Some(.End)
+        .PageUp => .Some(.PageUp)
+        .PageDown => .Some(.PageDown)
+        .Left => .Some(.Left)
+        .Right => .Some(.Right)
+        .Up => .Some(.Up)
+        .Down => .Some(.Down)
+        .F { n } => .Some(.F(n))
+        .Char { ch } => .Some(.Char(ch))
+        .Hotkey { .. } => .None
+    }
+}
+
+/// Something typed or done with the mouse in the terminal on screen.
+fn State.pane_input(mut s: State, side: Side, e: ui.InputEvent) {
+    let .Some(i) = s.run_in(side) else { return }
+    s.pane.now = std.num.max<u64>(s.pane.now, e.time_ns)
+    let acts: Vec<ui.terminal.PaneAction> = []
+    if e.kind is .Focus { s.pane.keys = .Some(side); return }
+    if e.kind is .Blur { if s.pane.keys == .Some(side) { s.pane.keys = .None; s.pane.lost = .Some(side); s.pane.lost_at = s.pane.now }; return }
+    if !s.sessions[i].alive() {
+        if e.kind is .Key { key, .. } { if !e.mods.cmd {
+            if key is .Enter { s.start_again(i) } else if key is .Escape { let no = s.sessions[i].no; s.drop_session(no) }
+            return
+        } }
+    }
+    if e.kind is .Key { key, .. } { if e.mods.cmd {
+        // What these do in every field of macOS, a shell does with letters of its own.
+        if key is .Backspace { s.sessions[i].tell([0x15]) }
+        if key is .Left { s.sessions[i].tell([0x01]) }
+        if key is .Right { s.sessions[i].tell([0x05]) }
+        if key == (ui.KeyIn.Char { ch: 'v' }) { s.todo.push(.TtyPaste) }
+        if key != (ui.KeyIn.Char { ch: 'c' }) { return }
+    } }
+    if e.kind is .Key { key: .Enter, .. } { s.sessions[i].led = true }
+    let mods = vt.KeyMods { shift: e.mods.shift, alt: e.mods.opt, ctrl: e.mods.ctrl, super_key: e.mods.cmd }
+    let (col, row) = s.pane.cell.hit_cell(e.x, e.y, s.sessions[i].pane.snap.size)
+    let input: Option<ui.terminal.PaneInput> = match e.kind {
+        .Key { key, repeat } => if e.mods.cmd { .Some(.Copy) } else if key_of(key) is .Some(k) {
+            .Some(.Key(vt.KeyEvent { key: k, mods, action: if repeat { .Repeat } else { .Press }, text: if key is .Space && !e.mods.ctrl && !e.mods.opt { " " } else { "" } }))
+        } else { .None }
+        .Text { text } => .Some(.Commit { text: text.clone(), composed: text.len() > 1 })
+        .Composing { text, caret } => .Some(.Preedit { text: text.clone(), cursor: caret })
+        .Down { button, clicks } => .Some(.PointerDown { button: mouse_of(button), col, row, x_pt: e.x, y_pt: e.y, clicks: match (clicks + 2) % 3 { 0 => .Single, 1 => .Double, _ => .Triple }, mods })
+        .Up { button } => .Some(.PointerUp { button: mouse_of(button), col, row, x_pt: e.x, y_pt: e.y, mods })
+        .Cancel => .Some(.PointerUp { button: .Left, col, row, x_pt: e.x, y_pt: e.y, mods })
+        .Move => .Some(.PointerMove { col, row, x_pt: e.x, y_pt: e.y, mods })
+        .Wheel { dy, precise, .. } => {
+            let all = s.sessions[i].wheel - if precise { dy / s.pane.cell.cell_h } else { dy / NOTCH * NOTCH_LINES }
+            let lines = all.to_i64()
+            s.sessions[i].wheel = all - lines.to_f32()
+            if lines == 0 { .None } else { .Some(.Scroll { delta_lines: lines, mods, col, row, x_pt: e.x, y_pt: e.y }) }
+        }
+        _ => .None
+    }
+    if input is .Some(what) { s.sessions[i].pane.handle_input(what, s.pane.now, mut acts) }
+    s.answer_pane(i, move acts, true)
+}
+priv fn mouse_of(b: ui.Button) -> vt.MouseButton { match b { .Left => .Left, .Right => .Right, .Middle => .Middle } }
+
+/// Pastes. Answers `true` when it has to be asked first: several lines, and a program that would run each as it comes.
+pub fn State.paste(mut s: State, text: str) -> bool {
+    let .Some(i) = s.in_pane() else { return false }
+    let acts: Vec<ui.terminal.PaneAction> = []
+    s.sessions[i].pane.handle_input(.Paste(text.clone()), s.pane.now, mut acts)
+    s.answer_pane(i, move acts, true)
+    let .SafePaste(asks) = s.sessions[i].pane.overlay else { return false }
+    // A program that is told where a paste ends runs nothing of it by itself. The package asks all the same.
+    if !s.sessions[i].pane.term.modes().bracketed_paste || asks.has_control || asks.has_bracket_end { return true }
+    s.pasted(true)
+    false
+}
+/// The answer to that.
+pub fn State.pasted(mut s: State, yes: bool) {
+    let .Some(i) = s.in_pane() else { return }
+    let acts: Vec<ui.terminal.PaneAction> = []
+    if yes { s.sessions[i].pane.confirm_paste(mut acts) } else { s.sessions[i].pane.cancel_overlay() }
+    s.answer_pane(i, move acts, true)
+}
+
+/// What is on screen in it, for test runs.
+pub fn State.pane_text(s: State) -> str {
+    let .Some(i) = s.in_pane() else { return "" }
+    let out: Vec<str> = []
+    for row in 0..s.sessions[i].pane.snap.size.rows { let line: str = s.sessions[i].pane.term.row_text(row).trim(); if !line.is_empty() { out.push(line) } }
+    std.text.join(out, "\n")
+}

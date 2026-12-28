@@ -1,0 +1,83 @@
+/// Whether the sidebar stays or floats. One that stays has its place beside the panels. One that floats leaves that place
+/// to them, and comes over them as a card when the pointer goes to the edge of the window. People choose, and nothing else
+/// folds it.
+namespace strays
+
+pub struct SideBar {
+    pub floats: bool = false
+    /// The pointer, or a file in the hand, is at the edge or over the sidebar.
+    pub near: bool = false
+    /// It is out, or on its way there, and when it comes or goes if the pointer stays as it is.
+    pub out: bool = false
+    pub due: Option<u64> = .None
+    /// How much of it showed when it set off, and when that was.
+    pub from: f32 = 0.0
+    pub since: u64 = 0
+    pub moving: bool = false
+}
+
+/// The pointer often only passes the edge, and leaves the sidebar for a moment on its way.
+priv const COMES_NS: u64 = 90_000_000
+priv const LEAVES_NS: u64 = 300_000_000
+/// How far past the sidebar the pointer can be before that counts as leaving.
+priv const SIDE_SLACK: f32 = 12.0
+
+/// Where the panels start when nothing moves.
+pub fn State.side_x(s: State) -> f32 { if s.sidebar.floats && !s.alone { EDGE } else { SIDE_W } }
+/// Where they start now, which is on the way when people just changed that.
+pub fn State.side_w(s: State) -> f32 { if s.viewing || s.alone { s.side_x() } else { s.lay().main.x } }
+
+/// How much of a floating sidebar lies over the panels.
+pub fn State.cover(s: State) -> f32 {
+    if !s.sidebar.floats || s.alone { return 0.0 }
+    let goal: f32 = if s.sidebar.out { SIDE_W } else { 0.0 }
+    if !s.sidebar.moving { return goal }
+    s.sidebar.from + (goal - s.sidebar.from) * way(s.sidebar.since, s.pane.now)
+}
+/// How far that card itself reaches, from the left of the window. The native views end there, as they lie over the canvas.
+pub fn State.card_end(s: State) -> f32 { std.num.max<f32>(s.cover() - SIDE_AROUND, 0.0) }
+/// What is the sidebar's: the panels under it hear nothing there.
+pub fn State.side_end(s: State) -> f32 { std.num.max<f32>(s.side_w(), s.cover()) }
+/// All of it is there, so its rows can be pressed.
+pub fn State.has_side(s: State) -> bool { s.side_end() >= SIDE_W }
+
+/// People are in the middle of something there.
+priv fn State.busy_side(s: State) -> bool { s.drafting() || s.naming.what.is_some() || s.dragging || (s.sidebar.out && !s.offered.is_empty()) }
+
+/// The pointer went to the edge, or away from the sidebar.
+fn State.near_side(mut s: State, on: bool) { if s.sidebar.floats { s.sidebar.near = on } }
+/// What a move of the pointer says about that, if anything.
+pub fn State.nears(s: State, x: f32) -> Option<bool> {
+    if !s.sidebar.floats || s.alone { return .None }
+    let end = if s.sidebar.out { SIDE_W + SIDE_SLACK } else { EDGE }
+    // Outside the window, or over a native view, the toolkit says -1.
+    let near = x >= 0.0 && x <= end
+    if near == s.sidebar.near { .None } else { .Some(near) }
+}
+
+/// Lets it come or go once it is time. Answers whether something moves.
+fn State.tend_side(mut s: State) -> bool {
+    if !s.sidebar.floats { return false }
+    if s.sidebar.moving && way(s.sidebar.since, s.pane.now) >= 1.0 { s.sidebar.moving = false; return true }
+    let want = s.sidebar.near || s.busy_side()
+    if want == s.sidebar.out { s.sidebar.due = .None; return s.sidebar.moving }
+    let due = s.sidebar.due ?? (s.pane.now + if want { COMES_NS } else { LEAVES_NS })
+    // What needs it now does not wait.
+    if s.pane.now < due && !(want && s.busy_side()) { s.sidebar.due = .Some(due); s.wake_at(due); return s.sidebar.moving }
+    s.sidebar.from = s.cover()
+    s.sidebar.out = want
+    s.sidebar.due = .None
+    s.sidebar.since = s.pane.now
+    s.sidebar.moving = !s.calm
+    true
+}
+
+/// People chose. The panels take its place, or make room again.
+fn State.float_side(mut s: State, on: bool) {
+    if s.alone || on == s.sidebar.floats { return }
+    let from = s.lay()
+    // Whoever pressed the button is still on it, so it leaves with the pointer.
+    s.sidebar = SideBar { floats: on, near: on && s.has_side(), out: on && s.has_side() }
+    s.glide_from(from)
+    s.todo.push(.Keep)
+}

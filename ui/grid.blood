@@ -12,6 +12,10 @@ pub const SIDE_TOP: f32 = 58.0
 pub const SIDE_ROW: f32 = 32.0
 pub const SIDE_STEP: f32 = 34.0
 pub const SIDE_PAD: f32 = 10.0
+/// Around the card that a floating sidebar is.
+pub const SIDE_AROUND: f32 = 4.0
+/// The window buttons end here, and beside them is the one of the sidebar.
+pub const LIGHTS_W: f32 = 84.0
 const PAD: f32 = 16.0
 const GAP: f32 = 10.0
 /// The list: a row, and the headers above the first one.
@@ -21,6 +25,11 @@ pub const LIST_HEAD: f32 = 28.0
 pub const TREE_ROW: f32 = 28.0
 /// The path of the folder on screen, always at the bottom.
 pub const TRAIL_H: f32 = 32.0
+/// Thin files: the room beside the names, and what lies over them under the window buttons: the search, and the switch
+/// for what changed when someone knows that.
+pub const THIN_PAD: f32 = 8.0
+pub const THIN_FIND: f32 = 38.0
+pub const THIN_SWITCH: f32 = 34.0
 /// The folders above the files: always a grid, whatever size and shape the files have. How high one is for its width,
 /// and, of that height, where its front starts and how much lies under its words. `strays_folder.m` paints them so.
 pub const FOLD_SHAPE: f32 = 0.75
@@ -48,6 +57,8 @@ pub struct Grid {
     pub left: f32
     pub top: f32
     pub view_h: f32
+    /// Where the panel of the files starts.
+    pub from: f32 = SIDE_W
     /// The folders above the files, which scroll away with them: how many, in how many columns, how wide, and how much room they take.
     pub folders: u64 = 0
     pub fold_cols: u64 = 1
@@ -171,8 +182,9 @@ pub fn Grid.reveal(g: Grid, i: u64, scroll: f32) -> f32 {
 }
 
 /// What a row of the sidebar is. Folders and groups are named by their position in `State.folders` and `State.groups`,
-/// and a step, which is a folder inside one of them, by that in `Folder.steps` too.
-@derive(Copy, Eq, Show) pub enum SideWhat { All, Group { at: u64 }, Folder { at: u64 }, Step { at: u64, step: u64 }, Gap, Line, Add, Trash, Space { at: u64 }, NewSpace }
+/// and a step, which is a folder inside one of them, by that in `Folder.steps` too. A run goes by its position in
+/// `State.runs()`.
+@derive(Copy, Eq, Show) pub enum SideWhat { All, Group { at: u64 }, Folder { at: u64 }, Step { at: u64, step: u64 }, Run { at: u64 }, Gap, Line, Add, Trash, Space { at: u64 }, NewSpace }
 
 /// One row, measured from the top of the part that scrolls.
 @derive(Copy, Eq, Show) pub struct SideRow {

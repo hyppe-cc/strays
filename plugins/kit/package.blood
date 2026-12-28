@@ -1,0 +1,6 @@
+/// What a plugin written in Blood needs to talk with Strays.
+Package {
+    name: "strays_kit"
+    caps: [.Stdio]
+    deps: [Dep { name: "jsonrpc", source: .Blood }]
+}

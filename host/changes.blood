@@ -1,0 +1,134 @@
+/// What changed in the project on screen, by whoever knows: a plugin says which files, and Strays colours their names.
+/// Another one that shows code asks how a file was before, and Strays passes that on, so neither knows the other.
+namespace strays
+
+/// A file that is not as it was. `tone` is `new`, `changed`, `moved`, `gone` or `clash`, and `mark` a letter for it.
+@derive(Eq, std.Json) pub struct Change { pub path: str, pub mark: str = "", pub tone: str = "changed" }
+
+pub struct Changes {
+    /// Which plugin says so, and of which project.
+    pub by: str = ""
+    pub of: str = ""
+    pub files: Vec<Change> = []
+    priv at: Map<str, u64> = Map.new()
+}
+/// A question that waits for the one who knows: the link that asked, and what it called that.
+pub struct Relay { pub no: i64, pub to: str, pub link: u64, pub id: i64, pub until: u64 }
+
+@derive(std.Json) priv struct ChangesIn { project: str, files: Vec<Change> = [] }
+@derive(std.Json) priv struct ChangeOf { path: str }
+@derive(std.Json) priv struct ProjectRef { project: str }
+@derive(std.Json) priv struct PathsRef { paths: Vec<str> }
+
+/// More than this is a folder that someone moved, and colours say nothing then.
+pub const CHANGES_MOST: u64 = 20_000
+/// Nobody waits longer for how a file was.
+priv const BEFORE_NS: u64 = 3_000_000_000
+const UNCHANGED: str = "{\"changed\":false}"
+
+/// What changed about a file, if it is one of those of the project on screen.
+pub fn State.change(s: State, path: str) -> Option<Change> {
+    if s.changes.files.is_empty() { return .None }
+    if s.changes.at.lookup(path) is .Some(i) { .Some(s.changes.files[i].clone()) } else { .None }
+}
+/// Someone knows what changed in the project on screen.
+pub fn State.knows_changes(s: State) -> bool { !s.changes.of.is_empty() && s.changes.of == s.project() }
+
+/// Takes what a plugin says. The others hear that it changed.
+fn State.set_changes(mut s: State, by: str, raw: str) -> bool fails { std.json.Bad } {
+    let to = std.json.decode<ChangesIn>(raw)?
+    if to.files.len() > CHANGES_MOST { return false }
+    if s.changes.by == by && s.changes.of == to.project && s.changes.files == to.files { return true }
+    let now = Changes { by: by.clone(), of: to.project.clone() }
+    for f in to.files { now.at.insert(f.path.clone(), now.files.len()); now.files.push(f.clone()) }
+    s.changes = move now
+    for i in 0..s.links.len() { if s.links[i].id != by && s.link_may(i, "changes.read") { s.tell_link(i, "changes.changed", std.json.encode(ProjectRef { project: to.project.clone() })) } }
+    true
+}
+/// Without the one who said so nothing is known.
+fn State.drop_changes(mut s: State, by: str) {
+    if s.changes.by != by { return }
+    s.changes = Changes {}
+    for i in 0..s.links.len() { if s.link_may(i, "changes.read") { s.tell_link(i, "changes.changed", std.json.encode(ProjectRef { project: "" })) } }
+}
+fn State.link_may(s: State, i: u64, what: str) -> bool { if s.plugin(s.links[i].id) is .Some(p) { s.plugins[p].may.contains(what) } else { false } }
+
+/// Starts those who could know what changed here. What they find comes later, and whoever asked hears of it then.
+fn State.wake_changes(mut s: State) {
+    let project = s.project()
+    if project.is_empty() { return }
+    let who: Vec<str> = []
+    for p in s.plugins { if p.may.contains("changes.write") && !p.program.is_empty() && s.has_marks(project, p.marks) { who.push(p.id.clone()) } }
+    for id in who { let _ = s.wake_plugin(id) }
+}
+
+/// Passes on the question how a file was. Answers at once when nothing changed about it, and else with nothing yet.
+fn State.ask_before(mut s: State, i: u64, id: i64, raw: str) -> str fails { std.json.Bad } {
+    let to = std.json.decode<ChangeOf>(raw)?
+    if !s.knows_changes() { s.wake_changes() }
+    if s.change(to.path) is .None { return UNCHANGED }
+    let by = s.changes.by.clone()
+    let .Some(at) = s.link_of(by) else { return UNCHANGED }
+    s.asked_no += 1
+    let out = std.bytes.Bytes.new()
+    let made = try jsonrpc.encode_request_raw_into(.Int { value: s.asked_no }, "changes.before", .Some(std.json.encode(to)), mut out)
+    if made is .Err(_) { return UNCHANGED }
+    s.send_link(at, out.view_of())
+    s.relays.push(Relay { no: s.asked_no, to: by, link: s.links[i].no, id, until: s.pane.now + BEFORE_NS })
+    ""
+}
+/// The answer, for whoever asked. `false` when it answers something else.
+fn State.told_before(mut s: State, by: str, no: i64, raw: Option<str>) -> bool {
+    for i in 0..s.relays.len() {
+        if s.relays[i].no != no || s.relays[i].to != by { continue }
+        s.end_relay(i, raw ?? UNCHANGED)
+        return true
+    }
+    false
+}
+priv fn State.end_relay(mut s: State, i: u64, raw: str) {
+    let (link, id) = (s.relays[i].link, s.relays[i].id)
+    let _ = try s.relays.remove(i)
+    let .Some(at) = s.link(link) else { return }
+    let out = std.bytes.Bytes.new()
+    let made = try jsonrpc.encode_result_raw_into(.Int { value: id }, raw, mut out)
+    if made is .Ok(_) { s.send_link(at, out.view_of()) }
+}
+/// Whoever does not answer in time leaves the file as if nothing changed.
+fn State.tend_changes(mut s: State) {
+    let i: u64 = 0
+    while i < s.relays.len() {
+        if s.pane.now >= s.relays[i].until || s.link_of(s.relays[i].to).is_none() { s.end_relay(i, UNCHANGED); continue }
+        s.wake_at(s.relays[i].until)
+        i += 1
+    }
+}
+
+/// How often plugins hear of the disk at most: tools and checkouts write thousands of files at once.
+priv const DISK_NS: u64 = 500_000_000
+priv const PATHS_MOST: u64 = 200
+
+/// Something changed on disk. What git keeps for itself counts as one thing: another commit, branch or index.
+pub fn State.disk_touched(mut s: State, path: str) {
+    if s.links.is_empty() { return }
+    let project = s.project()
+    if project.is_empty() { return }
+    if path.contains("/.git/") {
+        let at = path.find("/.git/") ?? 0
+        let rest: str = path[at + 6..].clone()
+        if is_under(project, path[..at]) && (rest == "HEAD" || rest == "index" || rest == "packed-refs" || rest.starts_with("refs/")) { s.repo_moved = true }
+        return
+    }
+    // One more than are ever named, so it shows that there were too many.
+    if is_under(path, project) && s.disk_paths.len() <= PATHS_MOST && !s.disk_paths.contains(path) { s.disk_paths.push(path.clone()) }
+}
+fn State.tend_disk(mut s: State) {
+    if s.disk_paths.is_empty() && !s.repo_moved { return }
+    if s.pane.now < s.disk_due { s.wake_at(s.disk_due); return }
+    s.disk_due = s.pane.now + DISK_NS
+    let paths = std.mem.take(mut s.disk_paths)
+    let moved = s.repo_moved
+    s.repo_moved = false
+    if !paths.is_empty() { let text = std.json.encode(PathsRef { paths: if paths.len() > PATHS_MOST { [] } else { paths } }); for i in 0..s.links.len() { s.tell_link(i, "files.changed", text) } }
+    if moved { let text = std.json.encode(ProjectRef { project: s.project() }); for i in 0..s.links.len() { s.tell_link(i, "repo.changed", text) } }
+}

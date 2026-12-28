@@ -1,0 +1,242 @@
+namespace strays
+
+/// Three folders and two spaces, with the plugins of Strays.
+priv fn run_yard() -> State {
+    let s = State.new([Folder { path: "/u/Work", name: "Work", icon: "folder" }], .En)
+    for p in ["/u/Work/shop/a.txt", "/u/Work/strays/a.txt", "/u/Work/notes/a.txt"] { let _ = s.lib.put(Found { path: p.clone(), kind: .Other, size: 1, modified: 1 }) }
+    s.home = "/u"
+    s.spaces[0].media = false
+    s.spaces.push(Space { id: 7, name: "Two", folders: [Folder { path: "/u/Work", name: "Work", icon: "folder", pinned: true }] })
+    s.win_w = 1120.0
+    s.win_h = 740.0
+    s.any_program = true
+    s.set_plugins(with_ours(["side", "{\"name\":\"Side\",\"program\":\"side\",\"may\":[\"side\"]}"]))
+    s.arrange()
+    s.refresh()
+    s
+}
+/// Opens one there. Answers its number.
+priv fn opens(mut s: State, id: str, dir: str) -> u64 {
+    send(mut s, .Go { folder: dir.clone() })
+    send(mut s, .RunPlugin { id: id.clone(), dir: "" })
+    let no = s.pane.no
+    assert s.tty_opened(no, no.to_i32(), 90 + no.to_i32())
+    s.pane.keys = .Some(.Bottom)
+    let _ = s.tend_pane(5)
+    no
+}
+/// The rows of that kind on the sidebar, by name, `+` for a group and `>` for what is in one.
+priv fn rows_said(s: State) -> str {
+    let out: Vec<str> = []
+    let all = s.runs()
+    for r in s.side() {
+        if r.what is .Line { out.push("|") }
+        if r.what is .Group { at } { if s.groups[at].id != HOME { out.push("+${s.groups[at].name}") } }
+        if r.what is .Run { at } { out.push("${if s.group_in(all[at].key) != 0 { ">" } else { "" }}${all[at].full()}") }
+    }
+    std.text.join(out, ", ")
+}
+/// Drags one row onto the middle of another.
+priv fn drops_on(mut s: State, key: str, onto: str) {
+    send(mut s, .Take { row: key.clone() })
+    for r in s.side() { if s.side_key(r.what) == onto { send(mut s, .Drag { y: SIDE_TOP + r.y + r.h * 0.5 - s.side_scroll }) } }
+    send(mut s, .Land)
+}
+
+test "each terminal is a row of its own until people drop one on another" {
+    let s = run_yard()
+    assert rows_said(s) == "|"
+    let a = opens(mut s, "terminal", "/u/Work/shop")
+    let b = opens(mut s, "terminal", "/u/Work/strays")
+    let _ = opens(mut s, "claude", "/u/Work/shop")
+    assert rows_said(s) == "|, Terminal · shop, Terminal · strays, Claude · shop" && s.groups.len() == 1
+    drops_on(mut s, "run:$b", "run:$a")
+    // It starts with its name.
+    let id = typed_group(s)
+    assert id != 0 && s.is_low("$id") && rows_said(s) == "|, +New Group, >Terminal · shop, >Terminal · strays, Claude · shop"
+    s.naming.field.set("Servers")
+    send(mut s, .NameDone { what: .Group { id }, keep: true })
+    send(mut s, .SetIcon { what: .Group { id }, emoji: "🚀" })
+    // One more goes in, a folder open for now too, and folded only the one with the keyboard shows.
+    drops_on(mut s, "run:3", "$id")
+    send(mut s, .Peek { path: "/u/Work/notes" })
+    drops_on(mut s, "/u/Work/notes", "$id")
+    assert rows_said(s) == "|, +Servers, >Claude · shop, >Terminal · shop, >Terminal · strays" && s.group_in("/u/Work/notes") == id
+    send(mut s, .Go { folder: "" })
+    s.pane.keys = .None
+    send(mut s, .Fold { id })
+    assert rows_said(s) == "|, +Servers"
+    send(mut s, .ToRun { key: "run:$a" })
+    s.pane.keys = .Some(.Bottom)
+    assert rows_said(s) == "|, +Servers, >Terminal · shop"
+}
+
+test "a group goes over the line with all that is in it, and is there again after a relaunch" {
+    let s = run_yard()
+    let a = opens(mut s, "terminal", "/u/Work/shop")
+    let b = opens(mut s, "claude", "/u/Work/strays")
+    send(mut s, .Peek { path: "/u/Work/notes" })
+    drops_on(mut s, "run:$b", "run:$a")
+    let id = typed_group(s)
+    s.naming.field.set("Day")
+    send(mut s, .NameDone { what: .Group { id }, keep: true })
+    send(mut s, .SetIcon { what: .Group { id }, emoji: "🚀" })
+    send(mut s, .Join { key: "/u/Work/notes", id })
+    send(mut s, .PinRow { key: "$id", on: true })
+    assert rows_said(s) == "+Day, >Terminal · shop, >Claude · strays, |" && s.run_pins.len() == 2
+    for f in s.folders { if f.path == "/u/Work/notes" { assert f.pinned && !f.temp && s.group_in(f.path) == id } }
+    let later = run_yard()
+    assert restore_settings(encode_settings(s), mut later)
+    assert rows_said(later) == "+Day, >Terminal · shop, >Claude · strays, |" && later.groups[1].emoji == "🚀" && later.group_in("/u/Work/notes") == id
+    // Back under the line it is there for now: with the last row in it, it goes.
+    send(mut s, .PinRow { key: "$id", on: false })
+    assert rows_said(s) == "|, +Day, >Terminal · shop, >Claude · strays" && s.run_pins.is_empty()
+    send(mut s, .ClearFolders)
+    assert rows_said(s) == "|, +Day, >Terminal · shop, >Claude · strays" && s.group_in("/u/Work/notes") == 0
+    s.drop_session(a)
+    s.drop_session(b)
+    s.arrange()
+    assert rows_said(s) == "|" && s.groups.len() == 1
+}
+
+test "a press finds it again, from another folder, another space and with its panel put away" {
+    let s = run_yard()
+    let a = opens(mut s, "terminal", "/u/Work/shop")
+    send(mut s, .TurnPanel { side: .Some(.Bottom), by_key: false })
+    assert s.run_in(.Bottom).is_none()
+    send(mut s, .ToSpace { at: 1 })
+    let _ = opens(mut s, "terminal", "/u/Work/strays")
+    assert rows_said(s) == "|, Terminal · shop, Terminal · strays" && s.space == 1
+    // The keyboard stays at that side when it was there, and comes when it was not.
+    send(mut s, .ToRun { key: "run:$a" })
+    assert s.space == 0 && s.query.folder == "/u/Work/shop" && s.run_in(.Bottom) == .Some(0) && s.lit_run() == a
+    s.pane.keys = .None
+    s.todo.clear()
+    send(mut s, .ToRun { key: "run:$a" })
+    let comes = false
+    for t in s.todo { if t is .FocusPane { .. } { comes = true } }
+    assert comes
+}
+
+test "where it goes its row goes, and only one row is lit" {
+    let s = run_yard()
+    let no = opens(mut s, "terminal", "/u/Work/shop")
+    assert s.lit_run() == no && s.runs()[0].lit
+    s.sessions[0].dir = "/u/Work/notes"
+    assert s.runs()[0].name == "notes"
+    s.pane.keys = .None
+    assert s.lit_run() == 0 && !s.runs()[0].lit
+    // Two in one folder have a number.
+    let _ = opens(mut s, "terminal", "/u/Work/shop")
+    s.sessions[1].dir = "/u/Work/notes"
+    assert rows_said(s) == "|, Terminal · notes, Terminal · notes 2"
+}
+
+test "a pinned one stays above the line in its space, also when nothing runs, and starts again there" {
+    let s = run_yard()
+    let no = opens(mut s, "terminal", "/u/Work/shop")
+    send(mut s, .PinRow { key: "run:$no", on: true })
+    assert rows_said(s) == "Terminal · shop, |" && s.rows[0].key == "pin:1"
+    // It goes along with its terminal, and is saved so.
+    s.sessions[0].dir = "/u/Work/notes"
+    let _ = s.tend_pane(6)
+    assert s.run_pins[0].dir == "/u/Work/notes"
+    s.drop_session(no)
+    let _ = s.tend_pane(7)
+    assert s.sessions.is_empty() && rows_said(s) == "Terminal · notes, |" && !s.runs()[0].alive
+    send(mut s, .ToSpace { at: 1 })
+    assert rows_said(s) == "|"
+    send(mut s, .ToSpace { at: 0 })
+    let later = run_yard()
+    assert restore_settings(encode_settings(s), mut later)
+    assert rows_said(later) == "Terminal · notes, |" && later.sessions.is_empty()
+    send(mut later, .ToRun { key: "pin:1" })
+    assert later.sessions.len() == 1 && later.query.folder == "/u/Work/notes" && later.run_pins[0].no == later.sessions[0].no
+    assert rows_said(later) == "Terminal · notes, |" && later.runs()[0].alive
+    // Unpinned, what runs goes on.
+    send(mut later, .PinRow { key: "pin:1", on: false })
+    assert rows_said(later) == "|, Terminal · notes" && later.sessions.len() == 1 && later.rows[later.rows.len() - 1].key == "run:1"
+}
+
+test "opening it another way joins the row that waits" {
+    let s = run_yard()
+    s.run_pins.push(RunPin { id: 4, plugin: "terminal", dir: "/u/Work/shop", space: s.spaces[0].id })
+    s.arrange()
+    let _ = opens(mut s, "terminal", "/u/Work/shop")
+    assert rows_said(s) == "Terminal · shop, |" && s.runs()[0].alive
+}
+
+test "dragging over the line pins it, and back again" {
+    let s = run_yard()
+    let no = opens(mut s, "terminal", "/u/Work/shop")
+    let y_of = 0.0f32
+    let line = 0.0f32
+    for r in s.side() { if r.what is .Run { .. } { y_of = r.y }; if r.what is .Line { line = r.y } }
+    send(mut s, .Take { row: "run:$no" })
+    send(mut s, .Drag { y: SIDE_TOP + y_of + 10.0 })
+    assert s.slot(s.drag_y).is_none()
+    send(mut s, .Drag { y: SIDE_TOP + 50.0 })
+    assert s.slot(s.drag_y).is_some()
+    send(mut s, .Land)
+    assert rows_said(s) == "Terminal · shop, |" && s.held_row == ""
+    send(mut s, .Take { row: "pin:1" })
+    send(mut s, .Drag { y: SIDE_TOP + line + 100.0 })
+    send(mut s, .Land)
+    assert rows_said(s) == "|, Terminal · shop"
+}
+
+test "Clear closes folders and no terminal, and a space that goes leaves them running" {
+    let s = run_yard()
+    send(mut s, .ToSpace { at: 1 })
+    let _ = opens(mut s, "terminal", "/u/Work/shop")
+    send(mut s, .PinRow { key: "run:1", on: true })
+    let _ = opens(mut s, "claude", "/u/Work/shop")
+    send(mut s, .Peek { path: "/u/Work/strays" })
+    send(mut s, .ClearFolders)
+    assert s.sessions.len() == 2
+    s.drop_space(7)
+    assert s.sessions.len() == 2 && s.run_pins.is_empty() && rows_said(s) == "|, Claude · shop, Terminal · shop"
+    // Its own space is gone, so it shows in this one.
+    send(mut s, .ToRun { key: "run:1" })
+    assert s.space == 0 && s.query.folder == "/u/Work/shop"
+}
+
+test "files cannot be dropped on them, and what lies below still takes them" {
+    let s = run_yard()
+    send(mut s, .Peek { path: "/u/Work/strays" })
+    let n: u64 = 0
+    for r in s.side() { if r.takes { n += 1 } }
+    let last = s.drop_folder(n - 1)
+    let _ = opens(mut s, "terminal", "/u/Work/shop")
+    assert s.drop_folder(n - 1) == last && s.drop_folder(n).is_none()
+}
+
+priv fn say_it(mut s: State, line: str) -> str {
+    let no = s.links[0].no
+    s.links[0].out.clear()
+    let _ = s.link_heard(no, std.bytes.of_str("$line\n"))
+    s.links[0].out.to_str() ?? "?"
+}
+test "a plugin adds rows, and hears what people do with them" {
+    let s = run_yard()
+    let _ = s.wake_plugin("side")
+    let no = s.links[0].no
+    let ok = say_it(mut s, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"side.set\",\"params\":{\"rows\":[{\"id\":\"a\",\"title\":\"Server\",\"folder\":\"/u/Work/shop\",\"mark\":true},{\"id\":\"b\",\"title\":\"Queue\"}]}}")
+    assert ok.contains("\"result\":null") && rows_said(s) == "|, Server, Queue" && s.runs()[0].busy
+    s.links[0].out.clear()
+    send(mut s, .ToRun { key: "own:side/a" })
+    let told: str = s.links[0].out.to_str() ?? "?"
+    assert s.query.folder == "/u/Work/shop" && told.contains("side.pressed") && told.contains("\"id\":\"a\"")
+    send(mut s, .PinRow { key: "own:side/a", on: true })
+    assert rows_said(s) == "Server, |, Queue"
+    send(mut s, .EndRun { key: "own:side/b" })
+    assert rows_said(s) == "Server, |"
+    // Too many, or without a name, change nothing.
+    let many: Vec<str> = []
+    for i in 0..21 { many.push("{\"id\":\"$i\",\"title\":\"x\"}") }
+    assert say_it(mut s, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"side.set\",\"params\":{\"rows\":[${std.text.join(many, ",")}]}}").contains("\"error\"")
+    assert say_it(mut s, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"side.set\",\"params\":{\"rows\":[{\"id\":\"c\",\"title\":\" \"}]}}").contains("\"error\"")
+    // Gone, its rows go too, and the pinned one waits.
+    s.link_fell(no)
+    assert rows_said(s) == "Server, |" && !s.runs()[0].alive
+}

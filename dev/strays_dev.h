@@ -6,6 +6,7 @@ void strays_dev_press(uint64_t host, float x, float y, float to_x, float to_y, u
 void strays_dev_side(uint64_t host, uint32_t forward, float x);  // a side button of the mouse
 void strays_dev_hover(uint64_t host, float x, float y);
 void strays_dev_key(uint64_t host, const uint8_t *chars, uint64_t len, uint32_t code, uint32_t mods);
+void strays_dev_compose(uint64_t host, const uint8_t *chars, uint64_t len);
 void strays_dev_aside(uint64_t host);
 void strays_dev_place(uint64_t host, float *x, float *y);
 void strays_dev_shot(uint64_t host, const uint8_t *path, uint64_t len);

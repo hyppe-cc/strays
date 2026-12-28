@@ -27,6 +27,7 @@ BOOL strays_over_native(NSWindow *win, NSPoint p) {
     NSUInteger from = [root.subviews indexOfObject:canvas];
     if (from == NSNotFound) return NO;
     NSPoint at = [root convertPoint:p fromView:nil];
+    if (strays_covered(root, at)) return NO;
     for (NSUInteger i = from + 1; i < root.subviews.count; i++) {
         NSView *v = root.subviews[i];
         // The canvas has a second layer for tooltips, and the drop view covers everything without taking clicks.
@@ -84,12 +85,14 @@ BOOL strays_over_native(NSWindow *win, NSPoint p) {
 
 @interface StraysBar : NSObject <NSSearchFieldDelegate>
 @property NSSearchField *search;
-@property NSSegmentedControl *layout, *media;
+@property NSSegmentedControl *layout, *media, *items;
 @property NSString *media_name;
 @property StraysSlider *size;
 @property NSPopUpButton *sort;
 @property NSButton *select;
 @property NSString *start, *done;
+@property uint32_t has;      // the parts that are there, see strays_bar_set
+@property BOOL tight, small;  // what has no room, see g_fit
 @end
 static StraysBar *g_bar;
 
@@ -106,7 +109,14 @@ static StraysBar *g_bar;
     focus_canvas(c.window);  // the arrows walk the files again
     return YES;
 }
-- (void)pickLayout:(NSSegmentedControl *)c { strays_post(STRAYS_EV_BAR, STRAYS_BAR_LAYOUT, (uint64_t)c.selectedSegment, nil); }
+- (void)pickLayout:(NSSegmentedControl *)c { strays_post(STRAYS_EV_BAR, STRAYS_BAR_VIEW, (uint64_t)c.selectedSegment, nil); }
+- (void)pickItem:(NSSegmentedControl *)c {
+    // Whether it is lit is for its plugin to say.
+    NSInteger i = c.selectedSegment;
+    if (i < 0) return;
+    [c setSelected:![c isSelectedForSegment:i] forSegment:i];
+    strays_post(STRAYS_EV_BAR, STRAYS_BAR_ITEM, (uint64_t)i, nil);
+}
 - (void)pickSize:(NSSlider *)c { strays_post(STRAYS_EV_BAR, STRAYS_BAR_SIZE, (uint64_t)llround(c.doubleValue * 65536), nil); }
 - (void)pickSelect:(NSButton *)c { strays_post(STRAYS_EV_BAR, STRAYS_BAR_SELECT, c.state == NSControlStateValueOn, nil); }
 - (void)pickMedia:(NSSegmentedControl *)c { strays_post(STRAYS_EV_BAR, STRAYS_BAR_MEDIA, [c isSelectedForSegment:0], nil); }
@@ -127,6 +137,36 @@ static NSFont *strays_font(BOOL strong) { return [NSFont systemFontOfSize:13 wei
 static NSImage *symbol(NSString *name, NSString *label) { return [NSImage imageWithSystemSymbolName:name accessibilityDescription:label]; }
 
 // Pins `v` to the top of the window, centred on the line `mid` points below it.
+static double g_room, g_left;  // what the panels at the right of the files take, and where the bar starts
+static double g_cover;  // how far a floating sidebar lies over everything
+static void (^g_fit)(void);
+static BOOL g_thin;  // the files are, and only the search has room, here from the top left
+static NSRect g_thin_at;
+void strays_bar_room(float left, float room) { if (g_room != room || g_left != left) { g_room = room; g_left = left; if (g_fit) g_fit(); } }
+
+// With little room it is only a sign, and its name is for VoiceOver and the pointer.
+static void strays_bar_select(StraysBar *b) {
+    NSString *name = b.select.state == NSControlStateValueOn ? b.done : b.start;
+    b.select.title = b.small ? @"" : name;
+    b.select.image = b.small ? symbol(@"checkmark.circle", nil) : nil;
+    b.select.imagePosition = b.small ? NSImageOnly : NSNoImage;
+    b.select.toolTip = b.small ? name : nil;
+    b.select.accessibilityLabel = name;
+}
+enum { BAR_SEARCH = 1, BAR_VIEWS = 2, BAR_MEDIA = 4, BAR_SORT = 8, BAR_SELECT = 16, BAR_SIZE = 32 };
+// What is there, has room, and is not under a floating sidebar.
+static void strays_bar_show(StraysBar *b) {
+    NSView *views[6] = {b.search, b.layout, b.media, b.sort, b.select, b.size};
+    for (int i = 0; i < 6; i++) {
+        // The panel beside thin files lies where they were, so they do not fade there.
+        if (i && g_thin) { strays_at_once(views[i], NO); continue; }
+        BOOL on = (b.has >> i & 1) && views[i].frame.origin.x >= g_cover && (i == 0 || !g_thin);
+        strays_fade(views[i], on && !(i == 5 && b.tight));
+    }
+    if (g_thin) strays_at_once(b.items, NO);
+    else strays_fade(b.items, b.has && b.items.segmentCount && !g_thin && b.items.frame.origin.x >= g_cover);
+}
+
 static void place_in_bar(NSView *root, NSView *v, double x, double w, double mid, BOOL right) {
     double h = v.fittingSize.height;
     v.frame = NSMakeRect(right ? root.bounds.size.width - x - w : x, root.bounds.size.height - mid - round(h / 2), w, h);
@@ -139,6 +179,8 @@ void strays_bar_make(uint64_t host, const uint8_t *labels, uint64_t len, float l
         NSView *root = strays_window(host).contentView;
         NSArray<NSString *> *say = strays_list(labels, len);
         if (g_bar || !root || say.count < 10) return;
+        double right_edge = right;
+        g_left = left;
         StraysBar *b = g_bar = [StraysBar new];
 
         b.search = [NSSearchField new];
@@ -189,49 +231,87 @@ void strays_bar_make(uint64_t host, const uint8_t *labels, uint64_t len, float l
         [b.media setLabel:b.media_name forSegment:0];
         place_in_bar(root, b.media, right, media_w, mid, YES);
 
-        b.layout = [NSSegmentedControl segmentedControlWithImages:@[symbol(@"square.grid.2x2", say[1]), symbol(@"list.bullet", say[2])]
-            trackingMode:NSSegmentSwitchTrackingSelectOne target:b action:@selector(pickLayout:)];
-        b.layout.controlSize = NSControlSizeLarge;
-        // Blue is for what is picked and for the one thing to do.
-        b.layout.selectedSegmentBezelColor = by_look(1, 0.24, 1, 0.95);
-        [b.layout setToolTip:say[1] forSegment:0];
-        [b.layout setToolTip:say[2] forSegment:1];
-        double layout_w = ceil(b.layout.fittingSize.width);
-        place_in_bar(root, b.layout, right + media_w + 10, layout_w, mid, YES);
+        // The ways to see the files, and what plugins put beside them. Which they are is said later, see strays_bar_parts.
+        b.layout = [NSSegmentedControl segmentedControlWithImages:@[] trackingMode:NSSegmentSwitchTrackingSelectOne target:b action:@selector(pickLayout:)];
+        b.items = [NSSegmentedControl segmentedControlWithImages:@[] trackingMode:NSSegmentSwitchTrackingSelectAny target:b action:@selector(pickItem:)];
+        for (NSSegmentedControl *c in @[b.layout, b.items]) {
+            c.controlSize = NSControlSizeLarge;
+            // Blue is for what is picked and for the one thing to do.
+            c.selectedSegmentBezelColor = by_look(1, 0.24, 1, 0.95);
+            place_in_bar(root, c, right + media_w + 10, 40, mid, YES);
+            c.hidden = YES;
+        }
 
         b.size = [StraysSlider sliderWithValue:0 minValue:0 maxValue:1 target:b action:@selector(pickSize:)];
         b.size.continuous = YES;
         b.size.trackFillColor = by_look(1, 0.6, 0, 0.45);
         b.size.toolTip = say[3];
         b.size.accessibilityLabel = say[3];
-        place_in_bar(root, b.size, right + media_w + layout_w + 24, 110, mid, YES);
+        place_in_bar(root, b.size, right + media_w + 74, 110, mid, YES);
         // As tall as the others, so a press just above or below the track still takes it.
         NSRect f = b.size.frame;
-        b.size.frame = NSInsetRect(f, 0, (f.size.height - b.layout.frame.size.height) / 2);
+        b.size.frame = NSInsetRect(f, 0, (f.size.height - b.media.frame.size.height) / 2);
 
-        // In a narrow window the search field gives way, more so where words are longer, and then the name of Media Only does.
-        double beside = right + layout_w + 24 + 110 + 16;
-        void (^fit)(void) = ^{
-            double all = root.bounds.size.width;
-            BOOL whole = all - beside - media_w - left >= 130;
-            double own = whole ? media_w : media_least, block = beside + own;
-            NSString *name = whole ? g_bar.media_name : @"";
-            if (![[g_bar.media labelForSegment:0] isEqualToString:name]) [g_bar.media setLabel:name forSegment:0];
-            NSRect m = g_bar.media.frame, l = g_bar.layout.frame, z = g_bar.size.frame;
-            m.size.width = own;
-            m.origin.x = all - right - own;
-            l.origin.x = m.origin.x - 10 - l.size.width;
-            z.origin.x = l.origin.x - 14 - z.size.width;
-            g_bar.media.frame = m;
-            g_bar.layout.frame = l;
-            g_bar.size.frame = z;
-            NSRect s = g_bar.search.frame;
-            s.size.width = MIN(210, MAX(110, all - block - left));
-            g_bar.search.frame = s;
+        // With less room the search gives way first, and then, one after the other, the names of Media Only and of the order,
+        // the slider, and the name of Select. Beside a wide panel there is little more than half of the window.
+        double edge = right_edge, step = 10;
+        double sort_least = ceil(b.sort.cell.cellSize.height + 22), select_least = 44;
+        NSString *sort_name = say[4];
+        // Static, as a block takes no array along.
+        static double sorts[2], medias[2], selects[2];
+        sorts[0] = sort_w; sorts[1] = sort_least;
+        medias[0] = media_w; medias[1] = media_least;
+        selects[0] = select_w; selects[1] = select_least;
+        g_fit = ^{
+            StraysBar *b = g_bar;
+            double all = root.bounds.size.width - g_room;
+            // From the right: those that are not there leave no gap.
+            NSView *views[5] = {b.select, b.sort, b.media, b.items, b.layout};
+            BOOL there[5] = {(b.has & BAR_SELECT) != 0, (b.has & BAR_SORT) != 0, (b.has & BAR_MEDIA) != 0, b.items.segmentCount > 0, (b.has & BAR_VIEWS) != 0};
+            double widths[5] = {0};
+            BOOL slides = (b.has & BAR_SIZE) != 0;
+            int less = 0;
+            double search = 0;
+            for (; less <= 4; less++) {
+                widths[0] = selects[less > 3]; widths[1] = sorts[less > 1]; widths[2] = medias[less > 0];
+                widths[3] = there[3] ? ceil(b.items.fittingSize.width) : 0; widths[4] = there[4] ? ceil(b.layout.fittingSize.width) : 0;
+                double block = edge + 16 - step;
+                for (int i = 0; i < 5; i++) if (there[i]) block += widths[i] + step;
+                if (slides && less <= 2) block += 14 + 110;
+                search = all - block - g_left;
+                if (search >= (less < 4 ? 130 : 0)) break;
+            }
+            less = MIN(less, 4);
+            NSString *name = less > 0 ? @"" : b.media_name;
+            if (![[b.media labelForSegment:0] isEqualToString:name]) [b.media setLabel:name forSegment:0];
+            b.sort.itemArray[0].title = less > 1 ? @"" : sort_name;
+            b.sort.imagePosition = less > 1 ? NSImageOnly : NSImageLeading;
+            b.small = less > 3;
+            strays_bar_select(b);
+            double x = all - edge;
+            for (int i = 0; i < 5; i++) {
+                // One that leaves fades where it was.
+                if (!there[i]) continue;
+                NSRect f = views[i].frame;
+                f.size.width = widths[i];
+                f.origin.x = x - widths[i];
+                views[i].frame = f;
+                x = f.origin.x - step;
+            }
+            NSRect z = b.size.frame;
+            z.origin.x = x + step - 14 - z.size.width;
+            b.size.frame = z;
+            b.tight = less > 2;
+            NSRect s = b.search.frame;
+            s.size.width = g_thin ? g_thin_at.size.width : MIN(210, MAX(90, search));
+            s.origin.x = g_thin ? g_thin_at.origin.x : g_left;
+            s.origin.y = root.bounds.size.height - (g_thin ? g_thin_at.origin.y + s.size.height : mid + round(s.size.height / 2));
+            b.search.frame = s;
+            strays_bar_show(b);
         };
         root.postsFrameChangedNotifications = YES;
-        [NSNotificationCenter.defaultCenter addObserverForName:NSViewFrameDidChangeNotification object:root queue:nil usingBlock:^(NSNotification *n) { fit(); }];
-        fit();
+        [NSNotificationCenter.defaultCenter addObserverForName:NSViewFrameDidChangeNotification object:root queue:nil usingBlock:^(NSNotification *n) { g_fit(); }];
+        g_fit();
     }
 }
 
@@ -243,6 +323,41 @@ BOOL strays_less_motion(void) {
 }
 
 uint32_t strays_calm(void) { return strays_less_motion(); }
+
+static double g_wait = 0.05;
+// What goes along with a panel that slides out, and where it was before.
+static NSMapTable<NSView *, NSValue *> *g_slides[2];
+static BOOL g_going[2];
+
+static void stop_slide(NSView *v) { for (int n = 0; n < 2; n++) [g_slides[n] removeObjectForKey:v]; }
+
+void strays_at_once(NSView *v, BOOL in) {
+    stop_slide(v);
+    [g_leaving removeObject:v];
+    [v.layer removeAnimationForKey:@"strays"];
+    if (v.hidden == in) v.hidden = !in;
+}
+
+// Each turn of the loop says it, so both move by one clock.
+void strays_leaves(uint32_t side, uint32_t on, float x, float y) {
+    int n = side & 1;
+    g_going[n] = on;
+    for (NSView *v in g_slides[n].keyEnumerator.allObjects) {
+        if (!on) { strays_at_once(v, NO); continue; }
+        NSPoint was = [g_slides[n] objectForKey:v].rectValue.origin;
+        [v setFrameOrigin:NSMakePoint(was.x + x, was.y + (v.superview.isFlipped ? y : -y))];
+    }
+}
+
+void strays_leave(NSView *v, uint32_t side) {
+    int n = side & 1;
+    if (!g_going[n]) { strays_fade(v, NO); return; }
+    if (is_gone(v)) return;
+    if (!g_leaving) g_leaving = [NSHashTable weakObjectsHashTable];
+    [g_leaving addObject:v];
+    if (!g_slides[n]) g_slides[n] = [NSMapTable weakToStrongObjectsMapTable];
+    [g_slides[n] setObject:[NSValue valueWithRect:v.frame] forKey:v];
+}
 
 // It comes and goes with what the canvas fades under it. Coming in it waits a moment, because the canvas draws a little later.
 void strays_fade(NSView *v, BOOL in) {
@@ -267,34 +382,89 @@ void strays_fade(NSView *v, BOOL in) {
         });
         return;
     }
+    stop_slide(v);
     [g_leaving removeObject:v];
     v.hidden = NO;
     CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"opacity"];
     a.fromValue = @0;
     a.toValue = @1;
     a.duration = 0.16;
-    a.beginTime = CACurrentMediaTime() + 0.05;
+    a.beginTime = CACurrentMediaTime() + g_wait;
     a.fillMode = kCAFillModeBackwards;
     a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
     [v.layer addAnimation:a forKey:@"strays"];
 }
 
-void strays_bar_set(uint32_t shown, uint32_t list, uint32_t selecting, uint32_t media, float size, uint32_t sort, const uint8_t *text, uint64_t len) {
+void strays_bar_thin(uint32_t on, float x, float top, float w) {
+    // Where the panel is that slides out, they wait until most of it is gone.
+    if (g_thin && !on) g_wait = 0.17;
+    g_thin = on;
+    g_thin_at = NSMakeRect(x, top, w, 0);
+    if (g_fit) g_fit();
+    g_wait = 0.05;
+}
+
+void strays_bar_parts(const uint8_t *views, uint64_t views_len, const uint8_t *items, uint64_t items_len) {
+    @autoreleasepool {
+        if (!g_bar) return;
+        NSSegmentedControl *both[2] = {g_bar.layout, g_bar.items};
+        NSArray<NSString *> *says[2] = {strays_list(views, views_len), items_len ? strays_list(items, items_len) : @[]};
+        for (int n = 0; n < 2; n++) {
+            NSSegmentedControl *c = both[n];
+            c.segmentCount = (NSInteger)says[n].count;
+            for (NSUInteger i = 0; i < says[n].count; i++) {
+                NSString *one = says[n][i];
+                BOOL lit = n && [one hasPrefix:@"+"];
+                NSArray<NSString *> *part = [(n ? [one substringFromIndex:1] : one) componentsSeparatedByString:@"\x1f"];
+                NSString *name = part.count > 1 ? part[1] : @"";
+                [c setImage:symbol(part[0], name) ?: symbol(@"puzzlepiece.extension", name) forSegment:(NSInteger)i];
+                [c setToolTip:name forSegment:(NSInteger)i];
+                if (n) [c setSelected:lit forSegment:(NSInteger)i];
+            }
+        }
+        if (g_fit) g_fit();
+    }
+}
+
+// ---- Under a floating sidebar -------------------------------------------------------------
+
+BOOL strays_covered(NSView *v, NSPoint p) { return g_cover > 0 && p.x < g_cover; }
+void strays_cover_view(NSView *v) {
+    if (!v) return;
+    double from = g_cover - v.frame.origin.x;
+    if (from <= 0) { if (v.layer.mask) v.layer.mask = nil; return; }
+    [CATransaction begin];
+    CATransaction.disableActions = YES;
+    CALayer *m = v.layer.mask ?: [CALayer layer];
+    m.backgroundColor = NSColor.blackColor.CGColor;
+    m.frame = CGRectMake(from, 0, MAX(v.bounds.size.width - from, 0), v.bounds.size.height);
+    if (!v.layer.mask) v.layer.mask = m;
+    [CATransaction commit];
+}
+static void strays_pdf_cover(void);
+void strays_cover(float to) {
+    g_cover = to;
+    if (g_bar) strays_bar_show(g_bar);
+    strays_pdf_cover();
+    strays_reader_cover();
+    strays_code_cover();
+}
+
+// `has` is a bit for each part that is there, the search first. Without it the whole bar is away.
+void strays_bar_set(uint32_t has, uint32_t view, uint32_t selecting, uint32_t media, float size, uint32_t sort, const uint8_t *text, uint64_t len) {
     @autoreleasepool {
         StraysBar *b = g_bar;
         if (!b) return;
         NSWindow *win = b.search.window;
-        if (!shown && !is_gone(b.search) && [win.firstResponder isKindOfClass:NSView.class]
+        if (!has && !is_gone(b.search) && [win.firstResponder isKindOfClass:NSView.class]
             && [(NSView *)win.firstResponder isDescendantOf:b.search]) focus_canvas(win);
-        for (NSView *v in @[b.search, b.layout, b.media, b.sort, b.select]) strays_fade(v, shown);
         b.select.state = selecting ? NSControlStateValueOn : NSControlStateValueOff;
-        b.select.title = selecting ? b.done : b.start;
-        // 2 is a tree, which has one look and one order.
-        strays_fade(b.size, shown && !list);
-        b.layout.enabled = b.sort.enabled = list != 2;
-        b.layout.selectedSegment = list ? 1 : 0;
-        // The Trash always shows all it has.
-        b.media.enabled = media != 2;
+        strays_bar_select(b);
+        BOOL turned = b.has != has;
+        b.has = has;
+        // While it goes away as a whole, everything keeps its place.
+        if (turned && has && g_fit) g_fit(); else strays_bar_show(b);
+        if ((NSInteger)view < b.layout.segmentCount) b.layout.selectedSegment = (NSInteger)view;
         [b.media setSelected:media == 1 forSegment:0];
         if (fabs(b.size.doubleValue - size) > 0.001) b.size.doubleValue = size;
         for (NSMenuItem *it in b.sort.itemArray) if (it.action) it.state = it.tag == sort ? NSControlStateValueOn : NSControlStateValueOff;
@@ -307,7 +477,13 @@ void strays_bar_focus(void) { [g_bar.search.window makeFirstResponder:g_bar.sear
 
 // ---- PDF ----------------------------------------------------------------------------------
 
+@interface StraysPaper : PDFView
+@end
+@implementation StraysPaper
+- (NSView *)hitTest:(NSPoint)p { return strays_covered(self, p) ? nil : [super hitTest:p]; }
+@end
 static PDFView *g_pdf;
+static void strays_pdf_cover(void) { strays_cover_view(g_pdf); }
 // The ground of the viewer, see `ui/style.blood`.
 void strays_pdf_tone(void) {
     g_pdf.backgroundColor = strays_shell_light() ? [NSColor colorWithSRGBRed:0xfb / 255.0 green:0xfa / 255.0 blue:0xfc / 255.0 alpha:1] : [NSColor colorWithSRGBRed:0x10 / 255.0 green:0x0e / 255.0 blue:0x12 / 255.0 alpha:1];
@@ -362,7 +538,7 @@ int32_t strays_pdf_show(uint64_t host, const uint8_t *path, uint64_t len, int64_
         NSView *root = win.contentView;
         if (!root) return -1;
         if (!g_pdf) {
-            g_pdf = [[PDFView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
+            g_pdf = [[StraysPaper alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
             g_pdf.wantsLayer = YES;
             g_pdf.hidden = YES;
             g_pdf.displayMode = kPDFDisplaySinglePageContinuous;
@@ -383,7 +559,12 @@ int32_t strays_pdf_show(uint64_t host, const uint8_t *path, uint64_t len, int64_
             was = stamp;
         }
         g_pdf.frame = NSMakeRect(x, root.bounds.size.height - y - h, w, h);
+        strays_pdf_cover();
         if (g_pdf.superview != root) [root addSubview:g_pdf];
+        // In the reader it ends at the round corners of its panel.
+        g_pdf.layer.cornerRadius = keys ? 0 : 11;
+        g_pdf.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+        g_pdf.layer.masksToBounds = YES;
         strays_fade(g_pdf, YES);
         if (fresh) {
             fit_pdf();
@@ -395,6 +576,8 @@ int32_t strays_pdf_show(uint64_t host, const uint8_t *path, uint64_t len, int64_
     }
 }
 
+void strays_pdf_dim(BOOL on) { g_pdf.alphaValue = on ? 0.35 : 1; }
+
 // `softly` when the viewer closes and fades with it. Another file must not show it through.
 void strays_pdf_hide(uint32_t softly) {
     if (!g_pdf || is_gone(g_pdf)) {
@@ -403,9 +586,9 @@ void strays_pdf_hide(uint32_t softly) {
         return;
     }
     strays_let_keys_go(g_pdf);
-    if (softly) strays_fade(g_pdf, NO); else g_pdf.hidden = YES;
-    // The page stays while it fades.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+    if (softly) strays_leave(g_pdf, 0); else g_pdf.hidden = YES;
+    // The page stays while it fades, or slides out with its panel.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 320 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         if (!is_gone(g_pdf)) return;
         g_pdf.document = nil;
         g_pdf_path = nil;

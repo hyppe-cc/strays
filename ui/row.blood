@@ -81,6 +81,8 @@ pub fn State.row(s: State) -> SpaceRow {
 
 /// What is under a point of the window, if it is in the row.
 pub fn State.row_at(s: State, x: f32, y: f32) -> Option<SideWhat> {
+    // While it is away, or on its way, it takes no clicks.
+    if !s.has_side() { return .None }
     if x < SIDE_PAD || x > SIDE_W - SIDE_PAD || y < spaces_top(s.win_h) || y > spaces_top(s.win_h) + SPACE_H { return .None }
     let row = s.row()
     if s.names_space() { return .Some(.Space { at: s.space }) }

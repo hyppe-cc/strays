@@ -26,6 +26,12 @@ priv fn click(mut r: Rig, mut s: State, x: f32, y: f32) {
     input(mut r, mut s, .Up { x, y })
 }
 
+/// The picture has arrived in the viewer.
+priv fn landed(mut s: State) -> Rig {
+    for _i in 0u64..2 { let _ = s.tend_pane(s.pane.now + 1_000_000_000) }
+    rig(s)
+}
+
 priv fn center(s: State, i: u64) -> (f32, f32) {
     let g = s.grid()
     (g.left + (i % g.cols).to_f32() * (g.tile + g.gap) + g.tile / 2.0, g.top + g.lead + (i / g.cols).to_f32() * g.row_h() + g.tall / 2.0 - s.scroll)
@@ -88,14 +94,14 @@ test "the pointer keeps its file when the wheel turns at the end" {
 
 test "the list shows a row for each file, and its headers sort" {
     let s = state(40)
-    send(mut s, .Layout { list: true })
+    send(mut s, .PickView { at: 1 })
     let r = rig(s)
     let (x, y) = center(s, 3)
     click(mut r, mut s, x, y)
     assert s.viewing && s.cursor_at == 3
     send(mut s, .Calm)
     input(mut r, mut s, .Key { key: .Escape })
-    let head = ui.key("root").child("edge").child("body").child("files").child("middle").child("main").child("grid").child("flow").child("head")
+    let head = ui.key("root").child("edge").child("body").child("main").child("files").child("middle").child("grid").child("flow").child("head")
     for (name, sort) in [("size", Sort.Largest), ("name", Sort.Name), ("date", Sort.Newest), ("date", Sort.Oldest)] {
         let at = r.scene.rect_of(head.child(name)) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
         click(mut r, mut s, at.x + 5.0, at.y + 10.0)
@@ -140,14 +146,16 @@ test "Command-F asks for the search field and Escape clears it" {
 test "the viewer takes the place of the files and the sidebar stays" {
     let s = state(40)
     let r = rig(s)
-    let panel = r.scene.rect_of(ui.key("root").child("edge").child("body")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    let panel = r.scene.rect_of(ui.key("root").child("edge").child("body").child("main").child("files")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     let (x, y) = center(s, 7)
+    with_pic(mut s, 7)
     click(mut r, mut s, x, y)
     assert s.viewing
     let body = ui.key("root").child("edge").child("body")
-    // It fills the panel, which did not move, and the picture goes where the arithmetic says.
-    assert r.scene.rect_of(body) == .Some(panel) && r.scene.rect_of(body.child("viewer")) == .Some(panel) && s.viewer() == panel
-    assert r.scene.rect_of(body.child("viewer").child("room")) == .Some(s.stage())
+    // It lies where all the panels do, and the picture goes where the arithmetic says.
+    r = landed(mut s)
+    assert r.scene.rect_of(body.child("viewer")) == .Some(panel) && s.viewer() == panel
+    assert r.scene.rect_of(body.child("viewer").child("lens").child("room")) == .Some(s.stage())
     send(mut s, .Calm)
     // Downloads, in the sidebar.
     click(mut r, mut s, SIDE_PAD + 50.0, SIDE_TOP + 2.0 * SIDE_STEP + 20.0)
@@ -162,7 +170,7 @@ test "nothing moves while a file loads" {
     send(mut s, .View)
     let r = rig(s)
     let .Some(slot) = ui.ExternalSlot.new(VIDEO_SLOT) else { return }
-    let picture = body.child("room").child("stage")
+    let picture = body.child("lens").child("room")
     let before = r.scene.rect_of(picture.child("frame"))
     assert before.is_some()
     // The large preview is smaller than the file, and still fills the same frame.
@@ -243,7 +251,7 @@ test "the message about a move offers a way back" {
     s.finished(Outcome { deed: .Moved, trips: [Trip { from: "/u/Desktop/f5", to: "/u/Downloads/f5" }] })
     assert s.toast.text == "f5 → Downloads"
     let r = rig(s)
-    let undo = r.scene.rect_of(ui.key("root").child("edge").child("body").child("files").child("middle").child("main").child("toast").child("card").child("undo")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    let undo = r.scene.rect_of(ui.key("root").child("edge").child("body").child("main").child("files").child("middle").child("toast").child("card").child("undo")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     assert undo.w > 0.0
     click(mut r, mut s, undo.x + 5.0, undo.y + 5.0)
     assert s.todo.len() == 1 && s.undo.is_empty()
@@ -342,14 +350,14 @@ test "the bar at the bottom selects everything, moves, groups and throws away" {
     click(mut r, mut s, x, y)
     for key in ["move", "group", "copy", "airdrop", "trash"] { press_foot(mut r, mut s, key) }
     // Its menu opens at the button.
-    let move_at = r.scene.rect_of(ui.key("root").child("edge").child("body").child("files").child("foot").child("move")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    let move_at = r.scene.rect_of(ui.key("root").child("edge").child("body").child("main").child("files").child("foot").child("move")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     assert s.todo[0] is .MoveMenu { x, .. } && std.f32.abs(x - move_at.x) < 1.0
     assert s.todo.len() == 5 && s.todo[1] is .NameFolder { .. } && s.todo[2] is .Copy { .. } && s.todo[3] is .AirDrop { .. }
     assert s.todo[4] is .Run { errand: .Trash { .. }, .. }
 }
 
 priv fn press_foot(mut r: Rig, mut s: State, key: str) {
-    let b = r.scene.rect_of(ui.key("root").child("edge").child("body").child("files").child("foot").child(key)) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    let b = r.scene.rect_of(ui.key("root").child("edge").child("body").child("main").child("files").child("foot").child(key)) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     click(mut r, mut s, b.x + b.w / 2.0, b.y + b.h / 2.0)
 }
 
@@ -375,9 +383,9 @@ test "the buttons for previous and next stay in place, also in the smallest prev
     let r = Rig { scene: ui.Scene.open<Msg>(1024, s.peek[0].win_w, s.peek[0].win_h), shell: ui.FakeShell {} }
     let _ = r.scene.step_with(s, mut r.shell, ui.OutlineText {}, peek_paint)
     let body = ui.key("peek").child("viewer")
-    let arrows = body.child("room").child("arrows")
+    let arrows = body.child("face").child("sides").child("arrows")
     let next = r.scene.rect_of(arrows.child("next")) ?? NOWHERE
-    let bin = r.scene.rect_of(body.child("acts").child("pill").child("delete")) ?? NOWHERE
+    let bin = r.scene.rect_of(body.child("face").child("acts").child("pill").child("delete")) ?? NOWHERE
     assert next.w == ARROW && s.peek[0].win_w == PEEK_W && next.x + next.w <= PEEK_W && bin.w > 0.0 && bin.x + bin.w <= PEEK_W
     // Nothing comes before the first.
     assert r.scene.rect_of(arrows.child("previous")).is_none()
@@ -397,7 +405,7 @@ test "the arrows stay where they are when a clip brings its controls" {
     let _ = s.lib.put(Found { path: "/u/Desktop/clip.mp4", kind: .Video, size: 1, modified: 1 })
     s.refresh(true)
     send(mut s, .View)
-    let arrows = ui.key("root").child("edge").child("body").child("viewer").child("room").child("arrows")
+    let arrows = ui.key("root").child("edge").child("body").child("viewer").child("face").child("sides").child("arrows")
     let seen: Vec<f32> = []
     let clips: u64 = 0
     for at in 0..s.reel.len() {
@@ -414,7 +422,7 @@ test "in the preview window a clip leaves the arrows where they are too" {
     let s = state(4)
     let files: Vec<Found> = [Found { path: "/x/$i", kind: if i % 2 == 0 { .Photo } else { .Video }, size: 1, modified: 1 } for i in 0..4]
     s.preview(files, ui.Size { w: 1000.0, h: 600.0 }, ui.Size { w: 1500.0, h: 900.0 }, 0, "/x")
-    let next = ui.key("peek").child("viewer").child("room").child("arrows").child("next")
+    let next = ui.key("peek").child("viewer").child("face").child("sides").child("arrows").child("next")
     let seen: Vec<f32> = []
     for _i in 0..3 {
         let r = Rig { scene: ui.Scene.open<Msg>(1024, s.peek[0].win_w, s.peek[0].win_h), shell: ui.FakeShell {} }
@@ -425,13 +433,12 @@ test "in the preview window a clip leaves the arrows where they are too" {
     assert seen[0] > TOP && seen[1] == seen[0] && seen[2] == seen[0]
 }
 
-priv const NOWHERE: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
 
 test "every tile shows its name and an AirDrop button, with no pointer near" {
     let s = state(40)
     let r = rig(s)
     let g = s.grid()
-    let list = ui.key("root").child("edge").child("body").child("files").child("middle").child("main").child("grid").child("flow").child("rows")
+    let list = ui.key("root").child("edge").child("body").child("main").child("files").child("middle").child("grid").child("flow").child("rows")
     for i in 0..g.cols {
         let tile = list.index(0).index(i)
         let name = r.scene.rect_of(tile.child("words").child("name")) ?? NOWHERE
@@ -447,7 +454,7 @@ test "the AirDrop button sends its own file and opens nothing" {
         s.list = list
         let r = rig(s)
         let g = s.grid()
-        let row = ui.key("root").child("edge").child("body").child("files").child("middle").child("main").child("grid").child("flow").child("rows").index(if list { 2 } else { 0 })
+        let row = ui.key("root").child("edge").child("body").child("main").child("files").child("middle").child("grid").child("flow").child("rows").index(if list { 2 } else { 0 })
         let at = if list { row.index(2).child("airdrop") } else { row.index(2).child("card").child("send").child("airdrop") }
         let b = r.scene.rect_of(at) ?? NOWHERE
         assert b.w > 0.0 && g.cols > 0
@@ -465,8 +472,9 @@ test "the viewer has its way out on top, arrows at the sides and named actions b
     s.win_h = 740.0
     send(mut s, .View)
     let r = rig(s)
+    r = landed(mut s)
     let body = ui.key("root").child("edge").child("body").child("viewer")
-    let pill = body.child("acts").child("pill")
+    let pill = body.child("face").child("acts").child("pill")
     for key in ["open", "reveal", "airdrop", "move", "trash", "delete"] {
         let at = r.scene.rect_of(pill.child(key)) ?? NOWHERE
         assert at.w > ACT_SMALL && at.x + at.w <= s.win_w - EDGE && r.scene.rect_of(pill.child(key).child("face").child("text")).is_some()
@@ -474,10 +482,10 @@ test "the viewer has its way out on top, arrows at the sides and named actions b
     // The arrows never lie on the picture.
     let (w, _h) = s.room()
     assert w == s.stage().w - 2.0 * ASIDE
-    let next = r.scene.rect_of(body.child("room").child("arrows").child("next")) ?? NOWHERE
+    let next = r.scene.rect_of(body.child("face").child("sides").child("arrows").child("next")) ?? NOWHERE
     click(mut r, mut s, next.x + 20.0, next.y + 20.0)
-    assert s.reel_at() == 1 && r.scene.rect_of(body.child("room").child("arrows").child("previous")).is_some()
-    let out = r.scene.rect_of(body.child("top").child("close")) ?? NOWHERE
+    assert s.reel_at() == 1 && r.scene.rect_of(body.child("face").child("sides").child("arrows").child("previous")).is_some()
+    let out = r.scene.rect_of(body.child("face").child("top").child("close")) ?? NOWHERE
     click(mut r, mut s, out.x + 15.0, out.y + 15.0)
     assert !s.viewing
 }
@@ -503,7 +511,7 @@ test "in a narrow window the actions are only icons, and all of them fit" {
     s.win_h = 480.0
     send(mut s, .View)
     let r = rig(s)
-    let pill = ui.key("root").child("edge").child("body").child("viewer").child("acts").child("pill")
+    let pill = ui.key("root").child("edge").child("body").child("viewer").child("face").child("acts").child("pill")
     for key in ["open", "reveal", "airdrop", "move", "trash", "delete"] {
         let at = r.scene.rect_of(pill.child(key)) ?? NOWHERE
         assert at.w == ACT_SMALL && at.x >= SIDE_W && at.x + at.w <= s.win_w - EDGE

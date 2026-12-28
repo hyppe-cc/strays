@@ -12,6 +12,25 @@ priv const TRASH_URL: str = "x-apple.systempreferences:com.apple.preference.secu
 /// The order of the sort menu.
 priv const SORTS: [Sort; 4] = [.Newest, .Oldest, .Largest, .Name]
 
+/// How large the letters of a terminal are in this window.
+priv fn cell_of(win: ui.Window, was: ui.terminal.CellMetrics, scale: f32) -> ui.terminal.CellMetrics needs { ui.WindowHost } {
+    let ten = win.measure_text("MMMMMMMMMM", NOTE.size_pt, PANE_FACE, "")
+    let out = was
+    out.scale_factor = scale
+    if ten >= 20.0 { out.cell_w = ten / 10.0 }
+    if win.font_metrics(NOTE.size_pt, PANE_FACE) is .Some(m) { if m.valid() { out.cell_h = m.line_h() * PANE_LEADING; out.ascent = m.ascent; out.descent = m.descent } }
+    out
+}
+
+/// The letters of a terminal, which come with the app: those of macOS have no icons, and prompts are full of them.
+/// A file that is missing leaves the letters of macOS in its place.
+priv fn load_pane_fonts(mut win: ui.Window) needs { ui.WindowHost, Native } {
+    let dir = resource_dir()
+    for i in 0..PANE_FONTS.len() {
+        let _ = win.font(PANE_FACE + i.to_u8(), "$dir/fonts/${PANE_FONTS[i]}.ttf", 0)
+    }
+}
+
 fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
     // macOS says why it opened the app only once a window is being made, so this one starts out hidden.
     if s.main_on || s.starting {
@@ -43,6 +62,19 @@ fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
         if !s.peek[0].toast.text.is_empty() { sh.every("peek toast ${s.peek[0].toast.no}", std.time.seconds(6), .Peeked { msg: .HideToast }) }
         if s.peek[0].clip.playing { sh.every("peek frame", std.time.millis(if s.peek[0].is_video() { 16 } else { 250 }), .Frame) }
     }
+    if s.config.open {
+        sh.window_with(.Settings, tr(s.lang, .SettingsItem).replace("…", ""), ui.app.WindowSpec {
+            kind: .Standard {
+                initial_size: ui.app.Size.new(CONFIG_W, CONFIG_H)
+                min: .Some(ui.app.Size.new(CONFIG_W, 400.0))
+                toolbar: .Unified { sidebar_w: 0.0 }
+                close: .Ask
+            }
+            capacity: 512
+            motion: s.pace()
+        })
+        sh.on_close(.ShutSettings)
+    }
     if s.looking.is_some() { sh.every("looking", std.time.millis(50), .Wake) }
     if s.starting { sh.every("starting", std.time.millis(20), .Wake) }
     // The live panel is native and no window of `ui`: with two of those it would poll every 16 ms.
@@ -51,12 +83,24 @@ fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
     if s.band_pull() != 0.0 { sh.every("pull", std.time.millis(16), .BandPull) }
     if !s.settling.is_empty() { sh.every("settle", std.time.seconds(1), .Settle) }
     if s.fd >= 0 { sh.fd(s.fd, .Wake) }
+    let waits = !s.pane.spent.is_empty()
+    for x in s.sessions {
+        if x.fd >= 0 && !x.hung { sh.fd(x.fd, .Wake) }
+        if x.fd >= 0 && !x.out.is_empty() { waits = true }
+    }
+    for l in s.links {
+        if l.fd >= 0 { sh.fd(l.fd, .Wake) }
+        if l.fd >= 0 && !l.out.is_empty() { waits = true }
+    }
+    if waits { sh.every("terminals", std.time.millis(10), .Wake) }
+    if s.pane.due is .Some(at) { sh.at("pane", at, .Wake) }
+    if s.gliding() { sh.every("glide", std.time.millis(8), .Wake) }
     if s.unsaved { sh.every("save", std.time.seconds(5), .Save) }
     if s.clip.playing { sh.every("frame", std.time.millis(if s.is_video() { 16 } else { 250 }), .Frame) }
     if !s.script.is_empty() { sh.every("script", std.time.seconds(1), .Script) }
     if !s.toast.text.is_empty() { sh.every("toast ${s.toast.no}", std.time.seconds(6), .HideToast) }
-    if s.opening { sh.every("opening", std.time.millis(OPEN_MS), .Faded) }
-    if s.closing { sh.every("closing", std.time.millis(CLOSE_MS), .Faded) }
+    if s.opening && s.flight.is_none() { sh.every("opening", std.time.millis(OPEN_MS), .Faded) }
+    if s.closing && s.flight.is_none() { sh.every("closing", std.time.millis(CLOSE_MS), .Faded) }
     if s.fresh { sh.every("calm ${s.step_no}", std.time.millis(450), .Calm) }
 }
 
@@ -195,6 +239,7 @@ priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: st
     st.starting = true
     let began = Native.now()
     let script = test_switch("STRAYS_SCRIPT") ?? ""
+    st.any_program = test_switch("STRAYS_PROGRAMS").is_some()
     if !script.is_empty() { st.script = script.split(",") }
     let scripted = !script.is_empty()
     let saved_rev = st.lib.rev
@@ -203,6 +248,8 @@ priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: st
     // The one video or sound that is open, and the window it is in.
     let playing = Playing { win: .Main, path: "" }
     let peek_host: u64 = 0
+    let config_host: u64 = 0
+    let config_light = false
     // The welcome waits for the main window, and hears how many files there are.
     let welcome_due = false
     let told: u64 = 0
@@ -211,12 +258,23 @@ priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: st
     let dressed = false
     // The sidebar as the bridge last heard of it, for files dropped there.
     let dropping: Vec<f32> = []
+    // Where files are dragged from, what the panels take from the bar, and whether a tab is in the hand.
+    let placed_for: Vec<f32> = []
+    let bar_room: [f32; 2] = [0.0, 0.0]
+    let going: [Option<(f32, f32)>; 2] = [.None, .None]
+    // The parts of its switch and the buttons of plugins, and how far a floating sidebar lies over it.
+    let bar_parts = ""
+    let covered: f32 = 0.0
+    let dimmed = false
     // The native bar and the PDF as the bridge last heard of them.
-    let bar = Bar { shown: false, list: 0, selecting: false, media: 0, size: -1.0, sort: .Newest, text: "" }
+    let bar = Bar { has: 0, view: 0, selecting: false, media: false, size: -1.0, sort: .Newest, text: "" }
     let paper = Paper { win: .Main, of: Edition {}, at: ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
     // The same for the reader, and what its view was filled with last.
     let slip = Slip {}
     let inked = Slip {}
+    // And for the code at each side, and the thin files under the search.
+    let codes: [CodeSlip; 2] = [CodeSlip {}, CodeSlip {}]
+    let thin_for: [f32; 3] = [0.0, 0.0, 0.0]
     // What the emoji picker was opened for.
     let icon_for: Option<IconOf> = .None
     // The space whose theme is being edited, and the shell as the bridge last heard of it.
@@ -224,6 +282,10 @@ priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: st
     let painted = Shell {}
     // How files are shown changed since the last save.
     let keep = false
+    // What the terminals said goes through here. macOS makes accents only while it knows where the next letter comes.
+    let room = std.bytes.Bytes.new()
+    let measured: f32 = 0.0
+    let composing = false
 
     let r = ui.app.Runner.open<Win, Msg>()
     defer r.close()
@@ -233,8 +295,11 @@ priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: st
             dressed = true
             Native.own_app()
             Native.login_item(tr(lang, .OpenAtLogin))
+            Native.plugins()
+            Native.tty_words(nul_joined([tr(lang, t) for t in [Text.AskQuit, Text.QuitWhy, Text.Quit, Text.Cancel]]))
             Native.opener_item(tr(lang, .OpenerItem))
             Native.welcome_item(tr(lang, .WelcomeItem))
+            Native.settings_item(tr(lang, .SettingsItem))
             Native.emoji_words(nul_joined([tr(lang, t) for t in [Text.FindEmoji, Text.NoIcon, Text.Recent, Text.Smileys, Text.People, Text.Animals, Text.Food, Text.Travel, Text.Activities, Text.Objects, Text.Symbols, Text.Flags]]), if lang == .Es { 1 } else { 0 })
         }
         if !ready && st.main_on && r.is_open(.Main) {
@@ -244,7 +309,18 @@ priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: st
             let names: Vec<str> = [tr(lang, t) for t in [Text.Search, Text.Grid, Text.List, Text.Size, Text.SortBy, Text.Select, Text.Done, Text.MediaOnly, Text.MediaInfo, Text.Newest, Text.Oldest, Text.Largest, Text.Name]]
             Native.bar_make(r.window_handle(.Main), nul_joined(names), SIDE_W + 14.0, EDGE + 12.0, EDGE + BAR_H / 2.0)
         }
-        if r.window(.Main) is .Some(info) { st.win_w = info.w; st.win_h = info.h }
+        // What the canvas shows now was laid out for the turn before.
+        let drawn = st.pane.now
+        st.pane.now = r.now_ns()
+        if r.window(.Main) is .Some(info) {
+            st.win_w = info.w
+            st.win_h = info.h
+            if info.scale != measured {
+                if measured == 0.0 { let _ = r.with_window(.Main) { mut win => load_pane_fonts(mut win) } }
+                measured = info.scale
+                let _ = r.with_window(.Main) { mut win => st.set_cell(cell_of(win, st.pane.cell, info.scale)) }
+            }
+        }
         if !st.peek.is_empty() {
             if r.window(.Peek) is .Some(info) { st.peek[0].win_w = info.w; st.peek[0].win_h = info.h }
             let host = if r.is_open(.Peek) { r.window_handle(.Peek) } else { 0 }
@@ -253,6 +329,14 @@ priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: st
                 if scripted { Dev.aside(host) }
             }
             peek_host = host
+        }
+        if st.config.open {
+            if r.window(.Settings) is .Some(info) { st.config.w = info.w; st.config.h = info.h }
+            let host = if r.is_open(.Settings) { r.window_handle(.Settings) } else { 0 }
+            let light = st.tone().light
+            if host != 0 && (host != config_host || light != config_light) { Native.window_tone(host, if light { 1 } else { 0 }); if scripted && host != config_host { Dev.aside(host) } }
+            config_host = host
+            config_light = light
         }
         st.now = Native.now()
         st.calm = Native.calm() != 0
@@ -273,6 +357,7 @@ priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: st
                         let around = std.path.parent(event.path) ?? ""
                         for b in st.tree.branches { if b.dir == around || b.dir == event.path { tree_moved = true } }
                     }
+                    if !event.dir { st.disk_touched(event.path) }
                     if is_under(event.path, st.trash) { trash_moved = true } else { events.push(event) }
                 }
                 .HistoryDone { id } => {
@@ -315,7 +400,9 @@ priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: st
                     r.invalidate_all()
                 }
                 .Search { text } => { send(mut st, .Find { text }); r.invalidate(.Main) }
-                .Layout { list } => { send(mut st, .Layout { list }); r.invalidate(.Main) }
+                .View { at } => { send(mut st, .PickView { at }); r.invalidate(.Main) }
+                .Item { at } => { send(mut st, .PressItem { at }); r.invalidate(.Main) }
+                .Near { on } => { send(mut st, .NearSide { on }); r.invalidate(.Main) }
                 .Size { ratio } => { send(mut st, .Zoom { want: TILE_MIN + ratio * (TILE_MAX - TILE_MIN) }); r.invalidate(.Main) }
                 .Sort { which } => { if which < SORTS.len() { send(mut st, .SortBy { sort: SORTS[which] }); r.invalidate(.Main) } }
                 .Select { on } => { send(mut st, .Selecting { on }); r.invalidate(.Main) }
@@ -341,6 +428,29 @@ priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: st
                     if icon_for is .Some(what) { send(mut st, .SetIcon { what, emoji: face }); r.invalidate(.Main) }
                     icon_for = .None
                 }
+                .TtyOpen { no, pid, fd, why } => {
+                    if fd < 0 { std.sys.Stdio.eprintln("terminal: $why"); st.tty_failed(no) } else if !st.tty_opened(no, pid, fd) { Native.tty_end(pid); st.pane.spent.push(fd) }
+                    r.invalidate(.Main)
+                }
+                .LinkOpen { no, pid, fd, why } => {
+                    if fd < 0 {
+                        std.sys.Stdio.eprintln("plugin: $why")
+                        st.link_fell(no)
+                        // Its files may be others than those people agreed to, and then they are told.
+                        st.todo.push(.AskPlugins)
+                    } else if !st.link_opened(no, pid, fd) { Native.tty_end(pid); st.pane.spent.push(fd) }
+                }
+                .TtyEnd { pid, status } => st.tty_left(pid, status)
+                .Asked { no, pid, word, to, line } => {
+                    let done = try st.terminal_asked(pid, word, to, line)
+                    match done { .Ok(text) => Native.tty_answer(no, 1, text), .Err(e) => Native.tty_answer(no, 0, e.why) }
+                    r.invalidate(.Main)
+                }
+                .TtyDir { pid, dir } => { st.tty_moved(pid, dir); r.invalidate(.Main) }
+                .Plugins { texts, facts } => { st.set_plugins(texts, facts); r.invalidate_all() }
+                .PluginCame { no, waiting, text, print, commit, why } => { st.fetched(no, waiting, text, print, commit, why); r.invalidate_all() }
+                .PluginDone { why } => { st.settled_plugin(why); r.invalidate_all() }
+                .Settings => { send(mut st, .Settings); r.invalidate_all() }
                 .Theme { text } => { send(mut st, .SetTheme { id: theme_for, text }); r.invalidate(.Main) }
                 .IntroAllow => st.todo.push(.WelcomeAllow)
                 .IntroDone { live } => { send(mut st, .Welcomed { live }); r.invalidate(.Main) }
@@ -381,6 +491,7 @@ priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: st
                 if dir == st.query.folder && !(st.inside_of == dir && st.inside == folders) {
                     st.inside_of = dir.clone()
                     st.inside = folders.clone()
+                    st.insides.insert(dir.clone(), folders.clone())
                     st.refresh(true)
                     r.invalidate(.Main)
                 }
@@ -431,6 +542,10 @@ priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: st
             }
         }
         if st.is_stale() { st.refresh(); r.invalidate(.Main) }
+
+        carry_ttys(mut st, mut room)
+        carry_links(mut st, mut room)
+        if st.tend_pane(st.pane.now) { r.invalidate(.Main) }
 
         // The preview asks for the same things as the main window.
         if !st.peek.is_empty() { st.todo.append_move(std.mem.take(mut st.peek[0].todo)) }
@@ -516,6 +631,98 @@ priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: st
                     Native.focus_canvas(r.window_handle(.Main));
                     let _ = r.send(mut st, .Main, .TypeName { tries: 0 }, on)
                 }
+                .TypeField { no, at, part } => {
+                    Native.focus_canvas(r.window_handle(.Main));
+                    let _ = r.send(mut st, .Main, .TypeField { no, at, part, tries: 0 }, on)
+                }
+                .TtyOpen { no } => {
+                    let .Some(i) = st.session(no) else { continue }
+                    let env = plugin_env(st.sessions[i].dir, st.cursor)
+                    // Tests must not write in the history of someone's shell.
+                    if test_switch("STRAYS_DOTS") is .Some(dots) { env.push("ZDOTDIR"); env.push(dots) }
+                    let size = st.sessions[i].pane.snap.size
+                    Native.tty_open(no, st.sessions[i].dir, st.sessions[i].plugin.run, nul_joined(env), size.rows.to_u32(), size.cols.to_u32())
+                }
+                .LinkOpen { no } => {
+                    let .Some(i) = st.link(no) else { continue }
+                    let .Some(p) = st.plugin(st.links[i].id) else { continue }
+                    Native.link_open(no, st.plugins[p].id, st.plugins[p].program, if st.plugins[p].own { 1 } else { 0 }, st.plugins[p].print)
+                }
+                .Marks { dir } => {
+                    for m in st.marks_asked() {
+                        let at = dir.clone()
+                        while at.len() > 1 && at != st.home {
+                            if std.sys.Fs.exists(std.path.join(at, m)) ?? false { st.marks_here.push(m.clone()); break }
+                            at = std.path.parent(at) ?? "/"
+                        }
+                    }
+                    r.invalidate(.Main)
+                }
+                .PickPlugin => {
+                    let picked: Option<str> = if scripted { if st.named.is_empty() { .None } else { .Some(st.named.clone()) } } else { pick_folder(home, tr(st.lang, .PickPluginWhy), tr(st.lang, .Open)) }
+                    if picked is .Some(from) { st.fetch_plugin(from, false); r.invalidate_all() }
+                }
+                .FetchPlugin { no, from, git } => Native.plugin_fetch(no, from, if git { 1 } else { 0 })
+                .SettlePlugin { waiting, id, print, keep } => Native.plugin_settle(waiting, id, print, if keep { 1 } else { 0 })
+                .DropPlugin { id } => Native.plugin_drop(id)
+                .AskPlugins => Native.plugins_ask()
+                .ShowPlugin { id, own, log } => { if scripted { std.sys.Stdio.eprintln("show $id log $log") } else { Native.plugin_show(id, if own { 1 } else { 0 }, if log { 1 } else { 0 }) } }
+                .PluginMenu { id, x, y, w, h } => { let menu = plugin_menu(st, id); choose(mut st, menu, r.window_handle(.Settings), x, y, w, h) }
+                .FrontSettings => { let _ = r.with_window(.Settings) { mut win => win.set_visible(true) }; Native.activate() }
+                .TabsMenu { side, x, y, w, h } => { let menu = tabs_menu(st, side); choose(mut st, menu, r.window_handle(.Main), x, y, w, h) }
+                .LinkClose { no } => {
+                    let .Some(i) = st.link(no) else { continue }
+                    if st.links[i].fd >= 0 { Native.tty_end(st.links[i].pid); st.pane.spent.push(st.links[i].fd) }
+                    let id = st.links[i].id.clone()
+                    st.asides.retain { a => a.plugin != id }
+                    let _ = try st.links.remove(i)
+                    st.drop_pages(id)
+                    st.drop_changes(id)
+                }
+                .TtySize { no, rows, cols, w, h } => {
+                    let .Some(i) = st.session(no) else { continue }
+                    if st.sessions[i].fd >= 0 { Native.tty_size(st.sessions[i].fd, rows.to_u32(), cols.to_u32(), w.to_u32(), h.to_u32()) }
+                }
+                .TtyClose { no } => {
+                    let .Some(i) = st.session(no) else { continue }
+                    let side = st.home_side(st.sessions[i].plugin)
+                    // From the sidebar it can be one that is nowhere on screen.
+                    let typed = st.lit_run() == no
+                    let title: str = "${tr(st.lang, .AskEnd)} ${st.sessions[i].plugin.name} · ${st.place_name(st.sessions[i].dir)}?"
+                    let busy = st.sessions[i].fd >= 0 && Native.tty_busy(st.sessions[i].fd) != 0
+                    if busy && scripted { std.sys.Stdio.eprintln("ask $title") }
+                    if !busy || (if scripted { st.answer } else { Native.confirm(title, tr(st.lang, .EndWhy), tr(st.lang, .Close), tr(st.lang, .Cancel)) == 1 }) { end_tty(mut st, no) }
+                    if typed && st.run_in(side).is_some() { st.todo.push(.FocusPane { side }) }
+                }
+                .PasteField { no, at, part } => {
+                    let text: str = if scripted { st.named.replace("\\n", "\n") } else { "" }
+                    if !scripted { let _ = r.with_window(.Main) { mut win => text = win.clipboard_read() ?? "" } }
+                    st.paste_field(no, at, part, text)
+                }
+                .TtyPaste => {
+                    // A script has nothing to do with what someone copied.
+                    let text: str = if scripted { st.named.replace("\\n", "\n") } else { "" }
+                    if !scripted { let _ = r.with_window(.Main) { mut win => text = win.clipboard_read() ?? "" } }
+                    if !text.is_empty() && st.paste(text) {
+                        if scripted { std.sys.Stdio.eprintln("ask ${tr(st.lang, .AskPaste)}") }
+                        st.pasted(if scripted { st.answer } else { Native.confirm(tr(st.lang, .AskPaste), tr(st.lang, .PasteWhy), tr(st.lang, .Paste), tr(st.lang, .Cancel)) == 1 })
+                    }
+                }
+                .CopyText { text } => {
+                    if scripted { std.sys.Stdio.eprintln("copied $text"); continue }
+                    let _ = r.with_window(.Main) { mut win => let _ = win.clipboard_write(text) }
+                }
+                .OpenUrl { url } => {
+                    if scripted { std.sys.Stdio.eprintln("open $url"); continue }
+                    let _ = Native.open_url(url)
+                }
+                .FocusPane { side } => {
+                    Native.focus_canvas(r.window_handle(.Main));
+                    let _ = r.send(mut st, .Main, .TypePane { side, tries: 0 }, on)
+                }
+                .FocusFiles => { let _ = r.send(mut st, .Main, .FocusFiles, on) }
+                .PaneMenu { side, x, y, w, h } => { let menu = pane_menu(st, side); choose(mut st, menu, r.window_handle(.Main), x, y, w, h) }
+                .Tap => { let _ = r.with_window(.Main) { mut win => let _ = win.haptic(ui.HAPTIC_ALIGNMENT) } }
                 .SubMenu { at } => {
                     if at >= st.subs.len() { continue }
                     if st.apps.is_empty() { st.apps = folder_apps(st.home) }
@@ -728,31 +935,78 @@ priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: st
                 r.invalidate(.Main)
             }
             // The form for a new space has no rows.
-            let side: Vec<SideRow> = if st.in_trash() { [] } else { st.side() }
-            let rows: Vec<f32> = if st.drafting() { [] } else { drop_spans(side, st.win_h, st.side_scroll) }
+            let folded = !st.has_side()
+            let side: Vec<SideRow> = if st.in_trash() || folded { [] } else { st.side() }
+            let rows: Vec<f32> = if st.drafting() || folded { [] } else { drop_spans(side, st.win_h, st.side_scroll) }
             // Those that only take folders come last.
             let plain = rows.len() / 4
-            if !st.drafting() { for n in pin_spans(side, st.win_h, st.side_scroll) { rows.push(n) } }
+            if !st.drafting() && !folded { for n in pin_spans(side, st.win_h, st.side_scroll) { rows.push(n) } }
             if rows != dropping { Native.drop_rows(main, rows, plain); dropping = move rows }
-            let now = Bar { shown: !st.viewing, list: if st.in_tree() { 2 } else if st.list { 1 } else { 0 }, selecting: st.selecting, media: if st.in_trash() || !st.project().is_empty() { 2 } else if st.query.media { 1 } else { 0 }, size: (st.want - TILE_MIN) / (TILE_MAX - TILE_MIN), sort: st.query.sort, text: st.query.text.clone() }
-            if now != bar {
+            let now = Bar { has: bar_has(st), view: st.view_on().to_u32(), selecting: st.selecting, media: st.query.media, size: (st.want - TILE_MIN) / (TILE_MAX - TILE_MIN), sort: st.query.sort, text: st.query.text.clone() }
+            let parts: Vec<str> = ["${p.icon}\u{1f}${p.name}" for p in st.view_parts()]
+            let items: Vec<str> = ["${if it.1.on { "+" } else { "." }}${it.1.icon}\u{1f}${it.1.title}" for it in st.bar_items()]
+            let both = "${std.text.join(parts, "\n")}\n\n${std.text.join(items, "\n")}"
+            if both != bar_parts && !st.panels.starts { Native.bar_parts(nul_joined(parts), nul_joined(items)); bar_parts = both }
+            if now != bar && !st.panels.starts {
                 let which: u32 = match now.sort { .Newest => 0, .Oldest => 1, .Largest => 2, .Name => 3 }
-                Native.bar_set(if now.shown { 1 } else { 0 }, now.list, if now.selecting { 1 } else { 0 }, now.media, now.size, which, now.text)
+                Native.bar_set(now.has, now.view, if now.selecting { 1 } else { 0 }, if now.media { 1 } else { 0 }, now.size, which, now.text)
                 bar = move now
             }
+        }
+        // Said before anyone presses: by the time a drag is heard of, the edge is somewhere else.
+        let files = if st.viewing || st.alone { ui.Rect { x: 0.0, y: 0.0, w: st.win_w, h: st.win_h } } else { let at = st.lay().main; let x = std.num.max<f32>(at.x, st.cover()); ui.Rect { x, w: std.num.max<f32>(at.x + at.w - x, 0.0), ..at } }
+        let places: Vec<f32> = [files.x, files.y, files.w, files.h]
+        for at in st.own_places() { for n in [at.x, at.y, at.w, at.h] { places.push(n) } }
+        if places != placed_for { Native.drag_places(places); placed_for = move places }
+        let pointer = st.pointer()
+        let _ = r.with_window(.Main) { mut win =>
+            let _ = win.set_cursor(pointer)
+            for name in st.unmeasured() { st.panels.names.insert(name.clone(), win.measure_text(name, STRONG.size_pt, STRONG.face, "")) }
+        }
+        // They lie over the canvas, and what lights up under them has to show.
+        let dim = st.held_tab().is_some()
+        if dim != dimmed { Native.pages_dim(if dim { 1 } else { 0 }); dimmed = dim }
+        // What lies over the canvas goes where that has just drawn it, or it would be a frame ahead of its panel.
+        let current = st.pane.now
+        st.pane.now = drawn - std.num.min<u64>(drawn, SHOWN_NS)
+        // Beside a floating sidebar the window buttons lie at the left of it.
+        let room = [st.side_w() + if st.sidebar.floats { LIGHTS_W } else { 14.0 }, st.win_w - EDGE - if st.panels.turns { st.lay().main.x + st.files_w(st.win_w, st.win_h) } else { st.files_end() }]
+        if !st.viewing && !st.panels.starts && room != bar_room { Native.bar_room(room[0], room[1]); bar_room = room }
+        let cover = st.card_end()
+        if cover != covered { Native.cover(cover); covered = cover }
+        let thin: [f32; 3] = if st.thin() && !st.viewing { let at = st.lay().main; [at.x, st.files_w(st.win_w, st.win_h), if st.sidebar.floats { EDGE + BAR_H } else { EDGE + THIN_PAD + 2.0 }] } else { [0.0, 0.0, 0.0] }
+        if !st.panels.starts && thin != thin_for { Native.bar_thin(if thin[1] > 0.0 { 1 } else { 0 }, thin[0] + THIN_PAD, thin[2], std.num.max<f32>(thin[1] - 2.0 * THIN_PAD, 40.0)); thin_for = thin }
+        // The toolkit forgets it whenever it looks at its own fields, so it is said each turn.
+        let types = st.types_in().is_some() && !st.drafting() && st.naming.what.is_none()
+        if types || composing {
+            let caret = st.pane_caret()
+            let _ = r.with_window(.Main) { mut win => let _ = win.set_ime_cursor(if types { ui.ImeCursor.at(caret, 0, 0) } else { ui.ImeCursor.inactive() }) }
+            composing = types
         }
         // There is one PDF view and one player. The preview window has them while it needs them.
         let peeking = !st.peek.is_empty() && r.is_open(.Peek)
         let page = if peeking && st.peek[0].is_pdf_open() {
             Paper { win: .Peek, of: Edition { path: st.peek[0].cursor.clone() }, at: st.peek[0].paper() }
-        } else if !st.viewing && st.leaf() == .Some(.Pdf) {
+        } else if !st.viewing && st.previews() && st.leaf() == .Some(.Pdf) {
             Paper { win: .Main, of: st.edition(), at: st.reader_page() }
         } else {
             Paper { win: .Main, of: Edition {}, at: ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
         }
         // What closes fades away, and what makes room for another file is gone at once.
-        let softly: u32 = if st.reading && !st.viewing { 0 } else { 1 }
-        if page != paper {
+        // With less motion no panel takes it along, and it would show through what comes.
+        let softly: u32 = if (st.previews() || st.calm) && !st.viewing { 0 } else { 1 }
+        // What was on a panel that slides out goes along with it.
+        // A little early, as what comes is a little late: between two frames it lies over its own panel, never over the files.
+        st.pane.now = drawn
+        for n in 0..2u64 {
+            let far: Option<(f32, f32)> = if st.panels.starts { .None } else { st.slid(if n == 0 { .Right } else { .Bottom }) }
+            if far == going[n] { continue }
+            let (x, y) = far ?? (0.0, 0.0)
+            Native.leaves(n.to_u32(), if far.is_some() { 1 } else { 0 }, x, y)
+            going[n] = far
+        }
+        st.pane.now = drawn - std.num.min<u64>(drawn, SHOWN_NS)
+        if page != paper && !st.panels.starts {
             // When it is not really a PDF its preview stays in sight.
             if page.of.path.is_empty() {
                 Native.pdf_hide(softly)
@@ -763,7 +1017,7 @@ priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: st
             paper = move page
         }
         if st.sheet_due() is .Some(of) { let _ = wanted_pages.try_send(of.clone()) }
-        if ready {
+        if ready && !st.panels.starts {
             let now = slip_of(st)
             if now != slip {
                 if now.of.path.is_empty() {
@@ -777,6 +1031,27 @@ priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: st
                 slip = move now
             }
         }
+
+        if ready && !st.panels.starts { for n in 0..2u64 {
+            let side: Side = if n == 0 { .Right } else { .Bottom }
+            let now = code_slip(st, side)
+            if now == codes[n] { continue }
+            let which = n.to_u32()
+            let .Some(i) = st.page_no(now.page) else {
+                // The file before stays until the next one is read, so nothing blinks between them.
+                if codes[n].page != 0 { if st.page_in_front(side) is .Some(f) { if !st.viewing && st.is_awaited(f) { continue } } }
+                // Over what takes its place it would show through.
+                Native.code_hide(which, if !st.viewing && (st.stands(side) || st.calm) { 0 } else { 1 })
+                codes[n] = now
+                continue
+            }
+            Native.code_place(which, r.window_handle(.Main), now.at.x, now.at.y, now.at.w, now.at.h, if st.panels.glide.is_some() { 0 } else { 1 })
+            if now.page != codes[n].page || now.rev != codes[n].rev || now.formatted != codes[n].formatted || now.light != codes[n].light { fill_code(st, i, which) }
+            // Once for each time it is asked for, and only when its text is there.
+            if now.line != st.pages[i].line_seen { st.pages[i].line_seen = now.line; Native.code_line(which, st.pages[i].line.to_u32()) }
+            codes[n] = now
+        } }
+        st.pane.now = current
 
         // Open or close the player as the viewer moves.
         let clip = if peeking && st.peek[0].is_clip() {
@@ -819,8 +1094,8 @@ priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: st
         if st.script_due && !st.script.is_empty() {
             st.script_due = false
             let words = st.script.remove(0) ?? ""
-            let win: Win = if words.starts_with("peeked:") && !st.peek.is_empty() { .Peek } else { .Main }
-            let step = if win == .Peek { let rest: str = words[7..].clone(); script_step(st.peek[0], rest) } else { script_step(st, words) }
+            let win: Win = if words.starts_with("peeked:") && !st.peek.is_empty() { .Peek } else if words.starts_with("config:") && r.is_open(.Settings) { .Settings } else { .Main }
+            let step = if win == .Settings { let rest: str = words[7..].clone(); script_step(st, rest) } else if win == .Peek { let rest: str = words[7..].clone(); script_step(st.peek[0], rest) } else { script_step(st, words) }
             match step {
                 .Send { msg } => { send(mut st, if win == .Peek { .Peeked { msg: msg.clone() } } else { msg.clone() }); r.invalidate_all() }
                 .FromFinder { paths } => st.todo.push(.Preview { paths })
@@ -848,6 +1123,8 @@ priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: st
                 .KeyMenu { chars, code } => Dev.key(4, chars, code, 0)
                 .NextMenu { item, path } => Dev.next_menu(item, path)
                 .Choose { item } => Dev.choose(r.window_handle(win), item)
+                .Compose { text } => Dev.compose(r.window_handle(win), text)
+                .PaneText => std.sys.Stdio.eprintln("pane ${st.pane_dir()} keys ${side_text(st.pane.keys)} lay ${lay_text(st)} sessions ${st.sessions.len()} runs ${std.text.join([r.key.clone() for r in st.runs()], " ")}\n${st.pane_text()}\n--")
                 .Say => {
                     let x: f32 = 0.0
                     let y: f32 = 0.0
@@ -862,9 +1139,14 @@ priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: st
                     std.sys.Stdio.eprintln("window ${x.to_f64()} ${y.to_f64()} folder ${st.query.folder} above ${std.text.join(["${std.path.file_name(f.path) ?? ""}=${f.count}" for f in st.subs], "+")} trail ${st.trail.len()} shown ${st.shown.len()} picked ${st.picked.len()} viewing ${st.viewing} selecting ${st.selecting} at ${st.cursor} scroll ${st.scroll.to_f64()} size ${st.want.to_f64()} list ${st.list} trash ${match st.sync.trash { .Unknown => "?", .Open => "open", .Shut => "shut" }} zoom ${st.zoom.to_f64()} text ${st.query.text}")
                     let down: f32 = 0.0
                     let words = Native.reader_state(mut down)
+                    let top: u32 = 0
+                    let lines = Native.code_state(0, mut top)
+                    std.sys.Stdio.eprintln("pages ${st.pages.len()} here ${st.pages_here().len()} thin ${st.thin()} code $lines top $top open ${std.text.join([s1.title.clone() for s1 in st.pages], "+")} front ${if st.page_in_front(.Right) is .Some(i) { st.pages[i].id } else { "-" }} glance ${st.passing().is_some()} rows ${st.tree.rows.len()} changes ${st.changes.files.len()}")
+                    std.sys.Stdio.eprintln("plugins ${std.text.join([p.id.clone() for p in st.plugins], "+")} known ${std.text.join([p.id.clone() for p in st.roster.known], "+")} offer ${if st.config.offer is .Some(o) { o.plugin.id.clone() } else { "-" }} note ${st.config.note} held ${st.config.held} ${st.config.by.to_f64()} links ${st.links.len()}")
                     std.sys.Stdio.eprintln("reading ${st.reading} ${st.read} words $words scrolled ${down.to_f64()}")
                 }
                 .Wait => {}
+                .Clone { from } => { st.fetch_plugin(from, true); r.invalidate_all() }
                 .Quit => r.request_quit()
             }
         }
@@ -917,14 +1199,27 @@ priv fn follow_clip(mut s: State, mut r: ui.app.Runner<Win, Msg>, win: Win) need
 }
 
 /// What the native bar shows.
-@derive(Eq) priv struct Bar { shown: bool, list: u32, selecting: bool, media: u32, size: f32, sort: Sort, text: str }
+@derive(Eq) priv struct Bar { has: u32, view: u32, selecting: bool, media: bool, size: f32, sort: Sort, text: str }
 /// The PDF over the preview window or in the reader, and where it lies.
 @derive(Eq) priv struct Paper { win: Win, of: Edition, at: ui.Rect }
 /// The text over the canvas in the reader, and where it lies.
 @derive(Eq) priv struct Slip { of: Edition = Edition {}, light: bool = false, at: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
 
+/// Which parts of the bar are there, one bit for each: the search, the switch, Media Only, the order, Select, and the size of pictures.
+priv fn bar_has(st: State) -> u32 {
+    if st.viewing { return 0 }
+    let out: u32 = 1
+    let bit: u32 = 2
+    for part in BAR_PARTS { if st.bar_has(part) { out |= bit }; bit <<= 1 }
+    if st.project().is_empty() && !st.list && st.viewed().is_none() { out |= bit }
+    out
+}
+/// How long a frame of the canvas takes to the screen. A native view is there at once, so on a panel that moves it has to
+/// wait as long.
+priv const SHOWN_NS: u64 = 8_000_000
+
 priv fn slip_of(st: State) -> Slip {
-    if st.viewing { return Slip {} }
+    if st.viewing || !st.previews() { return Slip {} }
     match st.leaf() {
         // The text is that of the last reading, also while a newer one is on its way.
         .Some(.Marked | .Text) => Slip { of: st.sheet.of.clone(), light: st.tone().light, at: st.reader_page() }
@@ -939,7 +1234,35 @@ priv fn fill_reader(st: State, keep: u32) needs { Native } {
     let inks: Vec<u32> = [k.ink, k.dim, k.card, k.code(CODE_NAME), k.rim]
     Native.reader_text(st.sheet.of.path, st.sheet.text, runs, inks, if st.sheet.cut { tr(st.lang, .PartOnly) } else { "" }, (if st.sheet.leaf is .Marked { 1u32 } else { 0u32 }) | (if st.sheet.wraps { 2u32 } else { 0u32 }), keep)
 }
+/// The code at a side, where it lies, and which text and line of it.
+@derive(Copy, Eq) priv struct CodeSlip { page: u64 = 0, rev: u64 = 0, formatted: bool = false, line: u64 = 0, light: bool = false, at: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+priv fn code_slip(st: State, side: Side) -> CodeSlip {
+    if st.viewing { return CodeSlip {} }
+    let .Some(i) = st.page_in_front(side) else { return CodeSlip {} }
+    if !(st.pages[i].what is .Code) { return CodeSlip {} }
+    CodeSlip { page: st.pages[i].no, rev: st.pages[i].rev, formatted: st.is_formatted(i), line: st.pages[i].line_rev, light: st.tone().light, at: st.code_page(side) }
+}
+priv fn fill_code(st: State, i: u64, which: u32) needs { Native } {
+    let k = st.tone()
+    let inks: Vec<u32> = [k.ink, k.dim, k.new_line(), k.gone_line(), k.tone_of("new"), k.tone_of("gone"), k.rim, k.card, k.code(CODE_NAME)]
+    let path = st.pages[i].path.clone()
+    // Counted apart, so each of the two keeps how far it was scrolled.
+    let page = st.pages[i].no * 2
+    if st.is_formatted(i) { Native.code_text(which, page + 1, path, st.pages[i].code.as_now(), [], [], inks, st.pages[i].code.note, 3); return }
+    let runs: Vec<u32> = []
+    for n in 0..st.pages[i].code.colors.len() { runs.push(if n % 2 == 0 { st.pages[i].code.colors[n] } else { k.code(st.pages[i].code.colors[n]) }) }
+    Native.code_text(which, page, path, st.pages[i].code.text, runs, st.pages[i].code.lines, inks, st.pages[i].code.note, if st.pages[i].code.wraps { 2 } else { 0 })
+}
 @derive(Eq) priv struct Playing { win: Win, path: str }
+
+/// Where the panels lie, for test runs.
+priv fn side_text(side: Option<Side>) -> str { match side { .Some(.Right) => "right", .Some(.Bottom) => "bottom", .None => "-" } }
+priv fn lay_text(st: State) -> str {
+    let l = st.lay()
+    "main ${rect_text(l.main)} right ${rect_text(l.right)} ${row_text(st, .Right)} bottom ${rect_text(l.bottom)} ${row_text(st, .Bottom)} wide ${st.panels.wide}"
+}
+priv fn rect_text(r: ui.Rect) -> str { "${r.x.to_i64()},${r.y.to_i64()},${r.w.to_i64()},${r.h.to_i64()}" }
+priv fn row_text(st: State, side: Side) -> str { std.text.join([st.tab_id(t) for t in st.tabs_in(side)], "+") }
 
 priv fn save_settings(st: State, live: std.sync.Channel<Job>, path: str) {
     let _ = live.try_send(.Save { path: path.clone(), bytes: std.bytes.Bytes.from_vec(std.bytes.of_str(encode_settings(st))) })
@@ -1010,6 +1333,7 @@ priv fn dragged(mut st: State, x: f32, y: f32) -> Vec<str> {
         let on = x >= at.x && x < at.x + at.w && y >= at.y && y < at.y + at.h
         return if on && st.zoom <= 1.0 && !st.is_pdf_open() { st.targets() } else { [] }
     }
+    if st.page_file_at(x, y) is .Some(path) { return [path] }
     // A folder goes as a whole. While selecting, only files are picked.
     if !st.selecting { if st.sub_under(x, y) is .Some(i) { return [st.subs[i].path.clone()] } }
     let .Some(i) = st.file_at(x, y) else { return [] }
@@ -1022,12 +1346,13 @@ priv fn dragged(mut st: State, x: f32, y: f32) -> Vec<str> {
 priv fn right_click(mut st: State, host: u64, x: f32, y: f32) needs { Native } {
     if st.alone && !st.viewing { return }
     if st.apps.is_empty() && !st.alone { st.apps = folder_apps(st.home) }
-    let row: Option<SideWhat> = if st.alone || st.drafting() || st.in_trash() { .None } else { side_at(st.side(), x, y, st.win_h, st.side_scroll) }
+    let row: Option<SideWhat> = if st.alone || st.drafting() || st.in_trash() || !st.has_side() { .None } else { side_at(st.side(), x, y, st.win_h, st.side_scroll) }
     if !st.alone { if st.row_at(x, y) is .Some(what) { row = .Some(what) } }
     let menu: Vec<MenuItem> = []
+    if st.tab_at(x, y) is .Some(tab) { choose(mut st, tab_menu(st, tab), host, x, y); return }
     if row is .Some(what) {
-        menu = match what { .Space { at } => space_menu(st, at), .NewSpace => spaces_menu(st), .Folder { at } => folder_menu(st, at), .Step { at, step } => sub_menu(st, st.folders[at].steps[step]), .Group { at } => group_menu(st, at), .Trash => trash_menu(st), _ => side_menu(st) }
-    } else if !st.alone && x < SIDE_W {
+        menu = match what { .Space { at } => space_menu(st, at), .NewSpace => spaces_menu(st), .Folder { at } => folder_menu(st, at), .Step { at, step } => sub_menu(st, st.folders[at].steps[step]), .Group { at } => group_menu(st, at), .Trash => trash_menu(st), .Run { at } => run_menu(st, at), _ => side_menu(st) }
+    } else if !st.alone && x < st.side_end() {
         menu = if st.in_trash() { trash_menu(st) } else { side_menu(st) }
     } else {
         if !st.viewing {

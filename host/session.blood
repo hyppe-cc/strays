@@ -1,0 +1,77 @@
+/// A plugin at work in a folder: the terminal it runs in, and what is still on its way there.
+namespace strays
+
+pub struct Session {
+    /// What the bridge calls it until it has a process.
+    pub no: u64
+    pub plugin: Plugin
+    pub dir: str
+    /// Where its shell is, which can be a folder that Strays does not show.
+    pub at: str
+    /// Someone gave it a command, so where it goes is where they go.
+    pub led: bool = false
+    pub pane: ui.terminal.PaneState
+    pub fd: i32 = -1
+    pub pid: i32 = 0
+    /// What it still has to be told. It takes only so much at once.
+    pub out: std.bytes.Bytes
+    /// How it ended, as in a shell, or -1 when nobody knows.
+    pub ended: Option<i32> = .None
+    /// The same before the last it said was read, and whether more can come at all.
+    pub left: Option<i32> = .None
+    pub hung: bool = false
+    pub since: u64 = 0
+    /// The number of the space it was opened in.
+    pub space: u64 = 0
+    /// Something runs in its shell, and when to look at that again.
+    pub busy: bool = false
+    pub check: Option<u64> = .None
+    /// Goes up each time it comes to the front, so the last one is the one that shows.
+    pub used: u64 = 0
+    /// How large its pane was, whether that has the keyboard, and which colours it has.
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    pub lit: bool = true
+    pub tone: Option<Tone> = .None
+    /// The part of a line that the wheel turned so far.
+    pub wheel: f32 = 0.0
+}
+
+/// A shell that ends this soon could not start, and what it said stays to be read.
+priv const SOON: u64 = 2_000_000_000
+/// More than this waiting means that nobody reads it.
+priv const OUT_MOST: u64 = 4 * 1024 * 1024
+
+pub fn Session.new(no: u64, plugin: Plugin, dir: str, rows: u64, cols: u64) -> Session {
+    Session { no, plugin: plugin.clone(), dir: dir.clone(), at: dir.clone(), pane: ui.terminal.PaneState.new(rows, cols, .Dark), out: std.bytes.Bytes.new() }
+}
+
+/// It runs, or is about to.
+pub fn Session.alive(s: Session) -> bool { s.ended is .None }
+
+/// Whether nothing is left to see: a shell that people left. A command shows how it ended.
+pub fn Session.is_over(s: Session, now: u64) -> bool { !s.alive() && s.plugin.run.is_empty() && now - std.num.min<u64>(s.since, now) > SOON }
+
+/// What its plugin calls it. One that Strays opened for it has a number.
+pub fn Session.page(s: Session) -> str { "#${s.no}" }
+
+/// Someone types in it, and there is a program that wants to know where it goes.
+pub fn Session.is_led(s: Session) -> bool { s.led && s.alive() && !s.plugin.program.is_empty() }
+
+pub fn Session.tell(mut s: Session, bytes: [u8]) {
+    if s.alive() && s.out.len() + bytes.len() <= OUT_MOST { s.out.push_bytes(bytes) }
+}
+
+/// Of what waits, this much went.
+pub fn Session.told(mut s: Session, n: u64) {
+    let left = std.bytes.Bytes.new()
+    if n < s.out.len() { left.push_bytes(s.out.view_of()[n..]) }
+    s.out = move left
+}
+
+/// What the program can know about where it runs: names and values, one after the other.
+pub fn plugin_env(dir: str, file: str) -> Vec<str> {
+    let out: Vec<str> = ["STRAYS_FOLDER", dir.clone()]
+    if !file.is_empty() { out.push("STRAYS_FILE"); out.push(file.clone()) }
+    out
+}

@@ -1,0 +1,229 @@
+/// How the Settings window looks: two tabs, a row for each plugin, and the question before one is used. What happens in it
+/// is in `settings.blood`.
+namespace strays
+
+const BUTTON_H: f32 = 30.0
+
+fn draw_settings(s: State, mut v: ui.View<Msg>, k: Tone) {
+    let w = v.width()
+    let h = v.height()
+    v.col("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(k.ground)) }) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, if s.config.offer.is_some() { .AnswerOffer { yes: false } } else if s.config.asking { .AddressDone { go: false } } else if !s.config.about.is_empty() { .ShowOptions { id: "" } } else { .ShutSettings })
+        v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .ShutSettings)
+        if s.config.asking && s.config.offer.is_none() { v.key(.Enter, ui.Mods {}, .AddressDone { go: true }) }
+        if s.config.offer is .Some(o) { draw_offer(s, mut v, k, o, w, h); return }
+        v.row("top", ui.Box { h: px(CONFIG_TOP), align: .Center, justify: .Center }) { mut v =>
+            v.row("tabs", ui.Box { w: px(240.0), h: px(BUTTON_H), gap: 2.0, pad: ui.Insets.all(2.0), style: v.style(ui.Style { bg: .Some(rgb(k.card)), radius: ROUND_ROW }) }) { mut v =>
+                thin_part(mut v, k, "general", tr(s.lang, .General), 117.0, s.config.tab == .General, .ConfigTab { tab: .General })
+                thin_part(mut v, k, "plugins", tr(s.lang, .Plugins), 117.0, s.config.tab == .Plugins, .ConfigTab { tab: .Plugins })
+            }
+        }
+        if s.config.tab is .General { draw_general(s, mut v, k) } else { draw_plugins(s, mut v, k, w, h) }
+        // The options of one plugin have nothing to do with the list.
+        if s.config.about.is_empty() { draw_config_foot(s, mut v, k, w) }
+    }
+}
+
+/// A button with a word, blue for the one main thing.
+fn word_button(mut v: ui.View<Msg>, k: Tone, key: str, name: str, main: bool, move msg: Msg) {
+    let back = if main { BLUE } else { k.card }
+    let lit = if main { blend(BLUE, WHITE, 0.12) } else { k.lit(k.card) }
+    v.button_box(key, name, px(v.measure_text(name, STRONG) + 28.0), px(BUTTON_H), v.style(ui.Style { radius: ROUND_ROW, text_align: .Some(.Center), font: STRONG, color: .Some(rgb(if main { WHITE } else { k.ink })), bg: .Some(rgb(back)), hover_bg: .Some(rgb(lit)), pressed_bg: .Some(rgb(k.mix(lit, 0.1))) }), move msg)
+}
+
+// ---- General ------------------------------------------------------------------------------
+
+priv fn draw_general(s: State, mut v: ui.View<Msg>, k: Tone) {
+    v.col("general", ui.Box { h: .Fill, pad: ui.Insets.xy(CONFIG_PAD, EDGE) }) { mut v =>
+        choice_row(mut v, k, "sidebar", "sidebar.left", tr(s.lang, .SideTitle), tr(s.lang, .SideWhy), [tr(s.lang, .SideStays), tr(s.lang, .SideFloats)], if s.sidebar.floats { 1 } else { 0 }) { i => .FloatSide { on: i == 1 } }
+        general_row(mut v, k, "panels", "rectangle.split.2x1", tr(s.lang, .PanelsTitle), tr(s.lang, .PanelsWhy), tr(s.lang, .PanelsReset), .PanelsAgain)
+        general_row(mut v, k, "welcome", "hand.wave", tr(s.lang, .WelcomeTitle), tr(s.lang, .WelcomeWhy), tr(s.lang, .ShowIt), .WelcomeAgain)
+    }
+}
+/// How wide the switch of a choice is.
+priv const CHOICE_W: f32 = 300.0
+/// One of a few, all of them in sight.
+priv fn choice_row(mut v: ui.View<Msg>, k: Tone, key: str, icon: str, name: str, why: str, names: [str], on: u64, does: |u64| -> Msg) {
+    v.row(key, ui.Box { h: px(CONFIG_ROW), gap: 12.0, align: .Center }) { mut v =>
+        if !icon.is_empty() { v.system_symbol("icon", icon, 22.0, 16.0, 1u8, tint(rgb(k.ink))) }
+        v.col("words", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            v.text_box("name", name, .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(k.ink)), font: BODY }))
+            if !why.is_empty() { v.text_box("why", why, .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(k.dim)), font: NOTE })) }
+        }
+        v.row("choices", ui.Box { w: px(CHOICE_W), h: px(BUTTON_H), gap: 2.0, pad: ui.Insets.all(2.0), style: v.style(ui.Style { bg: .Some(rgb(k.card)), radius: ROUND_ROW }) }) { mut v =>
+            let n = names.len().to_f32()
+            for i in 0..names.len() { thin_part(mut v, k, "choice $i", names[i], (CHOICE_W - 4.0 - 2.0 * (n - 1.0)) / n, on == i, does(i)) }
+        }
+    }
+}
+priv fn general_row(mut v: ui.View<Msg>, k: Tone, key: str, icon: str, name: str, why: str, does: str, move msg: Msg) {
+    v.row(key, ui.Box { h: px(CONFIG_ROW), gap: 12.0, align: .Center }) { mut v =>
+        v.system_symbol("icon", icon, 22.0, 16.0, 1u8, tint(rgb(k.ink)))
+        v.col("words", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            v.text("name", name, v.style(ui.Style { color: .Some(rgb(k.ink)), font: BODY }))
+            v.text_box("why", why, .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(k.dim)), font: NOTE }))
+        }
+        word_button(mut v, k, "do", does, false, move msg)
+    }
+}
+
+// ---- Plugins ------------------------------------------------------------------------------
+
+/// What people can choose about one plugin, in the place of the list.
+priv fn draw_options(s: State, mut v: ui.View<Msg>, k: Tone, p: Plugin) {
+    v.col("options", ui.Box { h: .Fill, pad: ui.Insets.xy(CONFIG_PAD, EDGE) }) { mut v =>
+        v.row("title", ui.Box { h: px(CONFIG_ROW), gap: 10.0, align: .Center }) { mut v =>
+            icon_button(mut v, k, "back", tr(s.lang, .Plugins), "chevron.left", k.ground, k.lit(k.ground), .ShowOptions { id: "" })
+            v.system_symbol("icon", p.icon, 24.0, 18.0, 1u8, tint(rgb(k.ink)))
+            v.text("name", p.name, v.style(ui.Style { color: .Some(rgb(k.ink)), font: TITLE }))
+        }
+        let es = s.lang is .Es
+        for o in p.options {
+            let names: Vec<str> = [if es && !c.es.is_empty() { plain(c.es) } else { plain(c.title) } for c in o.choices]
+            let now = s.option_of(p, o.id)
+            let on: u64 = 0
+            for i in 0..o.choices.len() { if o.choices[i].id == now { on = i } }
+            choice_row(mut v, k, "option ${o.id}", "", if es && !o.es.is_empty() { plain(o.es) } else { plain(o.title) }, "", names, on) { i => .ChooseOption { plugin: p.id.clone(), id: o.id.clone(), to: o.choices[i].id.clone() } }
+        }
+    }
+}
+
+priv fn draw_plugins(s: State, mut v: ui.View<Msg>, k: Tone, w: f32, h: f32) {
+    if s.known(s.config.about) is .Some(i) { draw_options(s, mut v, k, s.roster.known[i]); return }
+    let room = std.num.max<f32>(h - CONFIG_TOP - CONFIG_FOOT, 0.0)
+    v.stack("list", ui.Box { h: px(room), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.ConfigScroll { dy }) } else { .Pass } }
+        let held: Option<u64> = .None
+        for i in 0..s.roster.known.len() { if s.roster.known[i].id == s.config.held { held = .Some(i) } else { plugin_row(s, mut v, k, i, w) } }
+        // Over the others.
+        if held is .Some(i) { plugin_row(s, mut v, k, i, w) }
+    }
+}
+
+priv fn plugin_row(s: State, mut v: ui.View<Msg>, k: Tone, i: u64, w: f32) {
+    let p = s.roster.known[i].clone()
+    let id = p.id.clone()
+    let stand = s.trust_of(p)
+    let held = s.config.held == id
+    let to = s.config_y(i)
+    let y = if held { to } else { v.spring("y $id", to, ui.motion.GLIDE) } - s.config.scroll + EDGE
+    // Above the edge there is no room to push it down, so it is pulled up.
+    if y < 0.0 - CONFIG_ROW || y > s.config.h { return }
+    let on = s.turned_on(p)
+    let waits = stand is .New | .Changed
+    let note = "${std.text.join(rights_text(s.lang, p), ", ")} · ${where_from(s, p)}"
+    v.col("at $id", ui.Box { h: .Fill, pad: ui.Insets { left: CONFIG_PAD - 8.0, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let wide = w - 2.0 * CONFIG_PAD + 16.0
+        v.row("row", ui.Box { w: px(wide), h: px(CONFIG_ROW - 4.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: if held { held_style(mut v, k, 0.95) } else { v.style(ui.Style { radius: ROUND_ROW, bg: .Some(rgb(k.ground)), hover_bg: .Some(rgb(k.lit(k.ground, 0.5))) }) } }) { mut v =>
+            v.on_drag { ev => match ev.kind {
+                .Start => .None
+                .Move => if held || std.f32.abs(ev.y - ev.start_y) > 4.0 { .Some(.HoldPlugin { id: id.clone(), by: ev.y - ev.start_y }) } else { .None }
+                .End => .Some(.LandPlugin)
+                .Cancel => .Some(.HoldPlugin { id: "", by: 0.0 })
+            } }
+            v.system_symbol("icon", p.icon, 22.0, 16.0, 1u8, tint(rgb(if on && !waits { k.ink } else { k.dim })))
+            v.col("words", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                v.text("name", fit_name(mut v, p.name, BODY, wide - 250.0), v.style(ui.Style { color: .Some(rgb(if on && !waits { k.ink } else { k.dim })), font: BODY }))
+                v.text("note", fit_name(mut v, note, NOTE, wide - 200.0), v.style(ui.Style { color: .Some(rgb(k.dim)), font: NOTE }))
+            }
+            if !p.options.is_empty() { icon_button(mut v, k, "options", tr(s.lang, .PluginOptions), "slider.horizontal.3", k.ground, k.lit(k.ground), .ShowOptions { id: id.clone() }) }
+            if waits { word_button(mut v, k, "review", tr(s.lang, .Review), true, .ReviewPlugin { id: id.clone() }) } else { turn_switch(mut v, k, "${tr(s.lang, .OnOff)}: ${p.name}", on, .TurnPlugin { id: id.clone(), on: !on }) }
+            // The menu points at the button.
+            let spot = ui.Rect { x: CONFIG_PAD - 8.0 + wide - 8.0 - 30.0, y: CONFIG_TOP + y + (CONFIG_ROW - 34.0) / 2.0, w: 30.0, h: 30.0 }
+            icon_button(mut v, k, "more", tr(s.lang, .PluginMore), "ellipsis", k.ground, k.lit(k.ground), .PluginMenu { id: id.clone(), x: spot.x, y: spot.y, w: spot.w, h: spot.h }, true)
+        }
+    }
+}
+/// On or off, with a knob that glides.
+priv fn turn_switch(mut v: ui.View<Msg>, k: Tone, name: str, on: bool, move msg: Msg) {
+    let x = v.spring("knob x", if on { 16.0 } else { 2.0 }, ui.motion.GLIDE)
+    let back = if on { BLUE } else { k.mix(k.card, 0.16) }
+    v.stack("switch", ui.Box { w: px(34.0), h: px(20.0) }) { mut v =>
+        v.button_box("hit", name, .Fill, .Fill, v.style(ui.Style { font: UNSEEN, corners: .Capsule, bg: .Some(rgb(back)), hover_bg: .Some(rgb(back)), pressed_bg: .Some(rgb(k.mix(back, 0.1))) }), move msg)
+        v.row("in", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => v.rect("knob", ui.Box { w: px(16.0), h: px(16.0), style: v.style(ui.Style { bg: .Some(rgb(WHITE)), corners: .Circle, blocks_input: false }) }) }
+    }
+}
+
+/// Where a plugin is from: with Strays, a Git address, or a folder.
+fn where_from(s: State, p: Plugin) -> str {
+    if !p.added { return tr(s.lang, .WithStrays) }
+    if s.roster.texts.contains("$OURS${p.id}") { return tr(s.lang, .ByYou) }
+    if p.from.is_empty() { return tr(s.lang, .FromFolder) }
+    "${shown_address(p.from)}${if p.commit.len() > 7 { " · ${p.commit[..7]}" } else { "" }}"
+}
+/// What it may do, in words. The command it runs is not here, as it can be long.
+fn rights_text(l: Lang, p: Plugin) -> Vec<str> {
+    let out: Vec<str> = if p.terms { [tr(l, .RightTerminal)] } else { [] }
+    for r in rights_of(p) { out.push(tr(l, right_name(r))) }
+    if out.is_empty() { out.push(tr(l, .RightNone)) }
+    out
+}
+priv fn right_name(r: str) -> Text { if r == "navigate" { .RightNavigate } else if r == "pages" { .RightPages } else if r == "side" { .RightSide } else if r == "open" { .RightOpen } else if r == "changes.read" { .RightRead } else if r == "bar" { .RightBar } else { .RightWrite } }
+priv fn right_icon(r: str) -> str { if r == "navigate" { "folder" } else if r == "pages" { "macwindow" } else if r == "side" { "sidebar.left" } else if r == "open" { "doc" } else if r == "changes.read" { "plusminus" } else if r == "bar" { "menubar.rectangle" } else { "pencil.line" } }
+
+// ---- Under them ---------------------------------------------------------------------------
+
+/// Where a Git address is typed, and the buttons that add a plugin.
+fn address_field() -> ui.Id { ui.key("root").child("foot").child("typing").child("address") }
+
+priv fn draw_config_foot(s: State, mut v: ui.View<Msg>, k: Tone, w: f32) {
+    v.row("foot", ui.Box { h: px(CONFIG_FOOT), gap: 8.0, align: .Center, pad: ui.Insets.xy(CONFIG_PAD, 0.0) }) { mut v =>
+        let plugins = s.config.tab is .Plugins
+        if plugins && s.config.asking && !s.config.busy {
+            v.row("typing", ui.Box { w: .Fill, h: px(BUTTON_H), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: typing_style(mut v, k.ink) }) { mut v =>
+                v.text_field("address", tr(s.lang, .Address), s.config.field, typing_field(mut v, k.ink, BODY)) { move change => .AddressTyped { change } }
+            }
+            if !s.config.note.is_empty() { v.text("wrong", fit_name(mut v, s.config.note, NOTE, w * 0.4), v.style(ui.Style { color: .Some(rgb(k.red)), font: NOTE })) }
+            word_button(mut v, k, "no", tr(s.lang, .Cancel), false, .AddressDone { go: false })
+            word_button(mut v, k, "go", tr(s.lang, .AddIt), true, .AddressDone { go: true })
+            return
+        }
+        let broken = if s.roster.broken.is_empty() { "" } else { "${tr(s.lang, .BrokenOnes)} ${std.text.join(s.roster.broken, ", ")}" }
+        let note = if s.config.busy { tr(s.lang, .Fetching) } else if !s.config.note.is_empty() { s.config.note.clone() } else if !plugins { "" } else if !broken.is_empty() { broken } else { tr(s.lang, .OrderWhy) }
+        v.text_box("note", note, .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(k.dim)), font: NOTE }))
+        if plugins && !s.config.busy {
+            word_button(mut v, k, "folder", tr(s.lang, .AddFromFolder), false, .AddFolder)
+            word_button(mut v, k, "git", tr(s.lang, .AddFromGit), false, .AddAddress { tries: 0 })
+        }
+    }
+}
+
+// ---- The question -------------------------------------------------------------------------
+
+/// What a plugin may do, before any of it runs. What it could not do before is marked.
+priv fn draw_offer(s: State, mut v: ui.View<Msg>, k: Tone, o: Offer, w: f32, h: f32) {
+    let p = o.plugin.clone()
+    let renews = o.was.is_some()
+    let ask = tr(s.lang, if renews { .AskUpdate } else if o.waiting.is_empty() { .AskTrust } else { .AskAdd })
+    let does = tr(s.lang, if renews { .UpdateIt } else if o.waiting.is_empty() { .TrustIt } else { .AddIt })
+    let wide = w - 4.0 * CONFIG_PAD
+    v.col("offer", ui.Box { h: px(h - CONFIG_FOOT), gap: 12.0, pad: ui.Insets { left: 2.0 * CONFIG_PAD, top: CONFIG_TOP, right: 2.0 * CONFIG_PAD, bottom: 0.0 }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        v.row("title", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            v.system_symbol("icon", p.icon, 24.0, 18.0, 1u8, tint(rgb(k.ink)))
+            v.text_box("ask", "$ask “${p.name}”?", .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(k.ink)), font: TITLE }))
+        }
+        v.text("from", fit_name(mut v, where_from(s, p), NOTE, wide), v.style(ui.Style { color: .Some(rgb(k.dim)), font: NOTE }))
+        v.col("rights", ui.Box { gap: 2.0, pad: ui.Insets.xy(12.0, 8.0), style: v.style(ui.Style { bg: .Some(rgb(k.card)), radius: ROUND_CARD }) }) { mut v =>
+            if !p.run.is_empty() {
+                // All of the command: nothing of what runs is cut.
+                right_row(s, mut v, k, "run", "terminal", tr(s.lang, .RightRun), if o.was is .Some(y) { y.run != p.run } else { false })
+                v.text_box("command", p.run, .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(k.ink)), font: NOTE, pad: ui.Insets { left: 30.0, top: 0.0, right: 0.0, bottom: 6.0 } }))
+            } else if p.terms { right_row(s, mut v, k, "terminal", "terminal", tr(s.lang, .RightTerminal), false) }
+            for r in rights_of(p) { right_row(s, mut v, k, r, right_icon(r), tr(s.lang, right_name(r)), if o.was is .Some(y) { !y.may.contains(r) } else { false }) }
+            if rights_of(p).is_empty() && !p.terms { right_row(s, mut v, k, "none", "folder", tr(s.lang, .RightNone), false) }
+        }
+        v.text_box("why", if o.over { "${tr(s.lang, .ProgramWhy)} ${tr(s.lang, .OverWhy)}" } else { tr(s.lang, .ProgramWhy) }, .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(k.dim)), font: NOTE }))
+    }
+    v.row("answers", ui.Box { h: px(CONFIG_FOOT), gap: 8.0, align: .Center, justify: .End, pad: ui.Insets.xy(CONFIG_PAD, 0.0) }) { mut v =>
+        word_button(mut v, k, "no", tr(s.lang, .Cancel), false, .AnswerOffer { yes: false })
+        word_button(mut v, k, "yes", does, true, .AnswerOffer { yes: true })
+    }
+}
+priv fn right_row(s: State, mut v: ui.View<Msg>, k: Tone, key: str, icon: str, name: str, fresh: bool) {
+    v.row(key, ui.Box { h: px(ROW_RIGHT), gap: 8.0, align: .Center }) { mut v =>
+        v.system_symbol("icon", icon, 22.0, 14.0, 1u8, tint(rgb(k.ink)))
+        v.text("name", name, v.style(ui.Style { color: .Some(rgb(k.ink)), font: BODY }))
+        if fresh { v.text("new", tr(s.lang, .NewRight), v.style(ui.Style { color: .Some(rgb(k.tone_of("changed"))), font: NOTE })) }
+    }
+}
+priv const ROW_RIGHT: f32 = 28.0

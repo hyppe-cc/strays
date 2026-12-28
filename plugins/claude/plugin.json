@@ -1,0 +1,9 @@
+{
+  "name": "Claude",
+  "icon": "sparkles",
+  "api": 1,
+  "run": "claude",
+  "may": ["navigate", "open"],
+  "panel": "bottom",
+  "order": 2
+}

@@ -1,0 +1,423 @@
+// The code that plugins show: a native text view over the canvas for each side, to scroll, select and search in, with the
+// number of each line beside it and a ground under those that changed. What it says and which colours it has come from Blood.
+#if !__has_feature(objc_arc)
+#error "strays_code.m needs -fobjc-arc"
+#endif
+#import <Cocoa/Cocoa.h>
+#include <math.h>
+#include "strays_bridge.h"
+#include "strays_inside.h"
+
+enum { INK, DIM, NEW, GONE, NEW_MARK, GONE_MARK, RULE, CARD, LINK, INKS };
+enum { SAME, IS_NEW, IS_GONE };
+
+static NSColor *color_of(uint32_t c) {
+    return [NSColor colorWithSRGBRed:(c >> 16 & 255) / 255.0 green:(c >> 8 & 255) / 255.0 blue:(c & 255) / 255.0 alpha:1];
+}
+static NSFont *code_font(double size) { return [NSFont monospacedSystemFontOfSize:size weight:NSFontWeightMedium]; }
+
+@interface StraysListing : NSTextView <NSLayoutManagerDelegate, NSTextViewDelegate> {
+@public
+    NSColor *_ink[INKS];
+    NSUInteger *_starts;   // where each line starts, in letters of macOS
+    uint32_t *_numbers;    // its number, or 0 for one that is gone
+    uint8_t *_kinds;
+    uint8_t *_cuts;        // lines are gone before it, one more than there are lines
+    NSUInteger _count;     // none while it is formatted
+    BOOL _formatted;
+    // Where each colour ends, and which it is. They are given while drawing: a storage with a few hundred thousand of them
+    // takes minutes to fill, as it moves all that follow for each.
+    NSUInteger *_ends;
+    uint32_t *_colors;
+    NSUInteger _runs;
+    NSMutableDictionary<NSNumber *, NSDictionary *> *_paints;
+}
+@end
+
+// Beside the scroll view and not in it as a ruler: macOS lays the code under a ruler, where it shows when it is scrolled sideways.
+@interface StraysListingNumbers : NSView {
+@public
+    __weak StraysListing *_text;
+}
+@end
+
+@implementation StraysListing
+- (void)dealloc { free(_starts); free(_numbers); free(_kinds); free(_cuts); free(_ends); free(_colors); }
+- (NSDictionary *)layoutManager:(NSLayoutManager *)lay shouldUseTemporaryAttributes:(NSDictionary *)had forDrawingToScreen:(BOOL)screen
+               atCharacterIndex:(NSUInteger)at effectiveRange:(NSRangePointer)range {
+    if (!_runs || at >= _ends[_runs - 1]) return had;
+    NSUInteger lo = 0, hi = _runs - 1;
+    while (lo < hi) { NSUInteger mid = (lo + hi) / 2; if (_ends[mid] > at) hi = mid; else lo = mid + 1; }
+    NSUInteger from = lo ? _ends[lo - 1] : 0;
+    NSRange mine = NSMakeRange(from, _ends[lo] - from);
+    if (range) *range = had.count ? NSIntersectionRange(*range, mine) : mine;
+    NSDictionary *paint = _paints[@(_colors[lo])];
+    if (!had.count) return paint;
+    // What the search lights up keeps its own colours.
+    NSMutableDictionary *both = [paint mutableCopy];
+    [both addEntriesFromDictionary:had];
+    return both;
+}
+- (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
+- (BOOL)textView:(NSTextView *)v clickedOnLink:(id)link atIndex:(NSUInteger)i { strays_open_link(link); return YES; }
+
+- (NSUInteger)lineOf:(NSUInteger)at {
+    NSUInteger lo = 0, hi = _count;
+    while (hi - lo > 1) { NSUInteger mid = (lo + hi) / 2; if (_starts[mid] <= at) lo = mid; else hi = mid; }
+    return lo;
+}
+// Every line that touches this part of the view, with where it lies. One that wraps is one place.
+- (void)linesIn:(NSRect)part each:(void (^)(NSUInteger line, double y, double h))each {
+    if (!_count) return;
+    NSLayoutManager *lay = self.layoutManager;
+    double top = self.textContainerOrigin.y;
+    NSRange glyphs = [lay glyphRangeForBoundingRect:NSOffsetRect(part, 0, -top) inTextContainer:self.textContainer];
+    NSUInteger size = self.textStorage.length;
+    NSUInteger from = size ? [lay characterIndexForGlyphAtIndex:MIN(glyphs.location, MAX(lay.numberOfGlyphs, 1u) - 1)] : 0;
+    for (NSUInteger line = [self lineOf:from]; line < _count; line++) {
+        NSRect r;
+        if (_starts[line] >= size) {
+            r = lay.extraLineFragmentRect;
+            if (r.size.height <= 0) break;
+        } else {
+            NSUInteger end = line + 1 < _count ? _starts[line + 1] : size;
+            NSRange g = [lay glyphRangeForCharacterRange:NSMakeRange(_starts[line], MAX(end - _starts[line], 1u)) actualCharacterRange:NULL];
+            r = [lay lineFragmentRectForGlyphAtIndex:g.location effectiveRange:NULL];
+            if (self.textContainer.widthTracksTextView) r = NSUnionRect(r, [lay lineFragmentRectForGlyphAtIndex:MAX(NSMaxRange(g), 1u) - 1 effectiveRange:NULL]);
+        }
+        double y = r.origin.y + top;
+        if (y > NSMaxY(part)) break;
+        each(line, y, r.size.height);
+    }
+}
+- (void)drawViewBackgroundInRect:(NSRect)rect {
+    [super drawViewBackgroundInRect:rect];
+    [self linesIn:rect each:^(NSUInteger line, double y, double h) {
+        if (self->_kinds[line] == SAME) return;
+        [self->_ink[self->_kinds[line] == IS_NEW ? NEW : GONE] setFill];
+        NSRectFill(NSMakeRect(0, y, self.bounds.size.width, h));
+    }];
+}
+// Command-F searches in the code while it has the keyboard, and Command-G goes on.
+- (BOOL)performKeyEquivalent:(NSEvent *)e {
+    NSString *key = e.charactersIgnoringModifiers.lowercaseString;
+    BOOL command = (e.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask & ~NSEventModifierFlagShift & ~NSEventModifierFlagCapsLock) == NSEventModifierFlagCommand;
+    if (command && ([key isEqualToString:@"f"] || [key isEqualToString:@"g"])) {
+        NSResponder *first = self.window.firstResponder;
+        if (![first isKindOfClass:NSView.class] || ![(NSView *)first isDescendantOf:self.enclosingScrollView]) return NO;
+        NSMenuItem *it = [NSMenuItem new];
+        it.tag = [key isEqualToString:@"f"] ? NSTextFinderActionShowFindInterface : e.modifierFlags & NSEventModifierFlagShift ? NSTextFinderActionPreviousMatch : NSTextFinderActionNextMatch;
+        [self performTextFinderAction:it];
+        return YES;
+    }
+    return [super performKeyEquivalent:e];
+}
+@end
+
+@implementation StraysListingNumbers
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirty {
+    StraysListing *text = _text;
+    if (!text || !text->_count) return;
+    // Not beside the search, which lies over the code.
+    NSClipView *clip = text.enclosingScrollView.contentView;
+    NSRect seen = [self convertRect:clip.bounds fromView:clip];
+    dirty = NSIntersectionRect(dirty, NSMakeRect(0, seen.origin.y, self.bounds.size.width, seen.size.height));
+    if (NSIsEmptyRect(dirty)) return;
+    NSRectClip(dirty);
+    double w = self.bounds.size.width, up = [self convertPoint:NSZeroPoint fromView:text].y;
+    static NSFont *font;
+    if (!font) font = code_font(11);
+    [text linesIn:NSOffsetRect(NSMakeRect(0, dirty.origin.y, 1, dirty.size.height), 0, -up) each:^(NSUInteger line, double y, double h) {
+        uint8_t kind = text->_kinds[line];
+        if (kind != SAME) {
+            [text->_ink[kind == IS_NEW ? NEW : GONE] setFill];
+            NSRectFill(NSMakeRect(0, y + up, w, h));
+            // A sign too, for whoever does not see the colours.
+            [kind == IS_NEW ? @"+" : @"−" drawAtPoint:NSMakePoint(w - 13, y + up + 1) withAttributes:@{NSFontAttributeName: font, NSForegroundColorAttributeName: text->_ink[kind == IS_NEW ? NEW_MARK : GONE_MARK]}];
+        }
+        // Where lines are gone: a tick between two numbers, and not what they said.
+        [text->_ink[GONE_MARK] setFill];
+        if (text->_cuts[line]) NSRectFill(NSMakeRect(w - 14, y + up, 10, 2));
+        if (line + 1 == text->_count && text->_cuts[line + 1]) NSRectFill(NSMakeRect(w - 14, y + up + h - 2, 10, 2));
+        if (!text->_numbers[line]) return;
+        NSString *no = [NSString stringWithFormat:@"%u", text->_numbers[line]];
+        NSDictionary *how = @{NSFontAttributeName: font, NSForegroundColorAttributeName: text->_ink[DIM]};
+        [no drawAtPoint:NSMakePoint(w - 18 - [no sizeWithAttributes:how].width, y + up + 1) withAttributes:how];
+    }];
+}
+// The wheel over the numbers moves the code.
+- (void)scrollWheel:(NSEvent *)e { [_text.enclosingScrollView scrollWheel:e]; }
+@end
+
+// Around both: the numbers at the left, and the code with its scrollers in what is left.
+@interface StraysListingBox : NSView
+@end
+@implementation StraysListingBox
+- (NSView *)hitTest:(NSPoint)p { return strays_covered(self, p) ? nil : [super hitTest:p]; }
+@end
+
+@interface StraysListingScroll : NSScrollView
+@end
+@implementation StraysListingScroll
+- (void)setScrollerStyle:(NSScrollerStyle)style { [super setScrollerStyle:NSScrollerStyleOverlay]; }
+@end
+
+// One for each side, as both can show code.
+typedef struct { StraysListingBox *box; StraysListingScroll *scroll; StraysListing *text; StraysListingNumbers *numbers; NSTextStorage *store; uint64_t page; double side; } CodePlace;
+static CodePlace g_code[2];
+static NSMutableDictionary<NSNumber *, NSNumber *> *g_at;  // how far each page was scrolled
+
+static BOOL code_wants(CodePlace *c, NSEvent *e) {
+    // In the field of the search every key is its own.
+    if (c->text.window.firstResponder != c->text) return YES;
+    if (e.modifierFlags & NSEventModifierFlagCommand) {
+        NSString *key = e.charactersIgnoringModifiers.lowercaseString;
+        return [key isEqualToString:@"f"] || [key isEqualToString:@"g"] || [key isEqualToString:@"a"] || ([key isEqualToString:@"c"] && c->text.selectedRange.length);
+    }
+    return strays_moves_page(e);
+}
+
+static CodePlace *code_place(uint32_t which) {
+    CodePlace *c = &g_code[which & 1];
+    if (c->text) return c;
+    if (!g_at) g_at = [NSMutableDictionary dictionary];
+    StraysListingBox *box = c->box = [[StraysListingBox alloc] initWithFrame:NSMakeRect(0, 0, 300, 300)];
+    box.wantsLayer = YES;
+    box.hidden = YES;
+    // It ends at the round corners of its panel.
+    box.layer.cornerRadius = 11;
+    box.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+    box.layer.masksToBounds = YES;
+    StraysListingScroll *s = c->scroll = [[StraysListingScroll alloc] initWithFrame:box.bounds];
+    s.drawsBackground = NO;
+    s.hasVerticalScroller = s.hasHorizontalScroller = YES;
+    s.autohidesScrollers = YES;
+    s.scrollerStyle = NSScrollerStyleOverlay;
+    c->store = [NSTextStorage new];
+    NSLayoutManager *layout = [NSLayoutManager new];
+    layout.allowsNonContiguousLayout = YES;
+    [c->store addLayoutManager:layout];
+    NSTextContainer *room = [[NSTextContainer alloc] initWithSize:NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX)];
+    [layout addTextContainer:room];
+    StraysListing *t = c->text = [[StraysListing alloc] initWithFrame:s.bounds textContainer:room];
+    t.editable = NO;
+    t.selectable = YES;
+    t.drawsBackground = NO;
+    t.textContainerInset = NSMakeSize(4, 8);
+    t.verticallyResizable = YES;
+    t.maxSize = NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX);
+    t.usesFindBar = YES;
+    t.incrementalSearchingEnabled = YES;
+    layout.delegate = t;
+    t.delegate = t;
+    // A colour of ours for links, and no line under them.
+    t.linkTextAttributes = @{NSCursorAttributeName: NSCursor.pointingHandCursor};
+    s.documentView = t;
+    StraysListingNumbers *n = c->numbers = [[StraysListingNumbers alloc] initWithFrame:NSZeroRect];
+    n->_text = t;
+    n.clipsToBounds = YES;
+    [box addSubview:s];
+    [box addSubview:n];
+    // They go along when the code scrolls, and when the search comes in over it.
+    s.contentView.postsBoundsChangedNotifications = s.contentView.postsFrameChangedNotifications = YES;
+    for (NSNotificationName moved in @[NSViewBoundsDidChangeNotification, NSViewFrameDidChangeNotification])
+        [NSNotificationCenter.defaultCenter addObserverForName:moved object:s.contentView queue:nil usingBlock:^(NSNotification *x) { n.needsDisplay = YES; }];
+    strays_share_keys(box, ^BOOL(NSEvent *e) { return code_wants(c, e); }, ^{ [t.window makeFirstResponder:t]; });
+    return c;
+}
+
+static double line_top(CodePlace *c, NSUInteger line) {
+    if (line >= c->text->_count || c->text->_starts[line] >= c->store.length) return 0;
+    // Until all above it is laid out, where it lies is a guess.
+    [c->text.layoutManager ensureLayoutForCharacterRange:NSMakeRange(0, c->text->_starts[line] + 1)];
+    NSUInteger g = [c->text.layoutManager glyphIndexForCharacterAtIndex:c->text->_starts[line]];
+    return [c->text.layoutManager lineFragmentRectForGlyphAtIndex:g effectiveRange:NULL].origin.y + c->text.textContainerOrigin.y;
+}
+// The numbers take their column and the scroll view what is left. What wraps does so in that width, and a ground under a line
+// reaches the end of the panel.
+// Formatted text has no numbers, and stays in the middle of a wide panel: longer lines are hard to follow.
+static const double PROSE_MOST = 760;
+static void fit_beside(CodePlace *c) {
+    NSRect all = c->box.bounds;
+    double side = c->text->_formatted ? 0 : c->side;
+    c->numbers.hidden = c->text->_formatted;
+    c->numbers.frame = NSMakeRect(0, 0, side, all.size.height);
+    c->scroll.frame = NSMakeRect(side, 0, MAX(all.size.width - side, 0), all.size.height);
+    [c->scroll tile];
+    double w = MAX(c->scroll.contentView.bounds.size.width, 1);
+    BOOL wraps = c->text.textContainer.widthTracksTextView;
+    NSSize edge = c->text->_formatted ? NSMakeSize(MAX(9, floor((w - PROSE_MOST) / 2)), 14) : NSMakeSize(4, 8);
+    if (!NSEqualSizes(c->text.textContainerInset, edge)) c->text.textContainerInset = edge;
+    if (c->text.minSize.width != w) c->text.minSize = NSMakeSize(w, 0);
+    if (wraps) c->text.textContainer.size = NSMakeSize(MAX(w - 2 * c->text.textContainerInset.width, 1), CGFLOAT_MAX);
+    if (wraps ? c->text.frame.size.width != w : c->text.frame.size.width < w) [c->text setFrameSize:NSMakeSize(w, c->text.frame.size.height)];
+}
+static void scroll_to(CodePlace *c, double y) {
+    // What is above has to be laid out first, or it moves when it is.
+    [c->text.layoutManager ensureLayoutForBoundingRect:NSMakeRect(0, 0, c->text.bounds.size.width, y + c->scroll.contentSize.height) inTextContainer:c->text.textContainer];
+    [c->text sizeToFit];
+    NSClipView *clip = c->scroll.contentView;
+    [clip scrollToPoint:[clip constrainBoundsRect:(NSRect){{0, y}, clip.bounds.size}].origin];
+    [c->scroll reflectScrolledClipView:clip];
+    c->numbers.needsDisplay = YES;
+}
+static double scrolled(CodePlace *c) { return c->scroll.contentView.bounds.origin.y; }
+
+// `lines`: from which line, how many and what they are, three numbers each.
+void strays_code_text(uint32_t which, uint64_t page, const uint8_t *path, uint64_t path_len, const uint8_t *text, uint64_t len, const uint32_t *runs, uint64_t n, const uint32_t *lines, uint64_t line_n,
+                      const uint32_t *inks, uint64_t ink_count, const uint8_t *note, uint64_t note_len, uint32_t look) {
+    @autoreleasepool {
+        if (ink_count < INKS) return;
+        CodePlace *c = code_place(which);
+        StraysListing *t = c->text;
+        BOOL same = c->page == page, formatted = look & 1, wraps = look & 2;
+        // The line at the top stays there, also when lines that are gone come in above it.
+        uint32_t kept = 0;
+        double off = 0;
+        if (same && t->_count) {
+            for (NSUInteger i = [t lineOf:[t characterIndexForInsertionAtPoint:NSMakePoint(0, scrolled(c) + 1)]]; i < t->_count; i++)
+                if (t->_numbers[i]) { kept = t->_numbers[i]; off = scrolled(c) - line_top(c, i); break; }
+        } else if (c->page) g_at[@(c->page)] = @(scrolled(c));
+        // Without lines it stays as far down as it was.
+        double down = same && !t->_count ? scrolled(c) : 0;
+        c->page = page;
+        for (int i = 0; i < INKS; i++) t->_ink[i] = color_of(inks[i]);
+
+        t->_formatted = formatted;
+        t.horizontallyResizable = !wraps;
+        t.textContainer.widthTracksTextView = wraps;
+        if (!wraps) t.textContainer.size = NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX);
+
+        NSMutableParagraphStyle *p = [NSMutableParagraphStyle new];
+        p.lineSpacing = 2;
+        p.defaultTabInterval = 28;
+        p.tabStops = @[];
+        NSString *all = strays_text(text, len);
+        NSMutableAttributedString *say = [[NSMutableAttributedString alloc] initWithString:all
+            attributes:@{NSFontAttributeName: code_font(12), NSForegroundColorAttributeName: t->_ink[INK], NSParagraphStyleAttributeName: p}];
+        // The runs count bytes, and the text of macOS counts in pairs of them.
+        free(t->_ends); free(t->_colors);
+        t->_ends = calloc(n / 2 + 1, sizeof *t->_ends);
+        t->_colors = calloc(n / 2 + 1, sizeof *t->_colors);
+        t->_runs = 0;
+        t->_paints = [NSMutableDictionary dictionary];
+        uint64_t at = 0;
+        NSUInteger from = 0;
+        for (uint64_t i = 0; i + 1 < n; i += 2) {
+            uint64_t end = MIN(len, at + runs[i]);
+            NSUInteger units = 0;
+            for (uint64_t b = at; b < end; b++) if ((text[b] & 0xC0) != 0x80) units += text[b] >= 0xF0 ? 2 : 1;
+            if (from + units > say.length) break;
+            at = end;
+            from += units;
+            if (!units) continue;
+            t->_ends[t->_runs] = from;
+            t->_colors[t->_runs++] = runs[i + 1];
+            if (!t->_paints[@(runs[i + 1])]) t->_paints[@(runs[i + 1])] = @{NSForegroundColorAttributeName: color_of(runs[i + 1])};
+        }
+
+        // Where each line starts, before the words under it.
+        NSUInteger count = 1, size = all.length;
+        for (uint64_t b = 0; b < len; b++) if (text[b] == '\n') count++;
+        // The end of the last line is not a line of its own.
+        if (len && text[len - 1] == '\n') count--;
+        free(t->_starts); free(t->_numbers); free(t->_kinds); free(t->_cuts);
+        t->_cuts = calloc(count + 1, 1);
+        t->_starts = calloc(count, sizeof *t->_starts);
+        t->_numbers = calloc(count, sizeof *t->_numbers);
+        t->_kinds = calloc(count, 1);
+        t->_count = count;
+        NSUInteger line = 0, unit = 0;
+        for (uint64_t b = 0; b < len && line + 1 < count; b++) {
+            if ((text[b] & 0xC0) != 0x80) unit += text[b] >= 0xF0 ? 2 : 1;
+            if (text[b] == '\n') t->_starts[++line] = MIN(unit, size);
+        }
+        for (uint64_t i = 0; i + 2 < line_n; i += 3) {
+            if (!lines[i + 1] && lines[i + 2] == IS_GONE) t->_cuts[MIN(lines[i], count)] = 1;
+            for (uint64_t k = lines[i]; k < (uint64_t)lines[i] + lines[i + 1] && k < count; k++) t->_kinds[k] = lines[i + 2] == IS_GONE ? IS_GONE : IS_NEW;
+        }
+        uint32_t no = 0;
+        for (NSUInteger i = 0; i < count; i++) t->_numbers[i] = t->_kinds[i] == IS_GONE ? 0 : ++no;
+        if (note_len) [say appendAttributedString:[[NSAttributedString alloc] initWithString:[@"\n\n" stringByAppendingString:strays_text(note, note_len)]
+            attributes:@{NSFontAttributeName: [NSFont systemFontOfSize:12 weight:NSFontWeightMedium], NSForegroundColorAttributeName: t->_ink[DIM]}]];
+
+        // Only words, so there is no line to count.
+        if (!len && note_len) t->_count = 0;
+        if (formatted) {
+            t->_count = 0;
+            fit_beside(c);
+            const uint32_t those[] = {inks[INK], inks[DIM], inks[CARD], inks[LINK], inks[RULE]};
+            NSAttributedString *made = strays_marked(all, strays_text(path, path_len), those, MAX(80, t.textContainer.size.width - 12));
+            // Without it the text shows as it is.
+            if (made) [say replaceCharactersInRange:NSMakeRange(0, all.length) withAttributedString:made];
+            [c->store setAttributedString:say];
+            [t setSelectedRange:NSMakeRange(0, 0)];
+            scroll_to(c, same ? down : [g_at[@(page)] doubleValue]);
+            t.needsDisplay = YES;
+            return;
+        }
+
+        int digits = 1;
+        for (uint32_t x = no; x >= 10; x /= 10) digits++;
+        c->side = 30 + 7 * MAX(digits, 3);
+        fit_beside(c);
+        [c->store setAttributedString:say];
+        [t setSelectedRange:NSMakeRange(0, 0)];
+        double y = same ? 0 : [g_at[@(page)] doubleValue];
+        if (kept) for (NSUInteger i = kept - 1; i < count; i++) if (t->_numbers[i] == kept) { y = line_top(c, i) + off; break; }
+        scroll_to(c, y);
+        t.needsDisplay = YES;
+    }
+}
+
+// Shows a line by its number, a third of the way down, and lights it up for a moment.
+void strays_code_line(uint32_t which, uint32_t line) {
+    @autoreleasepool {
+        CodePlace *c = code_place(which);
+        StraysListing *t = c->text;
+        for (NSUInteger i = line ? line - 1 : 0; i < t->_count; i++) {
+            if (t->_numbers[i] != line) continue;
+            scroll_to(c, MAX(0, line_top(c, i) - c->scroll.contentSize.height / 3));
+            NSUInteger end = i + 1 < t->_count ? t->_starts[i + 1] - 1 : c->store.length;
+            NSRange r = NSMakeRange(t->_starts[i], end > t->_starts[i] ? end - t->_starts[i] : 0);
+            [t setSelectedRange:r];
+            return;
+        }
+    }
+}
+
+void strays_code_place(uint32_t which, uint64_t host, float x, float y, float w, float h, uint32_t softly) {
+    @autoreleasepool {
+        NSView *root = strays_window(host).contentView;
+        if (!root) return;
+        CodePlace *c = code_place(which);
+        c->box.frame = NSMakeRect(x, root.bounds.size.height - y - h, w, h);
+        fit_beside(c);
+        strays_cover_view(c->box);
+        if (c->box.superview != root) [root addSubview:c->box];
+        c->numbers.needsDisplay = YES;
+        // On a panel that slides in it is there from the start.
+        if (softly) strays_fade(c->box, YES); else strays_at_once(c->box, YES);
+    }
+}
+
+void strays_code_hide(uint32_t which, uint32_t softly) {
+    CodePlace *c = &g_code[which & 1];
+    if (!c->box || c->box.hidden) return;
+    strays_let_keys_go(c->box);
+    if (softly) strays_leave(c->box, which); else strays_at_once(c->box, NO);
+}
+
+void strays_code_cover(void) { for (int i = 0; i < 2; i++) strays_cover_view(g_code[i].box); }
+void strays_code_dim(BOOL on) { for (int i = 0; i < 2; i++) g_code[i].box.alphaValue = on ? 0.35 : 1; }
+
+// For test runs: how many lines there are, and the number of the one at the top.
+uint32_t strays_code_state(uint32_t which, uint32_t *top) {
+    CodePlace *c = &g_code[which & 1];
+    *top = 0;
+    if (!c->text || c->box.hidden) return 0;
+    NSUInteger i = [c->text lineOf:[c->text characterIndexForInsertionAtPoint:NSMakePoint(0, scrolled(c) + 1)]];
+    *top = i < c->text->_count ? c->text->_numbers[i] : 0;
+    return (uint32_t)c->text->_count;
+}

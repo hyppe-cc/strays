@@ -56,13 +56,18 @@ if [ "${UNIVERSAL:-0}" = 1 ]; then
 else
   cp "$OUT/arm64" "$OUT/strays"
 fi
-if strings -a "$OUT/strays" | grep -E 'STRAYS_(SCRIPT|ROOTS|HOME|MAC|TRASH|SUPPORT|HERE|CALM)|CGWindowListCreateImage'; then echo "Test code is still in the program."; exit 1; fi
-BIN="$OUT/strays" APP="$APP" SIGN=0 VERSION="$VERSION" BUILD="$BUILD" BUNDLE_ID="$BUNDLE_ID" ./tools/build-app.sh
+if strings -a "$OUT/strays" | grep -E 'STRAYS_(SCRIPT|ROOTS|HOME|MAC|TRASH|SUPPORT|HERE|CALM|DOTS)|CGWindowListCreateImage'; then echo "Test code is still in the program."; exit 1; fi
+# Apple allows nothing outside the sandbox in its store, so what is there has no terminal and no plugins.
+TERMINAL=1; [ "$WAY" = store ] && TERMINAL=0
+ARCHS=arm64; [ "${UNIVERSAL:-0}" = 1 ] && ARCHS="arm64 x86_64"
+TERMINAL="$TERMINAL" ARCHS="$ARCHS" BIN="$OUT/strays" APP="$APP" SIGN=0 VERSION="$VERSION" BUILD="$BUILD" BUNDLE_ID="$BUNDLE_ID" ./tools/build-app.sh
 cd "$ROOT"
 rm -f "$OUT/arm64" "$OUT/x86_64" "$OUT/strays"
 rm -rf "$SRC"
 
+HELPER="$APP/Contents/XPCServices/StraysTerminal.xpc"
 if [ "$WAY" = store ]; then
+  [ ! -e "$APP/Contents/XPCServices" ] || { echo "The helper is in the bundle, and Apple would refuse it."; exit 1; }
   cp "$PROFILE" "$APP/Contents/embedded.provisionprofile"
   xattr -cr "$APP"  # Apple refuses files marked as downloaded, and the profile was
   cp tools/Strays.entitlements "$OUT/store.entitlements"
@@ -84,6 +89,10 @@ fi
 
 STAMP=--timestamp
 [ "$WAY" = check ] && STAMP=--timestamp=none
+for program in "$HELPER"/Contents/Resources/plugins/*/*; do
+  [ -x "$program" ] && codesign --force --options runtime $STAMP --sign "$IDENTITY" "$program"
+done
+codesign --force --options runtime $STAMP --sign "$IDENTITY" "$HELPER"
 codesign --force --options runtime $STAMP --entitlements tools/Strays.entitlements --sign "$IDENTITY" "$APP"
 codesign --verify --deep --strict "$APP"
 if [ "$WAY" = check ]; then echo "Built $APP ($(lipo -archs "$APP/Contents/MacOS/Strays"))"; exit 0; fi

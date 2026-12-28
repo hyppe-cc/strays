@@ -2,7 +2,7 @@
 /// `on` leaves requests in `todo`, and the loop in `main.blood` carries them out.
 namespace strays
 
-@derive(Copy, Eq) pub enum Win { Main, Peek }
+@derive(Copy, Eq) pub enum Win { Main, Peek, Settings }
 
 /// Something only the system can do.
 pub enum Task {
@@ -56,6 +56,10 @@ pub enum Task {
     SubMenu { at: u64 }
     /// Puts the keyboard in the form for a new space, or in the name of a group.
     TypeName
+    /// The same for a field on a page.
+    TypeField { no: u64, at: u64, part: FieldPart }
+    /// Put what was copied in it, with its lines.
+    PasteField { no: u64, at: u64, part: FieldPart }
     PickTheme { id: u64 }
     /// Ask before a space goes.
     AskDrop { id: u64, ask: Question }
@@ -75,6 +79,36 @@ pub enum Task {
     Bring { paths: Vec<str> }
     /// The folders or their guards changed: watch, list and save accordingly.
     Folders
+    /// Start what a session runs, tell it how large it is, or end it, after a question if it is busy.
+    TtyOpen { no: u64 }
+    /// Start the program of a plugin, or end it.
+    LinkOpen { no: u64 }
+    LinkClose { no: u64 }
+    /// For Settings: a plugin is chosen, copied or cloned, moved in or thrown away after the answer, taken out, or shown.
+    PickPlugin
+    FetchPlugin { no: u64, from: str, git: bool }
+    SettlePlugin { waiting: str, id: str, print: str, keep: bool }
+    DropPlugin { id: str }
+    AskPlugins
+    ShowPlugin { id: str, own: bool, log: bool }
+    PluginMenu { id: str, x: f32, y: f32, w: f32, h: f32 }
+    FrontSettings
+    /// Look which of the things that plugins need lie here.
+    Marks { dir: str }
+    TtySize { no: u64, rows: u64, cols: u64, w: u64, h: u64 }
+    TtyClose { no: u64 }
+    /// Put what was copied in the pane, or copy from it.
+    TtyPaste
+    CopyText { text: str }
+    /// In the browser.
+    OpenUrl { url: str }
+    /// Give the keyboard to the terminal at a side, or to the files, and offer the other plugins there.
+    FocusPane { side: Side }
+    FocusFiles
+    PaneMenu { side: Side, x: f32, y: f32, w: f32, h: f32 }
+    TabsMenu { side: Side, x: f32, y: f32, w: f32, h: f32 }
+    /// A light tap on the trackpad: what is in the hand clicked into place.
+    Tap
 }
 
 pub struct Question { pub title: str, pub info: str, pub ok: str }
@@ -103,7 +137,9 @@ pub enum Msg {
     Find { text: str }
     FocusSearch
     SortBy { sort: Sort }
-    Layout { list: bool }
+    /// A part of the switch over the files, and a button that a plugin put beside it, see `views.blood`.
+    PickView { at: u64 }
+    PressItem { at: u64 }
     Zoom { want: f32 }
     Scroll { dy: f32 }
     /// The button went down on a file. `again` is the second click of a double one.
@@ -169,8 +205,12 @@ pub enum Msg {
     PickFolder
     /// Look into a folder without pinning it.
     Peek { path: str }
-    Unpin { path: str }
     CloseFolder { path: str }
+    /// A row of what a plugin keeps open, by its key, see `RunRow`: go there, keep it, or end it.
+    ToRun { key: str }
+    /// Has a row of the sidebar stay above the line, or lie under it.
+    PinRow { key: str, on: bool }
+    EndRun { key: str }
     ClearFolders
     /// To the Trash. `dirs` says that there are folders among them, which always asks.
     Discard { paths: Vec<str>, dirs: bool = false }
@@ -192,7 +232,7 @@ pub enum Msg {
     /// Shows the folders inside one of the sidebar, or hides them.
     FoldFolder { path: str }
     /// A new group, for a folder or for none. Its row comes with the name ready to type over.
-    NewGroup { path: str }
+    NewGroup { key: str }
     /// The name of a group is typed in its row. `pressed` when a double press asked for it, whose first press already did what it does.
     NameGroup { id: u64, pressed: bool }
     NameTyped { change: ui.FieldChange }
@@ -205,7 +245,7 @@ pub enum Msg {
     /// Make a real folder in `dir` for a group that has none.
     BackGroup { id: u64, dir: str }
     /// Put a folder in a group, or on its own with 0.
-    Join { path: str, id: u64 }
+    Join { key: str, id: u64 }
     DropGroup { id: u64 }
     /// Go to a space by its place in the row, or so many further.
     ToSpace { at: u64 }
@@ -242,12 +282,93 @@ pub enum Msg {
     Settle
     /// Something that happened in the preview window.
     Peeked { msg: Msg }
+    /// The Settings window and what is pressed in it, see `settings.blood`.
+    Settings
+    ShutSettings
+    ConfigTab { tab: ConfigTab }
+    ConfigScroll { dy: f32 }
+    /// What people can choose about a plugin, or the list again with "", and what they chose.
+    ShowOptions { id: str }
+    ChooseOption { plugin: str, id: str, to: str }
+    TurnPlugin { id: str, on: bool }
+    PluginMenu { id: str, x: f32, y: f32, w: f32, h: f32 }
+    MovePlugin { id: str, to: u64 }
+    HoldPlugin { id: str, by: f32 }
+    LandPlugin
+    ReviewPlugin { id: str }
+    AnswerOffer { yes: bool }
+    AddFolder
+    AddAddress { tries: u64 }
+    AddressTyped { change: ui.FieldChange }
+    AddressDone { go: bool }
+    UpdatePlugin { id: str }
+    RemovePlugin { id: str }
+    ShowPlugin { id: str, log: bool }
+    PanelsAgain
+    WelcomeAgain
     /// Go on in the main window with the file of the preview.
     InStrays
     /// Everything in the Trash, after a question.
     EmptyTrash
     OnShelf { act: ShelfAct }
     Allow
+    /// Runs a plugin in a folder, or in the one on screen with "".
+    RunPlugin { id: str, dir: str }
+    /// The same at that side from now on.
+    RunAt { id: str, side: Side }
+    /// Shows a panel or puts it away. Without a side, the one the keys are for.
+    TurnPanel { side: Option<Side>, by_key: bool }
+    ShowTab { tab: Tab }
+    CloseTab { no: u64 }
+    /// The same for the page of a plugin. A press on a row in it, and on the switch for what changed.
+    ClosePage { no: u64 }
+    PressRow { no: u64, row: str }
+    TurnChanges { no: u64 }
+    /// The one that shows Markdown formatted.
+    TurnPreview { no: u64 }
+    ScrollPage { no: u64, dy: f32 }
+    /// A page with fields, see `fields.blood`: the form for one that is there or, with "", for a new one, and what is done in it.
+    EditField { no: u64, row: str }
+    MoreFields { no: u64 }
+    FewerFields { no: u64, at: u64 }
+    FieldTyped { no: u64, at: u64, part: FieldPart, change: ui.FieldChange }
+    /// Command-V in one of its fields: the toolkit would make one line of what was copied.
+    PasteField { no: u64, at: u64, part: FieldPart }
+    FindTyped { no: u64, change: ui.FieldChange }
+    FindNothing { no: u64 }
+    SaveFields { no: u64 }
+    RemoveField { no: u64 }
+    ShutFields { no: u64 }
+    /// As `TypeName`, for one of its fields.
+    TypeField { no: u64, at: u64, part: FieldPart, tries: u64 }
+    /// Opens a file in the app of its project, or in its own.
+    OpenAway { path: str }
+    /// Opens a file with one of the plugins, or in Preview with "".
+    OpenWith { path: str, id: str }
+    /// The sidebar floats, or stays. And the pointer went to where a floating one comes from, or left it.
+    FloatSide { on: bool }
+    NearSide { on: bool }
+    /// A row with too many tabs goes on, and the menu with all of them.
+    SlideTabs { side: Side, by: i64 }
+    TabsMenu { side: Side, x: f32, y: f32, w: f32, h: f32 }
+    MoveTab { tab: Tab, side: Side }
+    PaneMenu { side: Side, x: f32, y: f32, w: f32, h: f32 }
+    /// The pointer came to a gap between two panels, or left it.
+    OverGap { what: Option<Handle> }
+    /// A gap, the corner or a tab was taken, goes along with the pointer, and is let go or put back, see `drag.blood`.
+    TakeHold { what: Handle, at: Spot, off: Spot }
+    HoldTo { at: Spot, free: bool }
+    Drop
+    LetGoPanel
+    /// The panel there gets the size it started with.
+    FirstSize { side: Side }
+    /// The keyboard goes to the files, or to the terminal at a side.
+    FocusFiles
+    FocusPane { side: Side }
+    /// Typed in that one, or done there with the mouse.
+    InPane { side: Side, e: ui.InputEvent }
+    /// As `TypeName`, for a terminal.
+    TypePane { side: Side, tries: u64 }
     /// Show the welcome again, and what was decided there. Without `live` the switches were never seen.
     Welcome
     Welcomed { live: Option<u64> }
@@ -260,8 +381,6 @@ pub struct Folder {
     pub name: str
     pub icon: str
     pub count: u64 = 0
-    /// The group it is in, or 0.
-    pub group: u64 = 0
     /// Added by the user, so it can also be removed.
     pub pinned: bool = false
     /// Open for now: it leaves with Clear, and its files stay out of All Files.
@@ -306,9 +425,9 @@ pub struct State {
     pub lib: Library
     pub sync: Sync
     pub folders: Vec<Folder>
-    /// The groups of the sidebar, and what it shows above the line from top to bottom: a group by its number, a folder by its path.
+    /// The groups of the sidebar, and where every row of it lies, see `side.blood`.
     pub groups: Vec<SideGroup> = [SideGroup { id: HOME, name: "" }]
-    pub tops: Vec<str> = []
+    pub rows: Vec<Placed> = []
     /// Every space in the order of the row, and which one is on screen. See `spaces.blood`.
     pub spaces: Vec<Space> = [Space { media: true }]
     pub space: u64 = 0
@@ -356,6 +475,8 @@ pub struct State {
     /// What the disk says lies right inside `inside_of`. The library does not know of folders without files.
     pub inside: Vec<str> = []
     pub inside_of: str = ""
+    /// What it said last of folders seen before, so they look the same at once when people come back.
+    pub insides: Map<str, Vec<str>> = Map.new()
     /// The folder the arrow keys are on, while they are above the files.
     pub on_folder: Option<u64> = .None
     /// The folder just left upwards. The keys go on it once it shows: one without files waits for the disk.
@@ -438,6 +559,53 @@ pub struct State {
     pub quiet: Vec<Vec<str>> = []
     pub home: str = ""
 
+    /// What can run under the files, empty where nothing can, and what runs. See `pane.blood`.
+    pub plugins: Vec<Plugin> = []
+    /// Everything that was found, what people agreed to, and the window where they do, see `roster.blood` and `settings.blood`.
+    pub roster: Roster = Roster {}
+    pub config: Config = Config {}
+    /// The programs of plugins that run, those that ended by themselves, and where people were when they were last told.
+    pub links: Vec<Link> = []
+    /// For tests: people agreed to everything.
+    pub any_program: bool = false
+    pub link_no: u64 = 0
+    pub falls: Vec<Fall> = []
+    pub told_of: Context = Context {}
+    pub sessions: Vec<Session> = []
+    pub pane: Pane = Pane {}
+    pub panels: Panels = Panels {}
+    /// What plugins show, the files they were asked to open, and the last one the arrow keys went to, see `pages.blood`.
+    pub pages: Vec<OpenPage> = []
+    pub asked_files: Vec<Asked> = []
+    pub asked_no: i64 = 0
+    pub glimpse: str = ""
+    /// What lies in the folder of the panels that plugins look for, and which folder that was, see `State.has_marks`.
+    pub marks_here: Vec<str> = []
+    pub marks_of: str = ""
+    /// What changed in the project, as a plugin says, and who waits to hear how a file was.
+    pub changes: Changes = Changes {}
+    pub relays: Vec<Relay> = []
+    /// The number of the call that is being answered.
+    pub calling: Option<i64> = .None
+    /// What changed on disk since plugins heard of it, and when they can hear of it again.
+    pub disk_paths: Vec<str> = []
+    pub repo_moved: bool = false
+    pub disk_due: u64 = 0
+    /// What stays in the sidebar of what plugins keep open, and the rows they added, see `runs.blood`.
+    pub run_pins: Vec<RunPin> = []
+    pub asides: Vec<Aside> = []
+    /// Whether the sidebar floats, see `sidebar.blood`.
+    pub sidebar: SideBar = SideBar {}
+    /// The plugin whose page lies in the place of the files, or "", and for which folder it was asked for one. Then what
+    /// plugins asked of the bar, see `views.blood`.
+    pub among: str = ""
+    pub asked_view: str = ""
+    pub asked_changes: str = ""
+    pub wishes: Vec<BarWish> = []
+    /// The rows as they were when the window was last drawn, and for the sidebar of a space that left.
+    pub runs_seen: Vec<RunRow> = []
+    pub pictured: Option<Vec<RunRow>> = .None
+
     pub viewing: bool = false
     /// The reader is open beside the files, and the file in it. That stays while the arrow keys are on a folder.
     pub reading: bool = false
@@ -453,10 +621,12 @@ pub struct State {
     pub muted: bool = false
     /// A click just opened the viewer: a second one right after belongs to a double click.
     pub fresh: bool = false
-    /// The viewer is fading in, over the files.
+    /// The viewer is coming in, over the files.
     pub opening: bool = false
-    /// The viewer is closed, and still fading out over the files.
+    /// The viewer is closed, and still on its way out over the files.
     pub closing: bool = false
+    /// Its picture is on the way from its tile, or back.
+    pub flight: Option<Flight> = .None
     /// The zoom changed in one step, so it is shown on its way. Fingers and drags are followed exactly.
     pub glide: bool = false
     /// The picture's zoom, and how far it was moved from the centre.
@@ -484,7 +654,6 @@ pub struct State {
 }
 
 pub fn State.new(move folders: Vec<Folder>, lang: Lang) -> State {
-    for f in mut folders { if f.system() { f.group = HOME } }
     let s = State {
         lang, folders: move folders, lib: Library.new(), sync: Sync {}, query: Query {}
         tiles: Pics.new(200), large: Pics.new(5)
@@ -502,8 +671,12 @@ pub fn State.place_name(s: State, dir: str) -> str {
     std.path.file_name(dir) ?? dir.clone()
 }
 
-/// The home folder goes by the name of this Mac.
-pub fn State.home_name(s: State) -> str { if s.group(HOME) is .Some(i) { if !s.groups[i].name.is_empty() { return s.groups[i].name.clone() } }; if s.mac.is_empty() { tr(s.lang, .HomePlace) } else { s.mac.clone() } }
+/// The home folder goes by the name of this Mac, until people give its group another.
+pub fn State.home_name(s: State) -> str {
+    for g in s.groups { if g.id == HOME && !g.name.is_empty() { return g.name.clone() } }
+    for p in s.spaces { for g in p.groups { if g.id == HOME && !g.name.is_empty() { return g.name.clone() } } }
+    if s.mac.is_empty() { tr(s.lang, .HomePlace) } else { s.mac.clone() }
+}
 
 /// How much things may move.
 pub fn State.pace(s: State) -> ui.MotionPref { if s.calm { .Reduced } else { .Full } }
@@ -518,10 +691,18 @@ pub fn State.has_notice(s: State) -> bool {
     false
 }
 pub fn State.grid(s: State) -> Grid { s.grid_in(s.win_w, s.win_h) }
-pub fn State.grid_in(s: State, all: f32, h: f32) -> Grid {
-    let w = all - s.reader_in(all)
-    if s.in_tree() { return tree_grid(grid_for(w, h, 0, s.want, s.has_notice(), true, s.has_foot()), s.tree.rows.len()) }
-    grid_for(w, h, s.shown.len(), s.want, s.has_notice(), s.list, s.has_foot(), s.subs.len())
+pub fn State.grid_in(s: State, all: f32, high: f32) -> Grid {
+    // As if the window ended where the files do.
+    let at = if s.alone { ui.Rect { x: 0.0, y: 0.0, w: all - SIDE_W - EDGE, h: high - 2.0 * EDGE } } else { s.lay_in(all, high).main }
+    let wide = if s.alone { at.w } else { s.files_w(all, high) }
+    let (w, h) = (wide + SIDE_W + EDGE, at.h + 2.0 * EDGE)
+    let g = if s.in_tree() { tree_grid(grid_for(w, h, 0, s.want, s.has_notice(), true, s.has_foot()), s.tree.rows.len()) } else { grid_for(w, h, s.shown.len(), s.want, s.has_notice(), s.list, s.has_foot(), s.subs.len()) }
+    if s.alone { return g }
+    g.from = at.x
+    g.left += at.x - SIDE_W
+    // Names need all there is of thin files, and over them are the search and the switch.
+    if s.thin() { let bar = s.thin_bar(); g.left -= PAD - THIN_PAD; g.tile = std.num.max<f32>(wide - 2.0 * THIN_PAD, THIN_LEAST / 2.0); g.top += bar; g.view_h = std.num.max<f32>(g.view_h - bar, 0.0) }
+    g
 }
 
 /// The folder of the sidebar that the one on screen belongs to: itself, the nearest around it, or the home folder.
@@ -564,8 +745,9 @@ priv fn State.group_around(s: State) -> str {
     let here = s.stand()
     if here.is_empty() { return "" }
     for f in s.folders {
-        if f.path != here || f.temp || f.group == 0 || f.group == HOME { continue }
-        if s.group(f.group) is .Some(i) { if s.groups[i].path.is_empty() { return group_place(f.group) } }
+        let of = s.group_in(f.path)
+        if f.path != here || of == HOME { continue }
+        if s.group(of) is .Some(i) { if s.groups[i].path.is_empty() { return group_place(of) } }
     }
     ""
 }
@@ -583,6 +765,7 @@ pub fn State.path_at(s: State, i: u64) -> str { s.lib.path_of(s.shown[i].to_u64(
 pub fn State.refresh(mut s: State, force: bool = false) {
     if !force && s.rev == s.lib.rev { return }
     s.tend_tree()
+    s.tree.flat = s.thin() && !s.query.text.is_empty()
     let tree = s.in_tree()
     s.rev = s.lib.rev
     // It may have left meanwhile.
@@ -594,7 +777,7 @@ pub fn State.refresh(mut s: State, force: bool = false) {
     // A guard counts in every space.
     for f in s.everywhere() { if f.hide { hidden.push(f.path.clone()) } }
     let all = roots.clone()
-    if s.in_group != 0 { roots = [f.path.clone() for f in s.folders if !f.temp && f.group == s.in_group] }
+    if s.in_group != 0 { roots = [f.path.clone() for f in s.folders if s.group_in(f.path) == s.in_group] }
     s.query.roots = roots.clone()
     if !s.trash.is_empty() { hidden.push(s.trash.clone()) }
     s.query.hidden = hidden.clone()
@@ -607,7 +790,7 @@ pub fn State.refresh(mut s: State, force: bool = false) {
     s.total = if all.is_empty() { 0 } else { s.lib.count(Query { roots: move all, hidden: hidden.clone(), media }) }
     s.left_out = if media && s.shown.is_empty() && s.query.text.is_empty() && !(bare && s.query.folder.is_empty()) { s.lib.count(Query { folder: s.query.folder.clone(), roots, hidden: hidden.clone() }) } else { 0 }
     let before: str = if s.on_folder is .Some(i) { if i < s.subs.len() { s.subs[i].path.clone() } else { "" } } else { s.came.clone() }
-    let more: Vec<str> = if s.inside_of == s.query.folder { s.inside.clone() } else { [] }
+    let more: Vec<str> = if s.inside_of == s.query.folder { s.inside.clone() } else { s.insides.lookup(s.query.folder) ?? [] }
     s.subs = if s.alone || s.in_trash() { [] } else { s.lib.subfolders(s.query, more) }
     if tree { s.lay_tree() }
     s.on_folder = s.sub_at(before)
@@ -670,12 +853,13 @@ fn State.guest_list(s: State) -> Vec<u32> {
 
 priv fn set_cursor(mut s: State, at: u64) {
     s.glide = false
+    s.hold_flight()
     s.closing = false
     s.on_folder = .None
     s.came = ""
     s.cursor_at = at
     s.cursor = s.path_at(at)
-    if s.reading { s.read = s.cursor.clone() }
+    if s.reading && s.openers(s.cursor).is_empty() { s.read = s.cursor.clone() }
     s.step_no += 1
     unzoom(mut s)
 }
@@ -817,7 +1001,8 @@ priv fn open_it(mut s: State) {
         let path = s.cursor.clone()
         open_away(mut s, path)
     } else {
-        open_reader(mut s)
+        let path = s.cursor.clone()
+        s.open_file(path, 0, false)
     }
 }
 
@@ -955,9 +1140,8 @@ priv fn add_folder(mut s: State, path: str, pinned: bool) {
     for f in mut s.folders {
         if f.path != path { continue }
         known = true
-        if pinned && f.temp { f.temp = false; f.pinned = true }
     }
-    if !known { s.folders.push(Folder { pinned, temp: !pinned, ..own_folder(path) }) }
+    if !known { s.folders.push(Folder { pinned, temp: !pinned, ..own_folder(path) }) } else if pinned && s.is_low(path) { s.pin_row(path, true) }
     s.inherit(path)
     s.arrange()
     s.todo.push(.Folders)
@@ -970,6 +1154,7 @@ priv fn close_folders(mut s: State, gone: |Folder| -> bool) {
     let here = s.stand()
     for f in s.folders { if f.temp && gone(f) && f.path == here { left = true } }
     s.folders.retain { f => !(f.temp && gone(f)) }
+    s.arrange()
     s.todo.push(.Folders)
     if left { go(mut s, "") } else { s.refresh(true) }
     side_to(mut s, s.side_scroll)
@@ -1043,7 +1228,7 @@ fn show_place(mut s: State, folder: str) {
 }
 
 /// Starts again with this folder, whatever was being searched.
-priv fn enter_folder(mut s: State, path: str) {
+fn enter_folder(mut s: State, path: str) {
     s.query.text = ""
     go(mut s, path)
 }
@@ -1104,6 +1289,25 @@ fn step(mut s: State, by: i64) {
     s.scroll = s.reveal(s.cursor_at, s.scroll)
 }
 
+fn State.sort_by(mut s: State, sort: Sort) {
+    s.query.sort = sort
+    s.todo.push(.Keep)
+    let picked = s.picked.clone()
+    requery(mut s)
+    // Another order is no reason to start selecting again.
+    if s.selecting { s.picked = move picked }
+}
+/// Only photos, video and sound, in one space.
+fn State.only_media(mut s: State, id: u64, on: bool) {
+    let .Some(at) = s.space_at(id) else { return }
+    s.spaces[at].media = on
+    s.todo.push(.Keep)
+    if at != s.space { return }
+    s.lifted = false
+    // Folders may come or go too.
+    if !s.query.folder.is_empty() && !s.in_trash() { s.todo.push(.ListInside) }
+    if s.viewing { s.refresh(true) } else { requery(mut s) }
+}
 priv fn requery(mut s: State) {
     s.scroll = 0.0
     s.picked = Set.new()
@@ -1114,6 +1318,11 @@ priv fn requery(mut s: State) {
 }
 
 pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    // Under the view of a plugin nobody sees which file the keys would act on.
+    if s.viewed() is .Some(i) {
+        if msg is .Scroll { dy } { s.pages[i].scroll = std.num.clamp<f32>(s.pages[i].scroll + dy, 0.0, s.page_most(i)); return }
+        if msg is .Move { .. } | .View | .OpenIt | .SelectAll | .PickCursor | .Selecting { .. } | .Do { .. } { return }
+    }
     match move msg {
         .Wake | .Frame => {}
         .Script => s.script_due = true
@@ -1123,20 +1332,11 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Up => { if !s.alone && !s.drafting() { go_up(mut s) } }
         .Find { text } => { if text != s.query.text { s.query.text = text; requery(mut s) } }
         .FocusSearch => s.todo.push(.FocusSearch)
-        .SortBy { sort } => {
-            s.query.sort = sort
-            s.todo.push(.Keep)
-            let picked = s.picked.clone()
-            requery(mut s)
-            // Another order is no reason to start selecting again.
-            if s.selecting { s.picked = move picked }
-        }
-        .Layout { list } => {
-            s.list = list
-            s.over = .None
-            s.todo.push(.Keep)
-            s.scroll = if s.cursor.is_empty() { 0.0 } else { s.reveal(s.cursor_at, 0.0) }
-        }
+        .SortBy { sort } => s.sort_by(sort)
+        .PickView { at } => { if !s.alone && !s.viewing { s.pick_view(at) } }
+        .PressItem { at } => s.press_item(at)
+        .FloatSide { on } => s.float_side(on)
+        .NearSide { on } => s.near_side(on)
         .Zoom { want } => {
             s.want = std.num.clamp<f32>(want, TILE_MIN, TILE_MAX)
             s.todo.push(.Keep)
@@ -1177,7 +1377,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             .None => { if !s.selecting { s.picked = Set.new(); s.cursor = ""; s.on_folder = .None; s.came = "" } }
         }
         .Move { dx, dy, extend } => {
-            if s.in_tree() { s.walk_tree(dx, dy, extend); return }
+            if s.in_tree() { s.walk_tree(dx, dy, extend); s.look_on(); return }
             if s.on_folder is .Some(i) { if !s.selecting { walk_folders(mut s, i, dx, dy); return } }
             // From the first row of files, or with none, up is where the folders are.
             let high = s.shown.is_empty() || (dy < 0 && !s.cursor.is_empty() && s.cursor_at < s.grid().cols)
@@ -1198,6 +1398,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 if to >= 0 && to < s.shown.len().to_i64() { s.select(to.to_u64(), extend, false) }
             }
             s.scroll = s.grid().reveal(s.cursor_at, s.scroll)
+            s.look_on()
         }
         .SelectAll => {
             s.picked = Set.new()
@@ -1240,7 +1441,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.shown.is_empty() { return }
             if s.cursor.is_empty() && !to_reel(mut s) { s.select(0, false, false) }
             // Space opens a file and closes it again, in the reader as in the viewer.
-            if s.reading && s.read == s.cursor && !is_media(s.kind_at(s.cursor_at)) { close_reader(mut s); return }
+            if s.previews() && s.read == s.cursor && !is_media(s.kind_at(s.cursor_at)) { close_reader(mut s); return }
+            if s.file_page() is .Some(i) { if s.pages[i].path == s.cursor { s.close_page(s.pages[i].no, true); return } }
             open_it(mut s)
             s.fresh = false
         }
@@ -1257,7 +1459,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             open_it(mut s)
         }
         .Calm => s.fresh = false
-        .Faded => { s.opening = false; s.closing = false }
+        .Faded => { s.opening = false; s.closing = false; s.flight = .None }
         .Leave => {
             if s.alone { s.done = true } else { fade_out(mut s) }
         }
@@ -1275,13 +1477,16 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Close => {
             if s.dragging { s.let_go(); return }
+            if s.panels.held.is_some() { s.let_go_panel(); return }
             if s.alone {
                 s.done = true
             } else if s.viewing {
                 fade_out(mut s)
             } else if s.selecting {
                 set_selecting(mut s, false)
-            } else if s.reading {
+            } else if s.passing() is .Some(no) {
+                s.close_page(no, true)
+            } else if s.previews() {
                 close_reader(mut s)
             } else if !s.query.text.is_empty() {
                 s.query.text = ""
@@ -1346,17 +1551,44 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.peek.clear()
             }
         }
+        .Settings => { if !s.alone { s.show_settings() } }
+        .ShutSettings => s.shut_settings()
+        .ConfigTab { tab } => { s.config.tab = tab; s.config.note = ""; s.config.about = "" }
+        .ShowOptions { id } => { s.config.about = id; s.config.note = ""; s.config.held = ""; s.config.by = 0.0 }
+        .ChooseOption { plugin, id, to } => s.choose_option(plugin, id, to)
+        .ConfigScroll { dy } => s.config.scroll = std.num.clamp<f32>(s.config.scroll + dy, 0.0, s.config_most())
+        .TurnPlugin { id, on } => s.turn_plugin(id, on)
+        .PluginMenu { id, x, y, w, h } => s.todo.push(.PluginMenu { id, x, y, w, h })
+        .MovePlugin { id, to } => s.move_plugin(id, to)
+        .HoldPlugin { id, by } => { s.config.held = id.clone(); s.config.by = by }
+        .LandPlugin => {
+            let id = s.config.held.clone()
+            if s.known(id) is .Some(i) { let to = s.config_place(i); if to != i { s.move_plugin(id, to) } }
+            s.config.held = ""
+            s.config.by = 0.0
+        }
+        .ReviewPlugin { id } => s.review_plugin(id)
+        .AnswerOffer { yes } => s.answer_offer(yes)
+        .AddFolder => { if !s.config.busy { s.todo.push(.PickPlugin) } }
+        .AddAddress { tries } => {
+            if tries == 0 { s.type_address() }
+            // Once the field is there, it has the keyboard.
+            if s.config.asking { if tries > 0 { cmds.focus(address_field()) }; if tries < NAME_TRIES { cmds.after(std.time.millis(60), .AddAddress { tries: tries + 1 }) } }
+        }
+        .AddressTyped { change } => { let _ = s.config.field.apply_change(change) }
+        .AddressDone { go } => { if go { if !s.config.busy { s.enter_address() } } else { s.config.asking = false; s.config.note = "" } }
+        .UpdatePlugin { id } => { if s.known(id) is .Some(i) { let from = s.roster.known[i].from.clone(); if !from.is_empty() && !s.config.busy { s.fetch_plugin(from, true, id) } } }
+        .RemovePlugin { id } => { s.config.note = ""; s.forget_plugin(id); s.todo.push(.DropPlugin { id }) }
+        .ShowPlugin { id, log } => { if s.known(id) is .Some(i) { s.todo.push(.ShowPlugin { id, own: !s.roster.known[i].added, log }) } }
+        .WelcomeAgain => { s.shut_settings(); s.main_on = true; s.todo.push(.ShowMain); on(mut s, .Welcome, mut cmds) }
+        .PanelsAgain => { s.panels_again(); s.config.note = tr(s.lang, .PanelsAre) }
         .InStrays => { if !s.cursor.is_empty() { s.todo.push(.InStrays { path: s.cursor.clone(), dir: s.base.clone() }); s.done = true } }
         .Pin { path } => add_folder(mut s, path, true)
         .Peek { path } => add_folder(mut s, path, false)
         .PickFolder => s.todo.push(.PickFolder)
-        .Unpin { path } => {
-            // It stays at hand until it is closed. What it did as a pinned folder ends here.
-            for f in mut s.folders { if f.path == path && f.pinned { f = Folder { temp: true, count: f.count, ..own_folder(path) } } }
-            s.arrange()
-            s.todo.push(.Folders)
-            s.refresh(true)
-        }
+        .ToRun { key } => s.to_run(key)
+        .PinRow { key, on } => s.pin_row(key, on)
+        .EndRun { key } => s.end_run(key)
         .CloseFolder { path } => close_folders(mut s) { f => f.path == path }
         .ClearFolders => close_folders(mut s) { _f => true }
         .Discard { paths, dirs } => { if !paths.is_empty() { throw_away(mut s, move paths, false, dirs) } }
@@ -1396,8 +1628,11 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Take { row } => { s.held_row = row.clone(); s.dragging = false }
         .Drag { y } => { if !s.held_row.is_empty() { s.dragging = true; s.drag_y = y } }
         .Land => {
-            if s.slot(s.drag_y) is .Some(slot) { s.land(slot) }
+            let slot = s.slot(s.drag_y)
+            let named = s.naming.what
+            if slot is .Some(to) { s.land(to) }
             s.let_go()
+            if s.naming.what != named { show_naming(mut s) }
             side_to(mut s, s.side_scroll)
         }
         .LetGo => s.let_go()
@@ -1405,6 +1640,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let .Some(i) = s.group(id) else { return }
             let there = s.in_group == id
             s.turned = if there { id } else { 0 }
+            // With nothing in it to show there is no place to go to.
+            if !s.shows_group(id) { there = true }
             if there || s.groups[i].shut { s.groups[i].shut = !s.groups[i].shut; s.todo.push(.Keep) }
             if there { side_to(mut s, s.side_scroll) } else { go(mut s, group_place(id)) }
         }
@@ -1418,7 +1655,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.todo.push(.Keep)
             side_to(mut s, s.side_scroll)
         }
-        .NewGroup { path } => { if !s.alone && !s.welcoming && !s.drafting() && !s.in_trash() { s.new_group(path); show_naming(mut s) } }
+        .NewGroup { key } => { if !s.alone && !s.welcoming && !s.drafting() && !s.in_trash() { s.group_rows(if key.is_empty() { [] } else { [key.clone()] }); show_naming(mut s) } }
         .NameGroup { id, pressed } => {
             if pressed && s.turned == id { if s.group(id) is .Some(i) { s.groups[i].shut = !s.groups[i].shut } }
             s.turned = 0
@@ -1430,27 +1667,18 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if pressed && s.now - s.turned_at < 600_000_000 || s.alone || s.welcoming { return }
             s.name_space(id)
         }
-        .MediaOnly { id, on } => {
-            let .Some(at) = s.space_at(id) else { return }
-            s.spaces[at].media = on
-            s.todo.push(.Keep)
-            if at != s.space { return }
-            s.lifted = false
-            // Folders may come or go too.
-            if !s.query.folder.is_empty() && !s.in_trash() { s.todo.push(.ListInside) }
-            if s.viewing { s.refresh(true) } else { requery(mut s) }
-        }
+        .MediaOnly { id, on } => s.only_media(id, on)
         .NameDone { what, keep } => { if s.names(what) { s.end_name(keep); side_to(mut s, s.side_scroll) } }
         .BackGroup { id, dir } => {
             let real: str = if s.group(id) is .Some(i) { if s.groups[i].path.is_empty() { folder_name(s.groups[i].name) } else { "" } } else { "" }
             if !dir.is_empty() && !real.is_empty() { s.todo.push(.Run { errand: .FolderFor { group: id, dir, name: real }, ask: .None }) }
         }
-        .Join { path, id } => s.join_group(path, id)
+        .Join { key, id } => s.join_group(key, id)
         .DropGroup { id } => { s.drop_group(id); side_to(mut s, s.side_scroll) }
         .ToSpace { at } => { if !s.alone && !s.welcoming { s.to_space(at) } }
         .StepSpace { by } => s.step_space(by)
         .StepPlace { by } => step_place(mut s, by)
-        .Side { x, by } => { if x < SIDE_W { s.step_space(by) } else { step_place(mut s, by) } }
+        .Side { x, by } => { if x < s.side_end() && s.has_side() { s.step_space(by) } else { step_place(mut s, by) } }
         .MoreOf { at } => s.todo.push(.SubMenu { at })
         .AskNew => s.todo.push(.NewMenu)
         .AskSpace => { if !s.alone && !s.welcoming { s.start_space() } }
@@ -1461,6 +1689,53 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 if tries > 0 { cmds.focus(if s.naming.what is .Some(what) { s.typed_field(what) } else { s.name_field() }) }
                 if tries < NAME_TRIES { cmds.after(std.time.millis(60), .TypeName { tries: tries + 1 }) }
             }
+        }
+        .RunPlugin { id, dir } => s.run_plugin(id, dir)
+        .TurnPanel { side, by_key } => { let side = side ?? s.key_side(); s.turn_panel(side, by_key); if s.front(side).is_none() { cmds.focus(ui.Id.none()) } }
+        .ShowTab { tab } => { s.show_tab(tab); if tab is .Preview | .Page { .. } { s.pane.keys = .None; cmds.focus(ui.Id.none()) } }
+        .ClosePage { no } => { s.close_page(no, true); cmds.focus(ui.Id.none()) }
+        .PressRow { no, row } => s.press_row(no, row)
+        .TurnChanges { no } => s.turn_changes(no)
+        .TurnPreview { no } => s.turn_preview(no)
+        .EditField { no, row } => { s.open_form(no, row); s.todo.push(.TypeField { no, at: 0, part: if row.is_empty() { .Name } else { .Value } }) }
+        .MoreFields { no } => { if s.more_fields(no) is .Some(at) { s.todo.push(.TypeField { no, at, part: .Name }) } }
+        .FewerFields { no, at } => s.fewer_fields(no, at)
+        .FieldTyped { no, at, part, change } => s.field_typed(no, at, part, change)
+        .PasteField { no, at, part } => s.todo.push(.PasteField { no, at, part })
+        .FindTyped { no, change } => { if s.page_no(no) is .Some(i) { let _ = s.pages[i].find.apply_change(change); s.pages[i].scroll = 0.0 } }
+        .FindNothing { no } => { if s.page_no(no) is .Some(i) { s.pages[i].find.set(""); s.pages[i].scroll = 0.0 }; cmds.focus(ui.Id.none()) }
+        .SaveFields { no } => s.save_fields(no)
+        .RemoveField { no } => s.remove_field(no)
+        .ShutFields { no } => { if s.page_no(no) is .Some(i) { s.pages[i].form = .None }; cmds.focus(ui.Id.none()) }
+        .TypeField { no, at, part, tries } => {
+            if s.page_no(no) is .Some(i) { if s.pages[i].form.is_some() {
+                if tries > 0 { cmds.focus(s.field_id(i, at, part)) }
+                if tries < NAME_TRIES { cmds.after(std.time.millis(60), .TypeField { no, at, part, tries: tries + 1 }) }
+            } }
+        }
+        .ScrollPage { no, dy } => { if s.form_scrolled(no, dy) {} else if s.page_no(no) is .Some(i) { s.pages[i].scroll = std.num.clamp<f32>(s.pages[i].scroll + dy, 0.0, s.page_most(i)) } }
+        .OpenWith { path, id } => { if id.is_empty() { s.read = path; open_read(mut s) } else { s.open_file(path, 0, false, id) } }
+        .OpenAway { path } => open_away(mut s, path)
+        .SlideTabs { side, by } => s.slide_tabs(side, by)
+        .TabsMenu { side, x, y, w, h } => s.todo.push(.TabsMenu { side, x, y, w, h })
+        .MoveTab { tab, side } => s.move_tab(tab, side, s.tabs_in(side).len())
+        .RunAt { id, side } => { s.panels.homes.insert(id.clone(), side); s.run_plugin(id, ""); s.todo.push(.Keep) }
+        .CloseTab { no } => s.todo.push(.TtyClose { no })
+        // What is pressed takes the keyboard. It goes back, or the next letters would act on the files.
+        .PaneMenu { side, x, y, w, h } => { if s.run_in(side).is_some() { s.todo.push(.FocusPane { side }) }; s.todo.push(.PaneMenu { side, x, y, w, h }) }
+        .OverGap { what } => s.panels.over = what
+        .TakeHold { what, at, off } => s.grab(what, at, off)
+        .HoldTo { at, free } => s.hold_to(at, free)
+        .Drop => s.drop()
+        .LetGoPanel => s.let_go_panel()
+        .FirstSize { side } => s.first_size(side)
+        .FocusFiles => cmds.focus(ui.Id.none())
+        .FocusPane { side } => s.todo.push(.FocusPane { side })
+        .InPane { side, e } => s.pane_input(side, e)
+        .TypePane { side, tries } => {
+            if s.pane.keys == .Some(side) || s.viewing || s.run_in(side).is_none() { return }
+            if tries > 0 { cmds.focus(pane_key(side)) }
+            if tries < NAME_TRIES { cmds.after(std.time.millis(60), .TypePane { side, tries: tries + 1 }) }
         }
         .CancelSpace => s.leave_draft(true)
         .PickTheme { id } => s.todo.push(.PickTheme { id })

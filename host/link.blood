@@ -1,0 +1,115 @@
+/// The line to a plugin that is a program: one for each while it runs, wherever people are. What goes over it is in
+/// `api.blood`. It starts when it is first needed, and what it is told before it runs waits here.
+namespace strays
+
+pub struct Link {
+    /// What the bridge calls it until it has a process.
+    pub no: u64
+    pub id: str
+    pub fd: i32 = -1
+    pub pid: i32 = 0
+    /// What it still has to be told, and the message it is in the middle of.
+    pub out: std.bytes.Bytes
+    pub part: std.bytes.Bytes
+    /// Nothing more comes from it.
+    pub hung: bool = false
+    /// When it last was told of something that people did: only then may it take them somewhere.
+    pub asked: Option<u64> = .None
+}
+
+/// One message can be this long, as in a line of its own, and this much can wait for a program that does not read.
+pub const MESSAGE_MOST: u64 = 8 * 1024 * 1024
+/// How long what people did lets a plugin answer by moving things.
+priv const ASKED_NS: u64 = 3_000_000_000
+/// One that ends this often in this time is left alone.
+priv const FAILS_MOST: u64 = 3
+priv const FAILS_NS: u64 = 60_000_000_000
+
+/// Once for each time one ended by itself.
+pub struct Fall { pub id: str, pub at: u64 }
+
+fn State.link(s: State, no: u64) -> Option<u64> { for i in 0..s.links.len() { if s.links[i].no == no { return .Some(i) } }; .None }
+pub fn State.link_of(s: State, id: str) -> Option<u64> { for i in 0..s.links.len() { if s.links[i].id == id { return .Some(i) } }; .None }
+pub fn State.plugin(s: State, id: str) -> Option<u64> { for i in 0..s.plugins.len() { if s.plugins[i].id == id { return .Some(i) } }; .None }
+
+/// Makes sure the program of a plugin runs. Without one, or after it failed too often, there is none.
+fn State.wake_plugin(mut s: State, id: str) -> Option<u64> {
+    if s.link_of(id) is .Some(i) { return .Some(i) }
+    let .Some(p) = s.plugin(id) else { return .None }
+    // Nothing of anyone else is among them before people agreed to it, see `roster.blood`.
+    if s.plugins[p].program.is_empty() || s.fell(id) >= FAILS_MOST { return .None }
+    s.link_no += 1
+    s.links.push(Link { no: s.link_no, id: id.clone(), out: std.bytes.Bytes.new(), part: std.bytes.Bytes.new() })
+    s.todo.push(.LinkOpen { no: s.link_no })
+    let i = s.links.len() - 1
+    s.tell_link(i, "hello", std.json.encode(Hello { api: API, context: s.context(), options: if s.plugin(id) is .Some(p) { s.options_of(s.plugins[p]) } else { [] } }))
+    .Some(i)
+}
+priv fn State.fell(s: State, id: str) -> u64 {
+    let n: u64 = 0
+    for f in s.falls { if f.id == id && s.pane.now - std.num.min<u64>(f.at, s.pane.now) < FAILS_NS { n += 1 } }
+    n
+}
+
+/// Tells one something. `asked` when it comes from what a person did.
+fn State.tell_plugin(mut s: State, id: str, what: str, params: str, asked: bool) {
+    let .Some(i) = s.wake_plugin(id) else { return }
+    if asked { s.links[i].asked = .Some(s.pane.now) }
+    s.tell_link(i, what, params)
+}
+fn State.tell_link(mut s: State, i: u64, what: str, params: str) {
+    let line = std.bytes.Bytes.new()
+    let made = try jsonrpc.encode_notification_raw_into(what, .Some(params.clone()), mut line)
+    if made is .Ok(_) { s.send_link(i, line.view_of()) }
+}
+fn State.send_link(mut s: State, i: u64, line: [u8]) {
+    if s.links[i].hung || s.links[i].out.len() + line.len() > MESSAGE_MOST { return }
+    s.links[i].out.push_bytes(line)
+    s.links[i].out.push_byte('\n')
+}
+/// People did something it was told of, just now.
+pub fn State.was_asked(s: State, i: u64) -> bool { if s.links[i].asked is .Some(at) { s.pane.now - std.num.min<u64>(at, s.pane.now) <= ASKED_NS } else { false } }
+
+/// It runs. `false` when nobody wants it any more.
+pub fn State.link_opened(mut s: State, no: u64, pid: i32, fd: i32) -> bool {
+    let .Some(i) = s.link(no) else { return false }
+    s.links[i].fd = fd
+    s.links[i].pid = pid
+    true
+}
+/// It could not start, or it ended by itself.
+pub fn State.link_fell(mut s: State, no: u64) {
+    let .Some(i) = s.link(no) else { return }
+    let id = s.links[i].id.clone()
+    if s.links[i].fd >= 0 { s.pane.spent.push(s.links[i].fd) }
+    let _ = try s.links.remove(i)
+    s.asides.retain { a => a.plugin != id }
+    s.wishes.retain { w => w.plugin != id }
+    s.drop_pages(id)
+    s.drop_changes(id)
+    s.falls.push(Fall { id: id.clone(), at: s.pane.now })
+    if s.fell(id) == FAILS_MOST { if s.plugin(id) is .Some(p) { say(mut s, "${s.plugins[p].name} ${tr(s.lang, .PluginFell)}", false) } }
+}
+
+/// What came from it, in pieces of any length. `false` when it says too much at once.
+pub fn State.link_heard(mut s: State, no: u64, bytes: [u8]) -> bool {
+    let from: u64 = 0
+    for at in 0..bytes.len() {
+        if bytes[at] != '\n' { continue }
+        let .Some(i) = s.link(no) else { return true }
+        s.links[i].part.push_bytes(bytes[from..at])
+        from = at + 1
+        let line = std.mem.replace(mut s.links[i].part, std.bytes.Bytes.new())
+        if line.len() > MESSAGE_MOST { return false }
+        if !line.is_empty() { s.called(no, line.view_of()) }
+    }
+    let .Some(i) = s.link(no) else { return true }
+    s.links[i].part.push_bytes(bytes[from..])
+    s.links[i].part.len() <= MESSAGE_MOST
+}
+/// Of what waits, this much went.
+pub fn Link.told(mut l: Link, n: u64) {
+    let left = std.bytes.Bytes.new()
+    if n < l.out.len() { left.push_bytes(l.out.view_of()[n..]) }
+    l.out = move left
+}

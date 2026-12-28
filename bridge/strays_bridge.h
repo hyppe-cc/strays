@@ -26,6 +26,17 @@ enum {
     STRAYS_EV_NUMBER = 19,       // Control and a number: a = window, b = the number, from 1 to 9
     STRAYS_EV_EMOJI = 17,        // chosen in strays_emoji_pick: payload = the emoji, or nothing for none
     STRAYS_EV_MENU = 20,         // a menu closed: a = window, b = its number << 32 | the place of the choice, from 1, or 0 for none
+    STRAYS_EV_TTY = 21,          // a terminal opened: a = the number it was asked for with, b = process << 32 | descriptor, or 0 and payload = why not
+    STRAYS_EV_TTY_END = 22,      // its process ended: a = process, b = status as in a shell, or 0xffffffff when nobody knows
+    STRAYS_EV_TTY_DIR = 24,      // its shell went to another folder: a = process, payload = path without links
+    STRAYS_EV_LINK = 25,         // the same as STRAYS_EV_TTY, for strays_link_open
+    STRAYS_EV_PLUGINS = 23,      // b = how many texts come before the facts, payload = folder name and plugin.json of each, ours first with a / before their names,
+                                 // and then folder name, print, Git address and commit of the others, all separated by NUL
+    STRAYS_EV_PLUGIN_CAME = 26,  // a = the number of the call, payload = where it waits, plugin.json, print, commit and why not, separated by NUL
+    STRAYS_EV_PLUGIN_DONE = 27,  // payload = why not, or nothing
+    STRAYS_EV_ASKED = 29,        // `stray` in a terminal: a = the number for the answer, b = process, payload = word, path and line, separated by NUL
+    STRAYS_EV_NEAR = 30,         // a file in the hand: a = 1 at the left edge or over the sidebar, 0 away from it
+    STRAYS_EV_SETTINGS = 28,     // chosen in the app menu
     STRAYS_EV_THEME = 18,        // changed in strays_theme_edit: payload = the theme as text, or nothing for none
 };
 
@@ -51,11 +62,12 @@ enum {
 
 enum {
     STRAYS_BAR_SEARCH = 1,
-    STRAYS_BAR_LAYOUT = 2,  // 0 = grid, 1 = list
+    STRAYS_BAR_VIEW = 2,    // which of the parts given to strays_bar_parts
     STRAYS_BAR_SIZE = 3,    // 0 to 65536
     STRAYS_BAR_SORT = 4,    // which of the names given to strays_bar_make
     STRAYS_BAR_SELECT = 5,  // 1 = start selecting, 0 = done
     STRAYS_BAR_MEDIA = 6,   // 1 = only photos, video and sound
+    STRAYS_BAR_ITEM = 7,    // which button of a plugin
 };
 
 enum {
@@ -92,6 +104,10 @@ int32_t  strays_track_clicks(uint64_t host);  // report right-clicks in this win
 // The letters: "." a command, "!" a greyed one, "+" a checked one, "-" a line, ">" one with more beside it, which lasts until "<".
 // With `w` it points at that rectangle; without, it opens at (x, y). The choice comes as STRAYS_EV_MENU. Answers its number.
 uint64_t strays_menu(uint64_t host, const uint8_t *items, uint64_t len, float x, float y, float w, float h, uint32_t roomy);
+// Rectangles of the main window, each as x, y, width and height from its top left. Only from the first are files dragged. In the others the app
+// has its own use for a drag, so there it does not move the window either. Asked at the press: later the panels may lie elsewhere.
+void     strays_drag_places(const float *spans, uint64_t len);
+void     strays_pages_dim(uint32_t on);  // the text and the PDF let through what lights up under them
 int32_t  strays_drag(uint64_t host, const uint8_t *paths, uint64_t len);
 // Places of the window that accept files: left, top, width and height of each. `len` counts numbers.
 void     strays_drop_rows(uint64_t host, const float *spans, uint64_t len, uint64_t plain);  // the rows after the first `plain` only take folders
@@ -99,8 +115,11 @@ void     strays_drop_rows(uint64_t host, const float *spans, uint64_t len, uint6
 // The bar: search, grid or list, size and sort. `labels`: search, grid, list, size, "sort by", "select", "done", "media only" and what that does, then the name of each order.
 // `media`: 0 = all files, 1 = only photos, video and sound, 2 = greyed.
 // The search starts `left` points from the left edge, the rest ends `right` points from the right one, centred on `mid`.
+void     strays_bar_room(float left, float room);  // where it starts, and what the panels at its right take from it
+void     strays_bar_parts(const uint8_t *views, uint64_t views_len, const uint8_t *items, uint64_t items_len);  // the switch and the buttons of plugins: icon, 0x1f and name of each, separated by NUL. A button starts with + when it is lit, else with .
+void     strays_cover(float to);  // a floating sidebar lies over everything up to here
 void     strays_bar_make(uint64_t host, const uint8_t *labels, uint64_t len, float left, float right, float mid);
-void     strays_bar_set(uint32_t shown, uint32_t list, uint32_t selecting, uint32_t media, float size, uint32_t sort, const uint8_t *text, uint64_t len);
+void     strays_bar_set(uint32_t has, uint32_t view, uint32_t selecting, uint32_t media, float size, uint32_t sort, const uint8_t *text, uint64_t len);
 void     strays_bar_focus(void);  // type in the search
 
 // A new `stamp` means that the file changed. `keys` gives it the keyboard. -1 = not a PDF
@@ -115,6 +134,17 @@ void     strays_reader_text(const uint8_t *path, uint64_t path_len, const uint8_
                             const uint8_t *note, uint64_t note_len, uint32_t look, uint32_t keep);
 void     strays_reader_place(uint64_t host, float x, float y, float w, float h);  // shows it
 void     strays_reader_hide(uint32_t softly);
+// The code that plugins show, at the right (0) or at the bottom (1), and which page it is of, so each keeps its place. `lines`: from
+// which line, how many, and 1 = new or 2 = gone. `inks`: words, numbers, the grounds and the signs of new lines and of those that are gone, lines, boxes, links.
+// `look` as in the reader: formatted there are no numbers, and `path` says where its pictures lie.
+void     strays_code_text(uint32_t which, uint64_t page, const uint8_t *path, uint64_t path_len, const uint8_t *text, uint64_t len, const uint32_t *runs, uint64_t n, const uint32_t *lines, uint64_t line_n,
+                          const uint32_t *inks, uint64_t ink_count, const uint8_t *note, uint64_t note_len, uint32_t look);
+void     strays_code_line(uint32_t which, uint32_t line);  // by its number, from 1
+void     strays_code_place(uint32_t which, uint64_t host, float x, float y, float w, float h, uint32_t softly);  // shows it
+void     strays_code_hide(uint32_t which, uint32_t softly);
+uint32_t strays_code_state(uint32_t which, uint32_t *top);  // for test runs: how many lines, and which one is at the top
+void     strays_leaves(uint32_t side, uint32_t on, float x, float y);  // a panel slides out, and is that far now: what is on it goes along instead of fading
+void     strays_bar_thin(uint32_t on, float x, float top, float w);  // over thin files there is only the search, here
 uint64_t strays_reader_state(float *scroll);  // for test runs: how much text shows, and how far it was scrolled
 
 // 1 = the person chose `ok`.
@@ -179,6 +209,7 @@ int32_t  strays_drop_folder(const uint8_t *path, uint64_t len);  // 0 = removed;
 int32_t  strays_erase(const uint8_t *path, uint64_t len, uint32_t folders);  // for good. A folder only when `folders` is 1. 0 = gone
 uint64_t strays_trash(const uint8_t *path, uint64_t len, uint8_t *out, uint64_t cap);  // length of the new path, 0 = failed
 
+uint64_t strays_resources(uint8_t *out, uint64_t cap);  // where the files that come with the app are
 uint64_t strays_home(uint8_t *out, uint64_t cap);     // the real home folder, also inside the sandbox
 uint64_t strays_support(uint8_t *out, uint64_t cap);  // where the app keeps its own data
 uint32_t strays_sandboxed(void);
@@ -193,3 +224,30 @@ uint64_t strays_mac_name(uint8_t *out, uint64_t cap);  // as in System Settings
 uint64_t strays_language(uint8_t *out, uint64_t cap);  // "en", "es", ...
 int64_t  strays_now(void);  // nanoseconds since 1970
 int32_t  strays_zone(uint32_t i, int64_t *from, int64_t *offset);  // the i-th change of local time; 0 = no more
+
+// Terminals, see strays_tty.m. The shells run in a helper outside the sandbox, which only the download has.
+uint32_t strays_tty_there(void);  // 1 = this app has the helper
+void     strays_plugins(void);  // answers with STRAYS_EV_PLUGINS, now and whenever the app comes to the front
+void     strays_plugins_ask(void);  // the same once more
+// For Settings, see helper/strays_terminal.m. The first answers with STRAYS_EV_PLUGIN_CAME, the other two with STRAYS_EV_PLUGIN_DONE.
+void     strays_plugin_fetch(uint64_t no, const uint8_t *from, uint64_t from_len, uint32_t git);
+void     strays_plugin_settle(const uint8_t *waiting, uint64_t waiting_len, const uint8_t *plugin, uint64_t plugin_len, const uint8_t *print, uint64_t print_len, uint32_t keep);
+void     strays_plugin_drop(const uint8_t *plugin, uint64_t len);
+void     strays_plugin_show(const uint8_t *plugin, uint64_t len, uint32_t own, uint32_t log);  // in Finder, or what it wrote
+void     strays_window_tone(uint64_t host, uint32_t light);  // the look of a window without a shell of its own
+void     strays_settings_item(const uint8_t *title, uint64_t len);  // in the app menu, with Command-,. Posts STRAYS_EV_SETTINGS
+// Starts the shell in `dir`, or `run` in that shell. `env` has names and values, one after the other, separated by NUL. Answers with STRAYS_EV_TTY.
+void     strays_tty_open(uint64_t no, const uint8_t *dir, uint64_t dir_len, const uint8_t *run, uint64_t run_len, const uint8_t *env, uint64_t env_len,
+                         uint32_t rows, uint32_t cols);
+// Starts the program of a plugin, which is read, written, ended and closed as a terminal is.
+void     strays_link_open(uint64_t no, const uint8_t *plugin, uint64_t plugin_len, const uint8_t *program, uint64_t program_len, uint32_t own,
+                          const uint8_t *print, uint64_t print_len);  // `print`: of the files that people agreed to
+int64_t  strays_tty_read(int32_t fd, uint8_t *out, uint64_t cap);  // how many bytes, 0 = nothing now, -1 = it is over
+int64_t  strays_tty_write(int32_t fd, const uint8_t *bytes, uint64_t len);  // how many went, -1 = it is over
+void     strays_tty_size(int32_t fd, uint32_t rows, uint32_t cols, uint32_t width, uint32_t height);
+uint32_t strays_tty_busy(int32_t fd);  // 1 = a program runs in it. A shell that waits for a command is none
+void     strays_tty_answer(uint64_t no, uint32_t fine, const uint8_t *text, uint64_t len);  // to STRAYS_EV_ASKED
+void     strays_tty_look(int32_t pid);  // asks where its shell is. STRAYS_EV_TTY_DIR comes only if it moved
+void     strays_tty_end(int32_t pid);  // hangs up
+void     strays_tty_close(int32_t fd);
+void     strays_tty_words(const uint8_t *words, uint64_t len);  // the question before quitting while one is busy: title, info, quit, cancel
