@@ -1,6 +1,6 @@
 Package {
     name: "strays"
-    version: "2.0.1"
+    version: "2.1.0"
     entry: "strays.main"
     toolchain: "0.0.23"
     deps: [

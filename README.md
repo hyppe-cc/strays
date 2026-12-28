@@ -8,7 +8,9 @@ Files end up everywhere. Strays shows what is in Downloads, Desktop, Documents, 
 - **Spaces:** one for work, one for you, each with its own folders and theme.
 - **Live folders:** a small panel over the Dock shows each file that arrives, with Open and AirDrop. Or let Strays open it, copy it or move it for you.
 - **Put in order:** select several files, then move them, put them in a new folder, send them by AirDrop or move them to the Trash. Undo brings them back.
-- **Private:** Strays reads only the folders you allow. Nothing leaves your Mac: no account, no analytics, no connections.
+- **Groups:** drop a row of the sidebar on another to group them, and give the group a name and an icon.
+- **Work in projects:** code, Git changes, `.env` files and terminals beside your files, made by [plugins](#plugins).
+- **Private:** Strays reads only the folders you allow and sends nothing: no account, no analytics. It connects only to add or update a plugin from a Git address you give it. Terminals and plugins are programs of their own, and can do what any program can.
 
 ## Install
 
@@ -36,6 +38,20 @@ open with Visual Studio Code
 ```
 
 `ignore` beats `include`, and `include` beats the project. `*`, `?` and `[...]` match folder names. Edits apply at once.
+
+## Plugins
+
+These come with Strays. Each can be turned off in Settings (Command-,).
+
+- **Code:** opens code and Markdown large beside the files, with line numbers, search and what changed since the last commit.
+- **Source Control:** the branch and what changed, in place of the files.
+- **Environment:** opens `.env` files as a list of keys and values, to search, add, edit and remove. The rest of the file stays as you wrote it.
+- **Terminal:** shells in tabs beside or under the files, with your own tools.
+- **Claude:** Claude Code in a terminal, if you have it installed.
+
+You can add more from a folder or a Git address. Strays shows what a plugin runs and what it may do, and nothing of it starts before you agree. It asks again when its files change.
+
+A plugin is a folder with a `plugin.json`: a command for the terminal, or a program in any language. [How to make one](docs/PLUGINS.md).
 
 ## AI skill: let your agent write `.strays`
 

@@ -7,7 +7,7 @@
 #   BIN=path SIGN=0 …                 only makes the bundle, around a program that is there already (tools/release.sh)
 set -euo pipefail
 cd "$(dirname "$0")/.."
-VERSION="${VERSION:-2.0.1}"
+VERSION="${VERSION:-2.1.0}"
 BUILD="${BUILD:-1}"
 BUNDLE_ID="${BUNDLE_ID:-sh.hyppe.strays.blood.dev}"
 SANDBOX="${SANDBOX:-1}"
