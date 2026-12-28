@@ -99,6 +99,10 @@ Planned: `cleanup/` in phase 2.
 The helper is built by `tools/build-app.sh` and signed before the app; `store` leaves it out and stops if it finds it.
 So the program people get has no scripts, no made-up mouse events and no `STRAYS_` switches, and the script stops if it finds any.
 
+The source goes to `main` of `hyppe-cc/strays`: admins may push it directly, everyone else and GitHub apps need a pull request. Make the tag `v…` last,
+on the commit that is on `main`, because it cannot be moved afterwards. The cask is still pushed straight to `hyppe-cc/homebrew-tap`. See D-192.
+See D-193 for where the history before 2026-12-28 is.
+
 ## Coming from 1.3
 
 1.3 has the same bundle ID, so 2.0 opens in its container. On the first launch, while there is no `settings.json`, it reads the pinned

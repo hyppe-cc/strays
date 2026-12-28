@@ -163,6 +163,7 @@ The owner's changes after using the app. In the order they are built:
 | Publish: source code | R-50 | done 2026-12-26: the code of 2.0.0 is on GitHub, without `ref/`, see D-124. MIT license, see D-131 |
 | Publish: source code with the plugins | R-50 | done 2026-12-28: panels, terminals, the API and `plugins/` are on `main` in `hyppe-cc/strays`, without `ref/`, see D-124 |
 | Publish: 2.1.0 with panels, terminals and plugins | R-50, R-163 | done 2026-12-28: build 8, from `d3139f7`, on GitHub and Homebrew, Apple silicon only. The README there has the plugins |
+| Rules on GitHub for branches, pull requests, release tags and secrets | R-50 | done 2026-12-28: read back from GitHub as active, see D-192. No pull request has gone through them yet |
 | Publish: website, App Store | R-50 | todo, with the owner's word. The website still describes 1.3 |
 
 ## Phase 2: cleanup
