@@ -1,24 +1,31 @@
 /// Shows what changed in the repository of the project on screen, and tells Strays, which colours the names of those files
-/// and lets others know how a file was. It only looks: nothing it does changes a repository.
+/// and lets others know how a file was. It commits, stages, reverts and deletes only when people press that, see `act.blood`.
 namespace strays_source
 
 @derive(std.Json) priv struct Context { project: str = "", language: str = "en" }
 @derive(std.Json) priv struct Hello { context: Context }
 @derive(std.Json) priv struct PageRef { id: str }
 @derive(std.Json) priv struct RowRef { page: str, row: str }
+@derive(std.Json) priv struct RowAct { row: str, act: str }
+@derive(std.Json) priv struct Send { text: str, act: str = "" }
+@derive(std.Json) priv struct Sent { wrong: str }
+@derive(std.Json) priv struct Message { text: str }
 @derive(std.Json) priv struct PathRef { path: str }
 @derive(std.Json) priv struct PageOpen { id: str, title: str, path: str = "", side: str = "", size: f64 = 0.0, files: str = "" }
 @derive(std.Json) priv struct Before { changed: bool, text: Option<str> = .None }
 @derive(std.Json) priv struct Changed { path: str, mark: str, tone: str }
 @derive(std.Json) priv struct ChangesSet { project: str, files: Vec<Changed> }
 @derive(std.Json) priv struct TreeSet { id: str, tree: Tree }
-@derive(std.Json) struct Tree { title: str, note: str, rows: Vec<Row> }
-@derive(std.Json) struct Row { id: str, title: str, note: str = "", head: bool = false, path: str = "", mark: str = "", tone: str = "", plus: u64 = 0, minus: u64 = 0 }
+@derive(std.Json) struct Tree { title: str, note: str, acts: Vec<Act> = [], top: Vec<str> = [], compose: Option<Compose> = .None, rows: Vec<Row> }
+@derive(std.Json) struct Act { id: str, title: str, icon: str, ask: str = "", why: str = "" }
+@derive(std.Json) struct Compose { hint: str, send: str, off: bool, more: Vec<str>, fill: str }
+@derive(std.Json) struct Row { id: str, title: str, note: str = "", acts: Vec<str> = [], head: bool = false, path: str = "", mark: str = "", tone: str = "", plus: u64 = 0, minus: u64 = 0 }
 @derive(std.Json) priv struct CodeSet { id: str, code: Gone }
 @derive(std.Json) priv struct Gone { text: str, note: str }
 
 /// The project on screen, what changed in it, and the projects whose page is open.
-priv struct Desk { project: str = "", spanish: bool = false, now: Option<Look> = .None, open: Vec<str> = [] }
+/// `tools` is there when something can be changed, and `fill` a message that goes back into the field.
+priv struct Desk { project: str = "", spanish: bool = false, now: Option<Look> = .None, open: Vec<str> = [], tools: Option<Tools> = .None, fill: str = "" }
 
 /// Nobody goes through more rows. Strays takes no more changes than that.
 priv const ROWS_MOST: u64 = 2_000
@@ -27,12 +34,12 @@ priv const CHANGES_MOST: u64 = 20_000
 pub fn main() fails { std.sys.IoError, jsonrpc.Error } {
     provide { std.sys.Host } {
         let strays = strays_kit.Strays.new()
-        let desk = Desk {}
+        let desk = Desk { tools: Tools.find() }
         while strays.next()? is .Some(said) { hear(strays, mut desk, said)? }
     }
 }
 
-priv fn hear(strays: strays_kit.Strays, mut d: Desk, said: strays_kit.Said) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, jsonrpc.Error } {
+priv fn hear(strays: strays_kit.Strays, mut d: Desk, said: strays_kit.Said) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, jsonrpc.Error } {
     if said.what == "hello" || said.what == "context.changed" {
         let c = Context {}
         if said.what == "hello" { let read = try said.read<Hello>(); if read is .Ok(h) { c = h.context.clone() } } else { let read = try said.read<Context>(); if read is .Ok(x) { c = x.clone() } }
@@ -54,6 +61,16 @@ priv fn hear(strays: strays_kit.Strays, mut d: Desk, said: strays_kit.Said) need
     } else if said.what == "row.opened" {
         let read = try said.read<RowRef>()
         if read is .Ok(r) { open_row(strays, d, r.row)? }
+    } else if said.what == "row.act" {
+        let read = try said.read<RowAct>()
+        if read is .Ok(r) { do_act(strays, mut d, r.row, r.act)? }
+    } else if said.what == "page.send" {
+        let read = try said.read<Send>()
+        let .Ok(p) = read else { strays.answer(said, Sent { wrong: "?" })?; return }
+        let .Some(tools) = d.tools else { strays.answer(said, Sent { wrong: d.say("Git is not installed", "Git no está instalado") })?; return }
+        let done = try commit(tools, d.project, p.text, p.act == "amend", d.spanish)
+        strays.answer(said, Sent { wrong: if done is .Err(e) { e.why.clone() } else { "" } })?
+        again(strays, mut d)?
     } else if said.what == "changes.before" {
         let read = try said.read<PathRef>()
         let .Ok(p) = read else { strays.answer(said, Before { changed: false })?; return }
@@ -62,6 +79,22 @@ priv fn hear(strays: strays_kit.Strays, mut d: Desk, said: strays_kit.Said) need
 }
 priv fn page_of(project: str) -> str { "changes:$project" }
 priv fn Desk.say(d: Desk, en: str, es: str) -> str { if d.spanish { es.clone() } else { en.clone() } }
+
+/// What people chose for a row, or over all of them.
+priv fn do_act(strays: strays_kit.Strays, mut d: Desk, row: str, what: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, jsonrpc.Error } {
+    if what == "refresh" { again(strays, mut d)?; return }
+    let .Some(tools) = d.tools else { return }
+    if what == "undo" {
+        let done = try uncommit(tools, d.project, d.spanish)
+        match done { .Ok(text) => { d.fill = text.clone() }, .Err(e) => strays.tell("message.show", Message { text: e.why.clone() })? }
+        again(strays, mut d)?
+        d.fill = ""
+        return
+    }
+    let done = try act(tools, d.project, row, what, d.spanish)
+    if done is .Err(e) { strays.tell("message.show", Message { text: e.why.clone() })? }
+    again(strays, mut d)?
+}
 
 /// Looks again, and says what it found.
 priv fn again(strays: strays_kit.Strays, mut d: Desk) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, jsonrpc.Error } {
@@ -81,10 +114,58 @@ priv fn again(strays: strays_kit.Strays, mut d: Desk) needs { std.sys.Fs, std.sy
     if d.open.contains(d.project) { show(strays, d)? }
 }
 priv fn show(strays: strays_kit.Strays, d: Desk) needs { std.sys.Stdio } fails { std.sys.IoError, jsonrpc.Error } {
-    strays.tell("page.set", TreeSet { id: page_of(d.project), tree: tree_of(d.now, d.spanish) })?
+    strays.tell("page.set", TreeSet { id: page_of(d.project), tree: tree_of(d.now, d.spanish, d.tools.is_some(), d.fill) })?
 }
 
-fn tree_of(now: Option<Look>, spanish: bool) -> Tree {
+/// What can be done, in the words of people. `whole` and `new` are how many files are changed and new.
+priv fn acts_of(d: Desk, whole: u64, new: u64) -> Vec<Act> {
+    let revert = d.say("Revert $whole files?", "¿Revertir $whole archivos?")
+    if whole == 1 { revert = d.say("Revert 1 file?", "¿Revertir 1 archivo?") }
+    let drop = d.say("Delete $new new files?", "¿Eliminar $new archivos nuevos?")
+    if new == 1 { drop = d.say("Delete 1 new file?", "¿Eliminar 1 archivo nuevo?") }
+    [
+        Act { id: "refresh", title: d.say("Refresh", "Actualizar"), icon: "arrow.clockwise" }
+        Act { id: "undo", title: d.say("Undo Last Commit…", "Deshacer el último commit…"), icon: "clock.arrow.circlepath", ask: d.say("Undo the last commit?", "¿Deshacer el último commit?")
+            why: d.say("What was in it stays, staged, and its message goes back into the field. If you pushed it already, it is still on the server.", "Lo que tenía se queda preparado, y su mensaje vuelve al campo. Si ya lo subiste, sigue en el servidor.") }
+        Act { id: "amend", title: d.say("Amend Last Commit…", "Corregir el último commit…"), icon: "pencil", ask: d.say("Change the last commit?", "¿Cambiar el último commit?")
+            why: d.say("It gets what is staged, and the message you wrote, if any. If you pushed it already, the next push has to be forced.", "Recibe lo que está preparado, y el mensaje que escribiste, si hay. Si ya lo subiste, el próximo push tiene que ser forzado.") }
+        Act { id: "stage", title: d.say("Stage", "Preparar"), icon: "plus" }
+        Act { id: "unstage", title: d.say("Unstage", "Quitar de preparados"), icon: "minus" }
+        Act { id: "revert", title: d.say("Revert…", "Revertir…"), icon: "arrow.uturn.backward", ask: d.say("Revert “{}”?", "¿Revertir “{}”?")
+            why: d.say("It goes back to how it was staged or committed. The file as it is now goes to the Trash.", "Vuelve a como estaba preparado o en el commit. El archivo como está ahora va a la papelera.") }
+        Act { id: "revert-all", title: d.say("Revert All…", "Revertir todo…"), icon: "arrow.uturn.backward", ask: revert
+            why: d.say("They go back to how they were staged or committed. The files as they are now go to the Trash.", "Vuelven a como estaban preparados o en el commit. Los archivos como están ahora van a la papelera.") }
+        Act { id: "restore", title: d.say("Restore", "Recuperar"), icon: "arrow.uturn.backward" }
+        Act { id: "trash", title: d.say("Delete…", "Eliminar…"), icon: "trash", ask: d.say("Delete “{}”?", "¿Eliminar “{}”?"), why: d.say("It goes to the Trash.", "Va a la papelera.") }
+        Act { id: "trash-all", title: d.say("Delete All…", "Eliminar todo…"), icon: "trash", ask: drop, why: d.say("They go to the Trash.", "Van a la papelera.") }
+        Act { id: "resolve", title: d.say("Mark as Resolved…", "Marcar como resuelto…"), icon: "checkmark", ask: d.say("Is “{}” resolved?", "¿Está resuelto “{}”?")
+            why: d.say("It is staged as it is now, also when marks of the conflict are left in it.", "Se prepara como está ahora, aunque queden marcas del conflicto.") }
+    ]
+}
+/// Which of them a row has, and which the name over its part.
+priv fn row_acts(i: Item) -> Vec<str> {
+    match i.part {
+        .Clash => ["resolve"]
+        .Staged => ["unstage"]
+        .Changed => if i.mark == "D" { ["restore", "stage"] } else if i.mark == "A" { ["trash", "stage"] } else { ["revert", "stage", "trash"] }
+        .New => ["trash", "stage"]
+    }
+}
+priv fn part_acts(p: Part) -> Vec<str> { match p { .Clash => [], .Staged => ["unstage"], .Changed => ["revert-all", "stage"], .New => ["trash-all", "stage"] } }
+priv fn count_of(l: Look, p: Part) -> u64 { let n: u64 = 0; for i in l.items { if i.part == p { n += 1 } }; n }
+
+/// The field for the message, and its button. With nothing staged a commit takes everything, and the button says so.
+priv fn compose_of(d: Desk, l: Look, fill: str) -> Compose {
+    let first = l.branch.is_empty()
+    Compose {
+        hint: if first { d.say("Message (⌘↩ to commit)", "Mensaje (⌘↩ para el commit)") } else { d.say("Message (⌘↩ to commit on “${l.branch}”)", "Mensaje (⌘↩ para el commit en “${l.branch}”)") }
+        send: if count_of(l, .Staged) == 0 && !l.items.is_empty() { d.say("Commit All", "Commit de todo") } else { "Commit" }
+        off: count_of(l, .Clash) > 0 || (l.items.is_empty() && !l.merging), more: if first { [] } else { ["amend"] }, fill: fill.clone()
+    }
+}
+
+/// `writes` says that there is a git to change things with. Else people can only look.
+fn tree_of(now: Option<Look>, spanish: bool, writes: bool = false, fill: str = "") -> Tree {
     let d = Desk { spanish }
     let .Some(l) = now else { return Tree { title: d.say("No repository here", "Aquí no hay un repositorio"), note: "", rows: [] } }
     let n: u64 = 0
@@ -94,22 +175,27 @@ fn tree_of(now: Option<Look>, spanish: bool) -> Tree {
         note: if n == 0 { d.say("Nothing changed", "Sin cambios") } else if n == 1 { d.say("1 file changed", "1 archivo cambió") } else { d.say("$n files changed", "$n archivos cambiaron") }
         rows: []
     }
-    let parts: Vec<(Part, str, str)> = [(.Clash, d.say("Conflicts", "Conflictos"), "clash"), (.Staged, d.say("Staged", "Preparados"), "staged"), (.Changed, d.say("Changed", "Cambiados"), "changed"), (.New, d.say("New", "Nuevos"), "new")]
-    for (part, title, key) in parts {
+    if writes {
+        t.acts = acts_of(d, count_of(l, .Changed), count_of(l, .New))
+        t.top = if l.branch.is_empty() { ["refresh"] } else { ["undo", "refresh"] }
+        t.compose = .Some(compose_of(d, l, fill))
+    }
+    let parts: Vec<(Part, str)> = [(.Clash, d.say("Conflicts", "Conflictos")), (.Staged, d.say("Staged", "Preparados")), (.Changed, d.say("Changed", "Cambiados")), (.New, d.say("New", "Nuevos"))]
+    for (part, title) in parts {
+        let key = part_key(part)
         let of: Vec<u64> = []
-        for i in 0..l.items.len() { if same_part(l.items[i].part, part) { of.push(i) } }
+        for i in 0..l.items.len() { if l.items[i].part == part { of.push(i) } }
         if of.is_empty() { continue }
-        t.rows.push(Row { id: key.clone(), title: title.clone(), note: "${of.len()}", head: true })
+        t.rows.push(Row { id: key.clone(), title: title.clone(), note: "${of.len()}", head: true, acts: if writes { part_acts(part) } else { [] } })
         for i in of {
             if t.rows.len() >= ROWS_MOST { break }
             let name = l.items[i].name
             let dir = std.path.parent(name) ?? ""
-            t.rows.push(Row { id: "$key:${l.items[i].path}", title: std.path.file_name(name) ?? name.clone(), note: if dir == "." { "" } else { dir }, path: l.items[i].path.clone(), mark: l.items[i].mark.clone(), tone: l.items[i].tone.clone(), plus: l.items[i].plus, minus: l.items[i].minus })
+            t.rows.push(Row { id: "$key:${l.items[i].path}", title: std.path.file_name(name) ?? name.clone(), note: if dir == "." { "" } else { dir }, acts: if writes { row_acts(l.items[i]) } else { [] }, path: l.items[i].path.clone(), mark: l.items[i].mark.clone(), tone: l.items[i].tone.clone(), plus: l.items[i].plus, minus: l.items[i].minus })
         }
     }
     t
 }
-priv fn same_part(a: Part, b: Part) -> bool { match a { .Clash => b is .Clash, .Staged => b is .Staged, .Changed => b is .Changed, .New => b is .New } }
 
 /// Opens it as a click on the file does. Of one that is gone there is nothing to send, so its page only says that.
 priv fn open_row(strays: strays_kit.Strays, d: Desk, row: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, jsonrpc.Error } {

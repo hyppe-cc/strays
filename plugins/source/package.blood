@@ -1,4 +1,4 @@
-/// Says what changed in a repository. It reads the files of git itself and can write nothing.
+/// Says what changed in a repository, which it reads by itself, and has the real git commit, stage and revert when people ask.
 Package {
     name: "strays_source"
     entry: "strays_source.main"

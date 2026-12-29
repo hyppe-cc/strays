@@ -164,3 +164,171 @@ test "without a repository there is nothing to say" {
         assert tree_of(.None, false).rows.is_empty()
     }
 }
+
+// ---- What changes a repository ------------------------------------------------------------
+
+/// The real git with a Trash of the test, which takes files as the one of macOS does.
+priv fn tools_in(t: str) -> Tools needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let bin = std.path.join(t, "trash.sh")
+    std.sys.Fs.make_dir_all(std.path.join(t, "Trash"))?
+    std.sys.write_text(bin, "#!/bin/sh\n[ \"$$1\" = -s ] && shift\nfor f in \"$$@\"; do /bin/mv \"$$f\" '$t/Trash/' || exit 1; done\n")?
+    let c = std.sys.command("/bin/chmod")
+    c.args = ["755", bin.clone()]
+    let _ = std.sys.Process.run(c)?
+    Tools { git: (Tools.find() ?? Tools { git: "/usr/bin/git" }).git, trash: bin }
+}
+/// Its settings lie in the repository, as the commits here are made with those of whoever uses the Mac.
+priv fn repo_in(t: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let dir = std.path.join(t, "repo")
+    std.sys.Fs.make_dir_all(dir)?
+    let _ = git_in(dir, "init -q")?
+    for set in ["user.name Test", "user.email test@example.com", "commit.gpgsign false", "core.hooksPath .hooks"] { let _ = git_in(dir, "config $set")? }
+    dir
+}
+priv fn state_of(dir: str) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } { theirs(dir)? }
+priv fn why_of(r: Result<(), Refused>) -> str { if r is .Err(e) { e.why.clone() } else { "" } }
+
+test "staging, taking back and deleting do what the row says, and what would be lost is in the Trash" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("strays-source")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let (dir, tools) = (repo_in(t.path())?, tools_in(t.path())?)
+        start(dir)?
+        put(dir, "a.txt", "mine\n")?
+        put(dir, "*.txt", "a star\n")?
+        put(dir, "-n.txt", "new\n")?
+        std.sys.Fs.remove(std.path.join(dir, "gone.txt"))?
+        // Only that name, not all it could stand for.
+        act(tools, dir, "new:$dir/*.txt", "stage", false)?
+        assert state_of(dir)? == [" D gone.txt", " M a.txt", "?? -n.txt", "A  *.txt"]
+        act(tools, dir, "staged:$dir/*.txt", "unstage", false)?
+        act(tools, dir, "changed:$dir/a.txt", "revert", false)?
+        assert std.sys.Fs.read_text(std.path.join(dir, "a.txt"))? == "one\ntwo\nthree\n"
+        assert std.sys.Fs.read_text(std.path.join(t.path(), "Trash/a.txt"))? == "mine\n"
+        act(tools, dir, "changed:$dir/gone.txt", "restore", false)?
+        act(tools, dir, "new:$dir/-n.txt", "trash", false)?
+        assert state_of(dir)? == ["?? *.txt"] && std.sys.Fs.read_text(std.path.join(t.path(), "Trash/-n.txt"))? == "new\n"
+        // What is not there any more is left alone.
+        assert why_of(try act(tools, dir, "changed:$dir/a.txt", "revert", false)) == "This changed meanwhile"
+        assert why_of(try act(tools, dir, "new:$dir/*.txt", "revert", false)) == "This changed meanwhile"
+        // A whole part, back to what is staged.
+        put(dir, "a.txt", "staged\n")?
+        act(tools, dir, "changed", "stage", false)?
+        put(dir, "a.txt", "later\n")?
+        put(dir, "b.txt", "later\n")?
+        act(tools, dir, "changed", "revert-all", false)?
+        assert std.sys.Fs.read_text(std.path.join(dir, "a.txt"))? == "staged\n" && std.sys.Fs.read_text(std.path.join(dir, "b.txt"))? == "same\n"
+        act(tools, dir, "new", "trash-all", false)?
+        assert state_of(dir)? == ["M  a.txt"]
+    }
+}
+
+test "nothing is reverted when it cannot go to the Trash, nor a repository inside" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("strays-source")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let (dir, tools) = (repo_in(t.path())?, tools_in(t.path())?)
+        start(dir)?
+        put(dir, "a.txt", "mine\n")?
+        for bad in ["/usr/bin/false", "/usr/bin/true", "/none"] {
+            assert !why_of(try act(Tools { trash: bad.clone(), ..tools.clone() }, dir, "changed:$dir/a.txt", "revert", false)).is_empty()
+            assert std.sys.Fs.read_text(std.path.join(dir, "a.txt"))? == "mine\n"
+        }
+        let inner = std.path.join(dir, "inner")
+        std.sys.Fs.make_dir_all(inner)?
+        start(inner)?
+        put(dir, "z.txt", "1\n")?
+        assert !why_of(try act(tools, dir, "new", "trash-all", false)).is_empty()
+        assert std.sys.Fs.exists(std.path.join(inner, "a.txt"))? && std.sys.Fs.exists(std.path.join(dir, "z.txt"))?
+    }
+}
+
+test "a commit takes what is staged, or everything, and a hook that says no leaves all as it was" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("strays-source")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let (dir, tools) = (repo_in(t.path())?, tools_in(t.path())?)
+        // The first one, with a stage that is taken back before it.
+        put(dir, "first.txt", "1\n")?
+        act(tools, dir, "new", "stage", false)?
+        act(tools, dir, "staged", "unstage", false)?
+        assert state_of(dir)? == ["?? first.txt"]
+        commit(tools, dir, "First\n\nWith a body # and a sign", false, false)?
+        assert git_in(dir, "log -1 --format=%B")?.trim() == "First\n\nWith a body # and a sign" && state_of(dir)?.is_empty()
+        assert why_of(try commit(tools, dir, "Again", false, false)) == "Nothing changed" && why_of(try commit(tools, dir, " \n", false, false)) == "Write a message first"
+        assert (try uncommit(tools, dir, false)).is_err()
+
+        put(dir, "first.txt", "2\n")?
+        put(dir, "second.txt", "2\n")?
+        act(tools, dir, "new", "stage", false)?
+        commit(tools, dir, "Only the second", false, false)?
+        assert state_of(dir)? == [" M first.txt"]
+        put(dir, ".hooks/pre-commit", "#!/bin/sh\necho one\necho 'error: tests failed' >&2\nexit 1\n")?
+        let c = std.sys.command("/bin/chmod")
+        c.args = ["755", std.path.join(dir, ".hooks/pre-commit")]
+        let _ = std.sys.Process.run(c)?
+        assert why_of(try commit(tools, dir, "No", false, false)) == "tests failed"
+        assert state_of(dir)? == [" M first.txt", "?? .hooks/pre-commit"]
+        std.sys.Fs.remove(std.path.join(dir, ".hooks/pre-commit"))?
+
+        // The last one again, with more in it, with another message, and taken back.
+        assert !why_of(try commit(tools, dir, "", true, false)).is_empty()
+        act(tools, dir, "changed", "stage", false)?
+        commit(tools, dir, "", true, false)?
+        assert git_in(dir, "log -1 --format=%s")?.trim() == "Only the second" && state_of(dir)?.is_empty()
+        commit(tools, dir, "Both", true, false)?
+        assert git_in(dir, "rev-list --count HEAD")?.trim() == "2"
+        assert uncommit(tools, dir, false)? == "Both" && state_of(dir)? == ["A  second.txt", "M  first.txt"]
+    }
+}
+
+test "a merge is a commit once its conflicts are resolved" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("strays-source")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let (dir, tools) = (repo_in(t.path())?, tools_in(t.path())?)
+        start(dir)?
+        let _ = git_in(dir, "checkout -q -b other")?
+        put(dir, "a.txt", "theirs\n")?
+        let _ = git_in(dir, "commit -q -a -m theirs")?
+        let _ = git_in(dir, "checkout -q main")?
+        put(dir, "a.txt", "ours\n")?
+        let _ = git_in(dir, "commit -q -a -m ours")?
+        let _: Option<str> = try git_in(dir, "merge -q other")
+        assert why_of(try commit(tools, dir, "Merge", false, false)) == "Resolve the conflicts first"
+        let l = look(dir)
+        let tree = tree_of(l, false, true)
+        assert (l ?? Look {}).merging && tree.rows[1].acts == ["resolve"] && if tree.compose is .Some(c) { c.off } else { false }
+        // As it was before: nothing is staged then, and it is still a merge.
+        put(dir, "a.txt", "ours\n")?
+        act(tools, dir, "clash:$dir/a.txt", "resolve", false)?
+        assert state_of(dir)?.is_empty()
+        commit(tools, dir, "Merge", false, false)?
+        assert git_in(dir, "rev-list --count --merges HEAD")?.trim() == "1" && !(look(dir) ?? Look { merging: true }).merging
+    }
+}
+
+test "what can be done is only offered with a git to do it, and every row names something that is there" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("strays-source")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path()
+        start(dir)?
+        put(dir, "a.txt", "2\n")?
+        put(dir, "n.txt", "2\n")?
+        std.sys.Fs.remove(std.path.join(dir, "gone.txt"))?
+        let l = look(dir)
+        let bare = tree_of(l, false)
+        assert bare.compose.is_none() && bare.acts.is_empty() && bare.rows[1].acts.is_empty()
+        for spanish in [false, true] {
+            let tree = tree_of(l, spanish, true, "back")
+            let known: Vec<str> = [a.id.clone() for a in tree.acts]
+            for r in tree.rows { assert !r.acts.is_empty(); for a in r.acts { assert known.contains(a) } }
+            for a in tree.top { assert known.contains(a) }
+            let .Some(c) = tree.compose else { assert false; return }
+            for a in c.more { assert known.contains(a) }
+            assert !c.off && c.fill == "back" && c.hint.contains("main")
+        }
+        assert (if tree_of(l, false, true).compose is .Some(c) { c.send.clone() } else { "" }) == "Commit All"
+    }
+}

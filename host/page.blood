@@ -33,6 +33,10 @@ pub struct OpenPage {
     /// What is being typed there, and what people look for, see `ui/fields.blood`.
     pub form: Option<FieldForm> = .None
     pub find: ui.TextField = ui.TextField {}
+    /// What is being written over the rows, the question to the plugin that has no answer yet, and why it was not sent.
+    pub draft: ui.TextField = ui.TextField {}
+    pub sending: i64 = 0
+    pub wrong: str = ""
     /// People pressed Preview over its Markdown.
     pub formatted: bool = false
     /// Goes up with each new content, and with each line it was asked to show.
@@ -60,6 +64,8 @@ pub struct CodeSheet {
     pub wraps: bool = false
     /// The text is Markdown, so a button over it shows it formatted.
     pub markdown: bool = false
+    /// The whole file in small at the right, to see where things are and go there. A narrow panel has no room for it.
+    pub map: bool = false
     /// Words under the last line, such as that there is more.
     pub note: str = ""
 }
@@ -69,7 +75,30 @@ pub struct TreeSheet {
     /// Over the rows: where people are, and a few words on it.
     pub title: str = ""
     pub note: str = ""
+    /// What can be done here. Each row says which of these it has, and `top` those that are over the rows.
+    pub acts: Vec<PageAct> = []
+    pub top: Vec<str> = []
+    /// A text to write over the rows, such as the message of a commit.
+    pub compose: Option<Compose> = .None
     pub rows: Vec<TreeLine> = []
+}
+/// Something to do with a row, or with all of the page. With `ask` people are asked first, and `why` says what happens.
+/// `{}` in those is the name of the row.
+@derive(Eq, std.Json)
+pub struct PageAct { pub id: str, pub title: str, pub icon: str = "", pub ask: str = "", pub why: str = "" }
+/// A field and the button that sends what is in it. The plugin does it, and says why not when it does not.
+@derive(Eq, std.Json)
+pub struct Compose {
+    /// In the empty field.
+    pub hint: str = ""
+    /// What the button is called.
+    pub send: str
+    /// Nothing can be sent now.
+    pub off: bool = false
+    /// Other ways to send it, by the ids of `acts`, in a menu beside the button. These work without a text too.
+    pub more: Vec<str> = []
+    /// Goes into the field while that is empty.
+    pub fill: str = ""
 }
 @derive(Eq, std.Json)
 pub struct TreeLine {
@@ -78,6 +107,8 @@ pub struct TreeLine {
     /// What stands behind the name, smaller, such as its folder.
     pub note: str = ""
     pub depth: u64 = 0
+    /// What can be done with it, by the ids of `acts`. The first two have a button in the row, all are in its menu.
+    pub acts: Vec<str> = []
     /// Names a group. It cannot be pressed.
     pub head: bool = false
     /// The file whose icon it has.

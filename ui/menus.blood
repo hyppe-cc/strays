@@ -326,6 +326,31 @@ pub fn new_menu(s: State) -> Vec<MenuItem> {
     m
 }
 
+/// For a row in the page of a plugin: to open it, what the plugin offers, and to see its file in Finder.
+pub fn page_row_menu(s: State, i: u64, at: u64) -> Vec<MenuItem> {
+    let (no, t) = (s.pages[i].no, s.pages[i].tree.rows[at].clone())
+    let m: Vec<MenuItem> = []
+    if !t.head { item(mut m, ".${tr(s.lang, .Open)}", .PressRow { no, row: t.id.clone() }, "eye") }
+    let any = false
+    for id in t.acts {
+        let .Some(a) = s.pages[i].tree.act(id) else { continue }
+        if !any && !m.is_empty() { item(mut m, "-", .Wake) }
+        any = true
+        item(mut m, ".${a.title}", .ActRow { no, row: t.id.clone(), act: a.id.clone(), sends: false }, a.icon)
+    }
+    if !t.path.is_empty() && t.tone != "gone" { item(mut m, "-", .Wake); item(mut m, ".${tr(s.lang, .Reveal)}", .Show { path: t.path.clone() }, "magnifyingglass") }
+    m
+}
+/// The other ways to send what was written over the rows.
+pub fn send_menu(s: State, i: u64) -> Vec<MenuItem> {
+    let m: Vec<MenuItem> = []
+    let .Some(c) = s.pages[i].tree.compose else { return m }
+    let no = s.pages[i].no
+    item(mut m, "${if s.can_send(i) { "." } else { "!" }}${c.send}", .SendDraft { no }, "checkmark", "⌘↩")
+    for id in c.more { if s.pages[i].tree.act(id) is .Some(a) { item(mut m, "${if s.pages[i].sending == 0 { "." } else { "!" }}${a.title}", .ActRow { no, row: "", act: a.id.clone(), sends: true }, a.icon) } }
+    m
+}
+
 /// For the Trash in the sidebar.
 pub fn trash_menu(s: State) -> Vec<MenuItem> {
     let m: Vec<MenuItem> = []

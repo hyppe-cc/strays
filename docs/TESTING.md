@@ -311,6 +311,8 @@ By hand it is left to try: scrolling with a trackpad, selecting and copying, the
 | `stray context`, `go`, `open FILE:LINE` in a terminal; `/etc`; a missing file; from a terminal out of sight | The first three work in 0.03 s, the others say why not. The socket can be opened only by the person | `open` |
 | After quitting | No process and no socket is left | yes, the processes |
 | A bundle made with `TERMINAL=0` | No helper, plugins, fonts or `Resources/bin` in it. The app was not opened | no |
+| Source Control in a temporary repository: a message typed, Command-Return, a hook that refuses, Return in the message, undo, stage, revert, delete, and both menus; dark, and light in Spanish (2026-12-29) | The commit is there; the reason of the hook is in red and nothing was lost; undone, the message was back. Reverted and deleted files were in the Trash, and were taken out again. The questions were answered by the script. Not tried in the app, only in tests: amend, a conflict, a merge | commit, revert and delete |
+| The map: a file of 1,800 lines pressed and dragged, one of 2 MB, dark and light (2026-12-29) | It goes where it is pressed. The large one took about two seconds of work over the first ones, then 0.0 % at rest and 207 MB. Hidden and shown in the options of Code, the open file follows at once. Not tried: the wheel over it with a real mouse | no |
 
 Not checked: a file dragged to the edge of a floating sidebar, buttons of a plugin in the native bar (by unit tests only), a real Git server, plugins built for Intel, `git` LFS and `autocrlf`, windows of 1800 points and more in the app (by unit tests only), and a tab let go, filmed.
 

@@ -26,7 +26,7 @@ fn draw_fields(s: State, mut v: ui.View<Msg>, k: Tone, i: u64, at: ui.Rect) {
 }
 
 /// A field with a rim, blue while the keyboard is in it.
-priv fn field_look(mut v: ui.View<Msg>, k: Tone, empty: bool) -> ui.FieldSpec {
+fn field_look(mut v: ui.View<Msg>, k: Tone, empty: bool) -> ui.FieldSpec {
     // What it says while it is empty must not look typed.
     let words = rgb(if empty { k.dim } else { k.ink })
     let rim = k.mix(k.card, 0.12)

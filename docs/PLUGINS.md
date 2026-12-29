@@ -127,6 +127,8 @@ In Blood, [`plugins/kit`](../plugins/kit/kit.blood) has the loop and the message
 | `file.open` | You opened a file that it can open. **It waits for the answer**, `true` or `false` | `path`, `project`, `line`, `glance` |
 | `page.shown`, `page.closed` | You brought one of its pages to the front, or closed it | `id` |
 | `row.opened` | You pressed a row of a tree | `page`, `row` |
+| `row.act` | You chose one of the `acts` of a tree, after its question if it has one | `page`, `row` (`""` for one over the whole list), `act` |
+| `page.send` | You sent the text of the field over a tree. **It waits for the answer**, see below | `page`, `text`, and `act` when you chose another way of `more` |
 | `fields.save` | You saved the form of a page with fields. **It waits for the answer**, see below | `page`, `rows` |
 | `fields.remove` | You removed one there. **It waits for the answer** | `page`, `id` |
 | `fields.pasted` | You pasted text with lines, or with a `=`, as a name. It can answer with `page.fill` | `page`, `text` |
@@ -184,10 +186,22 @@ Over 60 pages the one looked at longest ago closes.
 | `lines` | Three numbers each: from which line, counted from 0, how many, and 1 for new or 2 for gone. One that is gone has no number. 0 lines that are gone put a tick before that line: something was there. Code uses only that |
 | `plus`, `minus`, `shows` | What the switch over it says, and whether the changes show |
 | `wraps`, `note` | Whether long lines wrap, and words under the last line |
+| `map` | The whole text in small at the right, to see where changes are and to go there. A panel under 460 points leaves it out |
 | `markdown` | The text is Markdown: a button Preview over it shows it formatted. Strays does that by itself, without the lines that are gone, and the plugin hears nothing of it |
 
 **`tree`** is a list of rows, 20,000 at most, with a `title` and a `note` over it. Each row has `id` and `title`, and can have `note`, `depth`, `head` (it names a group), `path` (the file whose icon it has),
 `mark`, `tone`, `plus` and `minus`.
+
+A tree can also have things to do, and a field to write in. Source Control has its buttons and its message for a commit that way:
+
+| Field | What it says |
+|---|---|
+| `acts` | What can be done, 24 at most. Each has `id`, `title` and `icon`. With `ask` Strays asks that first, and `why` is what it says under it; `{}` in them is the title of the row |
+| `acts` of a row | The `id` of each that the row has. The first two show as buttons under the pointer, on a `head` always, and all are in the menu of a right-click |
+| `top` | The `id` of each that is a button over the list |
+| `compose` | The field: `hint`, `send` (what its button is called), `off` when nothing can be sent now, `more` (the `id` of other ways to send, in a menu beside the button; these can go without a text), and `fill`, a text to start with, which never replaces what someone wrote |
+
+Strays keeps what is being typed, while the page is open. The answer to `page.send` is `{"wrong": ""}` when it is done, and then the field is empty again, or says why not. After it send `page.set` with the new rows.
 
 **`fields`** is a list of names with a value each, 2,000 at most, with a search and a form. Environment shows a `.env` with it.
 
@@ -260,7 +274,7 @@ A name that starts with a dot can be given whole, as `.env`, and `.env.*` is eve
 
 ### What changed
 
-Source Control knows Git, and Code shows code. Neither knows the other, and either can be replaced:
+Source Control knows Git, and changes a repository only when you press that. Code shows code. Neither knows the other, and either can be replaced:
 
 1. One with `changes.write` calls `changes.set`. Strays colours the names in the tree with it.
 2. One with `changes.read` hears `changes.changed` and asks `changes.of`.

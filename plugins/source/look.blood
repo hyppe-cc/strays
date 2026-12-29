@@ -1,12 +1,15 @@
 /// What changed in a repository, read with the `git` package of Blood. Nothing here writes.
 namespace strays_source
 
-enum Part { Clash, Staged, Changed, New }
+@derive(Copy, Eq) enum Part { Clash, Staged, Changed, New }
+/// What its rows start with.
+fn part_key(p: Part) -> str { match p { .Clash => "clash", .Staged => "staged", .Changed => "changed", .New => "new" } }
 
-/// A file that changed, once for each part of the list it is in.
+/// A file that changed, once for each part of the list it is in. `name` is its path from the root of the repository.
 struct Item { path: str, name: str, part: Part, mark: str, tone: str, plus: u64 = 0, minus: u64 = 0 }
 
-struct Look { root: str = "", branch: str = "", items: Vec<Item> = [] }
+/// `merging` is there until a merge has its commit.
+struct Look { root: str = "", branch: str = "", merging: bool = false, items: Vec<Item> = [] }
 
 /// Files longer than this get no numbers, and of more files than that neither do the rest.
 priv const COUNT_MOST: u64 = 1024 * 1024
@@ -17,7 +20,7 @@ fn look(project: str) -> Option<Look> needs { std.sys.Fs } { let l: Option<Look>
 
 priv fn read_repo(project: str) -> Look needs { std.sys.Fs } fails { git.Error, git.index.Error, std.sys.IoError } {
     let repo = git.open(project)?
-    let out = Look { root: root_of(project, repo.prefix), branch: branch_of(repo) }
+    let out = Look { root: root_of(project, repo.prefix), branch: branch_of(repo), merging: std.sys.Fs.exists(std.path.join(repo.git_dir, "MERGE_HEAD")) ?? false }
     let entries = git.status.status(repo, git.status.Options.default())?
     for e in entries {
         let path = std.path.join(out.root, e.path)

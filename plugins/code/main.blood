@@ -3,6 +3,9 @@
 namespace strays_code
 
 @derive(std.Json) priv struct Open { path: str, line: u64 = 0, glance: bool = false }
+/// What people chose about this plugin in Settings.
+@derive(std.Json) priv struct Chosen { id: str, to: str }
+@derive(std.Json) priv struct Options { options: Vec<Chosen> = [] }
 @derive(std.Json) priv struct PageOpen { id: str, title: str, path: str, glance: bool, line: u64 }
 @derive(std.Json) priv struct PageRef { id: str }
 @derive(std.Json) priv struct Paths { paths: Vec<str> = [] }
@@ -20,11 +23,24 @@ pub fn main() fails { std.sys.IoError, jsonrpc.Error } {
     provide { std.sys.Host } {
         let strays = strays_kit.Strays.new()
         let sheets: Vec<Sheet> = []
-        while strays.next()? is .Some(said) { hear(mut strays, mut sheets, said)? }
+        // The whole file in small beside the code, unless people do not want it.
+        let map = true
+        while strays.next()? is .Some(said) {
+            if said.what == "hello" || said.what == "options.changed" {
+                let read = try said.read<Options>()
+                if read is .Ok(o) { let on = wants_map(o); if on != map { map = on; for s in sheets { show(strays, s, map)? } } }
+            }
+            hear(mut strays, mut sheets, said, map)?
+        }
     }
 }
 
-priv fn hear(mut strays: strays_kit.Strays, mut sheets: Vec<Sheet>, said: strays_kit.Said) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, jsonrpc.Error } {
+priv fn wants_map(o: Options) -> bool {
+    for c in o.options { if c.id == "map" { return c.to != "hidden" } }
+    true
+}
+
+priv fn hear(mut strays: strays_kit.Strays, mut sheets: Vec<Sheet>, said: strays_kit.Said, map: bool) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, jsonrpc.Error } {
     if said.what == "file.open" {
         let read = try said.read<Open>()
         let .Ok(o) = read else { strays.answer(said, false)?; return }
@@ -35,7 +51,7 @@ priv fn hear(mut strays: strays_kit.Strays, mut sheets: Vec<Sheet>, said: strays
         sheets.retain { s => s.path != o.path }
         sheets.push(Sheet { path: o.path.clone(), text, cut })
         let i = sheets.len() - 1
-        show(strays, sheets[i])?
+        show(strays, sheets[i], map)?
         ask(mut strays, mut sheets[i])?
     } else if said.what == "page.closed" {
         let read = try said.read<PageRef>()
@@ -51,7 +67,7 @@ priv fn hear(mut strays: strays_kit.Strays, mut sheets: Vec<Sheet>, said: strays
             if text == sheets[i].text { continue }
             sheets[i].text = text
             sheets[i].cut = cut
-            show(strays, sheets[i])?
+            show(strays, sheets[i], map)?
             ask(mut strays, mut sheets[i])?
         }
     } else if said.what == "changes.changed" {
@@ -59,7 +75,7 @@ priv fn hear(mut strays: strays_kit.Strays, mut sheets: Vec<Sheet>, said: strays
     } else if said.what == "changes.hidden" || said.what == "changes.shown" {
         let read = try said.read<PageRef>()
         let .Ok(p) = read else { return }
-        for i in 0..sheets.len() { if sheets[i].path == p.id { sheets[i].shows = said.what == "changes.shown"; show(strays, sheets[i])? } }
+        for i in 0..sheets.len() { if sheets[i].path == p.id { sheets[i].shows = said.what == "changes.shown"; show(strays, sheets[i], map)? } }
     } else if said.what.is_empty() {
         // How a file was, or that nothing changed.
         let .Some(no) = said.no else { return }
@@ -68,14 +84,14 @@ priv fn hear(mut strays: strays_kit.Strays, mut sheets: Vec<Sheet>, said: strays
             sheets[i].ask = 0
             let read = try said.read<Before>()
             let now: Option<str> = if read is .Ok(b) { if b.changed { b.text.clone() } else { .None } } else { .None }
-            if now != sheets[i].before { sheets[i].before = now; show(strays, sheets[i])? }
+            if now != sheets[i].before { sheets[i].before = now; show(strays, sheets[i], map)? }
         }
     }
 }
 
 priv fn ask(mut strays: strays_kit.Strays, mut s: Sheet) needs { std.sys.Stdio } fails { std.sys.IoError, jsonrpc.Error } { s.ask = strays.ask("changes.of", PathRef { path: s.path.clone() })? }
-priv fn show(strays: strays_kit.Strays, s: Sheet) needs { std.sys.Stdio } fails { std.sys.IoError, jsonrpc.Error } {
-    strays.tell("page.set", PageSet { id: s.path.clone(), code: shown(s.path, s.text, s.before, s.shows, s.cut) })?
+priv fn show(strays: strays_kit.Strays, s: Sheet, map: bool) needs { std.sys.Stdio } fails { std.sys.IoError, jsonrpc.Error } {
+    strays.tell("page.set", PageSet { id: s.path.clone(), code: shown(s.path, s.text, s.before, s.shows, s.cut, map) })?
 }
 
 /// The start of a file, when it holds text, and whether there is more.

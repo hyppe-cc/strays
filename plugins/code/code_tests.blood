@@ -119,3 +119,9 @@ test "Markdown says that it is, and keeps its lines and what changed in it" {
     assert shown("/w/a.MARKDOWN", "", .None, true, false).markdown
     for other in ["/w/a.ts", "/w/notes.txt", "/w/md", "/w/a.mdx"] { assert !shown(other, "x", .None, true, false).markdown }
 }
+
+test "the map is there unless people hide it, also with a choice that nobody knows" {
+    assert wants_map(Options {}) && wants_map(Options { options: [Chosen { id: "map", to: "shown" }] }) && wants_map(Options { options: [Chosen { id: "open", to: "hidden" }] })
+    assert !wants_map(Options { options: [Chosen { id: "open", to: "always" }, Chosen { id: "map", to: "hidden" }] })
+    assert shown("/w/a.ts", "a", .None, true, false, true).map && !shown("/w/a.ts", "a", .None, true, false).map
+}

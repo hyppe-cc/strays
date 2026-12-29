@@ -2,8 +2,11 @@
 /// says which file it is and what changed. Rows are drawn here, as the tree of a project is.
 namespace strays
 
-priv const PAGE_PAD: f32 = 12.0
+const PAGE_PAD: f32 = 12.0
 priv const ROW_IN: f32 = 16.0
+/// A button at the end of a row, and how many of them there are. The menu of the row has the rest.
+priv const ACT_W: f32 = 22.0
+priv const ACTS_IN_ROW: u64 = 2
 
 fn draw_sheet(s: State, mut v: ui.View<Msg>, k: Tone, i: u64, at: ui.Rect) {
     match s.pages[i].what {
@@ -67,26 +70,100 @@ priv fn draw_rows_page(s: State, mut v: ui.View<Msg>, k: Tone, i: u64, at: ui.Re
     let no = s.pages[i].no
     let n = s.pages[i].tree.rows.len()
     let scroll = std.num.min<f32>(s.pages[i].scroll, s.page_most(i))
-    let room = std.num.max<f32>(s.page_room(i) - TREE_HEAD, 0.0)
+    let room = std.num.max<f32>(s.page_room(i) - s.tree_head(i), 0.0)
     let first = std.num.min<u64>((scroll / TREE_ROW).to_u64(), n)
     let end = std.num.min<u64>(((scroll + room) / TREE_ROW).to_u64() + 1, n)
     v.col("rows page", ui.Box { w: px(at.w), h: .Fill }) { mut v =>
-        v.col("top", ui.Box { h: px(TREE_HEAD), justify: .Center, gap: 1.0, pad: ui.Insets.xy(PAGE_PAD, 0.0) }) { mut v =>
-            v.text("title", fit_name(mut v, s.pages[i].tree.title, STRONG, at.w - 2.0 * PAGE_PAD), v.style(ui.Style { color: .Some(rgb(k.ink)), font: STRONG }))
-            if !s.pages[i].tree.note.is_empty() { v.text("note", fit_name(mut v, s.pages[i].tree.note, TINY, at.w - 2.0 * PAGE_PAD), v.style(ui.Style { color: .Some(rgb(k.dim)), font: TINY })) }
+        let top: Vec<PageAct> = []
+        for id in s.pages[i].tree.top { if s.pages[i].tree.act(id) is .Some(a) { top.push(a) } }
+        let wide = at.w - PAGE_PAD - HEAD_PAD - top.len().to_f32() * 30.0 - 4.0
+        v.row("top", ui.Box { h: px(TREE_HEAD), align: .Center, pad: ui.Insets { left: PAGE_PAD, top: 0.0, right: HEAD_PAD, bottom: 0.0 } }) { mut v =>
+            v.col("words", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                v.text("title", fit_name(mut v, s.pages[i].tree.title, STRONG, wide), v.style(ui.Style { color: .Some(rgb(k.ink)), font: STRONG }))
+                if !s.pages[i].tree.note.is_empty() { v.text("note", fit_name(mut v, s.pages[i].tree.note, TINY, wide), v.style(ui.Style { color: .Some(rgb(k.dim)), font: TINY })) }
+            }
+            for a in top { icon_button(mut v, k, a.id, a.title, a.icon, k.ground, k.lit(k.ground), .ActRow { no, row: "", act: a.id.clone(), sends: false }, true) }
         }
+        if s.pages[i].tree.compose is .Some(c) { draw_compose(s, mut v, k, i, c, at.w - 2.0 * PAGE_PAD) }
         v.list("rows", ui.Box { h: .Fill }, ui.ListAt { first, end, anchor: first, top: first.to_f32() * TREE_ROW - scroll, sticky: .None, count: n }) { mut v =>
             for r in first..end { draw_line_row(s, mut v, k, i, r, no, at.w - 2.0 * HEAD_PAD) }
         }
     }
     v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.ScrollPage { no, dy }) } else { .Pass } }
 }
+/// The field with what is being written, the button that sends it, and the one beside it with other ways to.
+priv fn draw_compose(s: State, mut v: ui.View<Msg>, k: Tone, i: u64, c: Compose, w: f32) {
+    let no = s.pages[i].no
+    let wrong = s.pages[i].wrong.clone()
+    v.col("compose", ui.Box { h: px(s.tree_head(i) - TREE_HEAD), gap: WRITE_GAP, pad: ui.Insets.xy(PAGE_PAD, 0.0) }) { mut v =>
+        v.row("write", ui.Box { w: px(w), h: px(WRITE_H) }) { mut v =>
+            v.text_field("field", fit_end(mut v, c.hint, BODY, w - 22.0), s.pages[i].draft, field_look(mut v, k, s.pages[i].draft.value.is_empty())) { move change => .DraftTyped { no, change } }
+            // Else these would act on the files.
+            v.on_key(.Enter, ui.Mods { cmd: true }, .SendDraft { no })
+            v.on_key(.Enter, ui.Mods {}, .BreakDraft { no })
+            v.on_key(.Escape, ui.Mods {}, .LeaveDraft)
+            v.on_key(.Char { ch: 'v' }, ui.Mods { cmd: true }, .PasteDraft { no })
+        }
+        v.row("send", ui.Box { w: px(w), h: px(SEND_H), gap: 1.0 }) { mut v =>
+            let can = s.can_send(i)
+            let split = !c.more.is_empty()
+            let side = ROUND_ROW
+            let main = if split { w - SEND_MORE - 1.0 } else { w }
+            let word = if s.pages[i].sending != 0 { tr(s.lang, .AtIt) } else { c.send.clone() }
+            v.button_box("main", word, px(main), .Fill, send_style(mut v, k, can, ui.CornerRadii { tl: side, tr: if split { 0.0 } else { side }, br: if split { 0.0 } else { side }, bl: side }), .SendDraft { no })
+            if split {
+                v.stack("more", ui.Box { w: px(SEND_MORE), h: .Fill }) { mut v =>
+                    v.button_box("hit", tr(s.lang, .PluginMore), .Fill, .Fill, send_style(mut v, k, can, ui.CornerRadii { tl: 0.0, tr: side, br: side, bl: 0.0 }, UNSEEN), .SendMenu { no })
+                    v.system_symbol("icon", "chevron.down", SEND_MORE, 11.0, 1u8, tint(rgb(if can { WHITE } else { k.dim })))
+                }
+            }
+        }
+        if !wrong.is_empty() {
+            let (first, rest) = two_lines(mut v, wrong, TINY, w)
+            v.col("wrong", ui.Box { w: px(w), gap: 1.0 }) { mut v =>
+                for (key, line) in [("first", first), ("rest", rest)] { if !line.is_empty() { v.text(key, line, v.style(ui.Style { color: .Some(rgb(k.red)), font: TINY })) } }
+            }
+        }
+    }
+}
+/// The one main button of a page, or grey while there is nothing to send.
+priv fn send_style(mut v: ui.View<Msg>, k: Tone, can: bool, radii: ui.CornerRadii, font: ui.Font = STRONG) -> ui.StyleId {
+    let back = if can { BLUE } else { k.card }
+    let lit = if can { blend(BLUE, WHITE, 0.12) } else { k.lit(k.card) }
+    v.style(ui.Style { radii: .Some(radii), text_align: .Some(.Center), font, color: .Some(rgb(if can { WHITE } else { k.dim })), bg: .Some(rgb(back)), hover_bg: .Some(rgb(lit)), pressed_bg: .Some(rgb(k.mix(lit, 0.1))) })
+}
+/// Broken between two words, and what is left cut.
+priv fn two_lines(mut v: ui.View<Msg>, text: str, font: ui.Font, w: f32) -> (str, str) {
+    if v.measure_text(text, font) <= w { return (text.clone(), "") }
+    let first = ""
+    for word in text.split(" ") {
+        let more: str = if first.is_empty() { word.clone() } else { "$first $word" }
+        if v.measure_text(more, font) > w { break }
+        first = more
+    }
+    if first.is_empty() { return (fit_name(mut v, text, font, w), "") }
+    let rest: str = text[first.len()..].trim()
+    (first, fit_end(mut v, rest, font, w))
+}
+/// Something to do with a row, at its end.
+priv fn do_button(mut v: ui.View<Msg>, k: Tone, no: u64, row: str, a: PageAct, under: u32, ink: u32) {
+    let id = v.scope_id().child(a.id)
+    v.stack(a.id, ui.Box { w: px(ACT_W), h: px(ACT_W) }) { mut v =>
+        v.button_box("hit", a.title, .Fill, .Fill, v.style(ui.Style { font: UNSEEN, radius: ROUND_PART, bg: .Some(rgb(under)), hover_bg: .Some(rgb(k.lit(under))), pressed_bg: .Some(rgb(k.lit(under, 1.6))) }), .ActRow { no, row: row.clone(), act: a.id.clone(), sends: false })
+        v.system_symbol("icon", a.icon, ACT_W, 12.0, 1u8, tint(rgb(ink)))
+        if v.hover_within(id) { tip(mut v, k, a.title, true) }
+    }
+}
 priv fn draw_line_row(s: State, mut v: ui.View<Msg>, k: Tone, i: u64, r: u64, no: u64, w: f32) {
     let t = s.pages[i].tree.rows[r].clone()
+    let acts: Vec<PageAct> = []
+    for id in t.acts { if acts.len() < ACTS_IN_ROW { if s.pages[i].tree.act(id) is .Some(a) { acts.push(a) } } }
     v.row_ix(r, ui.Box { h: px(TREE_ROW), pad: ui.Insets.xy(HEAD_PAD, 0.0) }) { mut v =>
         if t.head {
-            v.row("head", ui.Box { h: .Fill, align: .End, pad: ui.Insets { left: 4.0, top: 0.0, right: 4.0, bottom: 5.0 } }) { mut v =>
+            v.row("head", ui.Box { h: .Fill, gap: 2.0, align: if acts.is_empty() { .End } else { .Center }, pad: ui.Insets { left: 4.0, top: 0.0, right: 4.0, bottom: if acts.is_empty() { 5.0 } else { 0.0 } } }) { mut v =>
                 v.text_box("name", t.title, .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(k.dim)), font: TINY }))
+                for a in acts { do_button(mut v, k, no, t.id, a, k.ground, k.dim) }
+                if !acts.is_empty() { v.rect("room", ui.Box { w: px(4.0), h: px(1.0) }) }
                 if !t.note.is_empty() { v.text("note", t.note, v.style(ui.Style { color: .Some(rgb(k.dim)), font: TINY })) }
             }
             return
@@ -94,17 +171,20 @@ priv fn draw_line_row(s: State, mut v: ui.View<Msg>, k: Tone, i: u64, r: u64, no
         // The file that is open beside it is the one that is on.
         let on = !t.path.is_empty() && if s.file_page() is .Some(p) { s.pages[p].path == t.path } else { s.reading && s.read == t.path }
         let back = if on { k.card } else { k.ground }
+        // Under the pointer, what can be done takes the place of the numbers.
+        let over = !acts.is_empty() && v.hover_within(v.scope_id().child("row"))
         v.stack("row", ui.Box { w: px(w), h: .Fill }) { mut v =>
             v.button_box("hit", t.title, .Fill, .Fill, v.style(ui.Style { font: UNSEEN, radius: ROUND_PART, bg: .Some(rgb(back)), hover_bg: .Some(rgb(k.lit(back))), pressed_bg: .Some(rgb(k.lit(back, 1.6))) }), .PressRow { no, row: t.id.clone() })
             let facts: str = "${if t.plus > 0 { "+${t.plus}" } else { "" }}${if t.plus > 0 && t.minus > 0 { " " } else { "" }}${if t.minus > 0 { "−${t.minus}" } else { "" }}"
-            let left = w - 60.0 - t.depth.to_f32() * ROW_IN - v.measure_text(facts, TINY)
+            let taken = if over { acts.len().to_f32() * (ACT_W + 6.0) } else { v.measure_text(facts, TINY) }
+            let left = w - 60.0 - t.depth.to_f32() * ROW_IN - taken
             let name = fit_name(mut v, t.title, BODY, std.num.max<f32>(left, 40.0))
             v.row("face", ui.Box { h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets { left: 4.0 + t.depth.to_f32() * ROW_IN, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v =>
                 if !t.path.is_empty() { v.icon("icon", t.path, ui.Size { w: 18.0, h: 18.0 }, ui.IconSpec { kind: .File, tint: .Native { alpha: 1.0 } }) }
                 let rest = left - v.measure_text(name, BODY) - 6.0
                 v.text("name", name, v.style(ui.Style { color: .Some(rgb(k.ink)), font: BODY }))
                 v.text_box("note", if rest > 30.0 { fit_name(mut v, t.note, TINY, rest) } else { "" }, .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(k.dim)), font: TINY }))
-                if !facts.is_empty() { v.text("facts", facts, v.style(ui.Style { color: .Some(rgb(k.dim)), font: TINY })) }
+                if over { for a in acts { do_button(mut v, k, no, t.id, a, k.lit(back), k.ink) } } else if !facts.is_empty() { v.text("facts", facts, v.style(ui.Style { color: .Some(rgb(k.dim)), font: TINY })) }
                 if !t.mark.is_empty() { v.text("mark", t.mark, v.style(ui.Style { color: .Some(rgb(k.tone_of(t.tone))), font: NOTE })) }
             }
         }

@@ -150,7 +150,173 @@ static NSFont *code_font(double size) { return [NSFont monospacedSystemFontOfSiz
 - (void)scrollWheel:(NSEvent *)e { [_text.enclosingScrollView scrollWheel:e]; }
 @end
 
-// Around both: the numbers at the left, and the code with its scrollers in what is left.
+// The map at the right: the whole file in small letters, what changed in it, and a lens on the part that is in sight.
+// A press goes there, and the lens can be dragged. A file too long for it moves along under the lens.
+static const double MAP_W = 104, MAP_LINE = 2, MAP_LETTER = 1, MAP_LEFT = 8, MAP_EDGE = 5;
+enum { MAP_MOST = 512 };  // letters of one line that are looked at
+@interface StraysListingLens : NSView
+@end
+@implementation StraysListingLens
+- (NSView *)hitTest:(NSPoint)p { return nil; }
+@end
+
+@interface StraysListingMap : NSView {
+@public
+    __weak StraysListing *_text;
+    StraysListingLens *_lens;
+    double _off;    // how far the map itself is scrolled
+    double _grip;   // where in the lens it is held
+    BOOL _over, _held;
+}
+- (void)follow;
+@end
+
+static double map_line_top(StraysListing *t, NSUInteger line);
+static void map_scroll(StraysListing *t, double y);
+
+@implementation StraysListingMap
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
+- (BOOL)mouseDownCanMoveWindow { return NO; }
+// VoiceOver has the text itself.
+- (BOOL)isAccessibilityElement { return NO; }
+- (double)full { return _text ? _text->_count * MAP_LINE : 0; }
+// Which line is under this point of the view, with how much of it is above.
+- (double)lineAt:(double)y {
+    StraysListing *t = _text;
+    NSUInteger size = t.textStorage.length;
+    if (!t->_count || !size) return 0;
+    NSLayoutManager *lay = t.layoutManager;
+    NSUInteger at = [t characterIndexForInsertionAtPoint:NSMakePoint(0, y)], line = [t lineOf:at];
+    if (at >= size) return t->_count;
+    // The lines may be those of a text that is only on its way.
+    if (t->_starts[line] >= size) return line;
+    // One that wraps has more than one place, and counts as a whole.
+    NSUInteger first = [lay glyphIndexForCharacterAtIndex:t->_starts[line]];
+    NSUInteger end = MIN(line + 1 < t->_count ? t->_starts[line + 1] : size, size);
+    NSRect from = [lay lineFragmentRectForGlyphAtIndex:first effectiveRange:NULL];
+    NSRect to = [lay lineFragmentRectForGlyphAtIndex:[lay glyphIndexForCharacterAtIndex:MAX(end, 1u) - 1] effectiveRange:NULL];
+    double h = NSMaxY(to) - from.origin.y;
+    return line + (h > 0 ? MIN(MAX((y - t.textContainerOrigin.y - from.origin.y) / h, 0), 1) : 0);
+}
+- (void)follow {
+    StraysListing *t = _text;
+    if (!t || self.hidden || !t->_count) return;
+    NSRect seen = t.enclosingScrollView.contentView.bounds;
+    double top = [self lineAt:seen.origin.y], end = MAX([self lineAt:NSMaxY(seen)], top + 1);
+    double room = self.bounds.size.height, full = self.full, tall = MIN((end - top) * MAP_LINE, room);
+    // Down to the end of the file the map comes to its own end.
+    double rest = t->_count - (end - top), off = full > room && rest > 0 ? MIN(top / rest, 1) * (full - room) : 0;
+    off = round(off * 2) / 2;
+    if (off != _off) { _off = off; self.needsDisplay = YES; }
+    _lens.frame = NSMakeRect(0, top * MAP_LINE - off, self.bounds.size.width, tall);
+}
+- (void)paintLens {
+    _lens.layer.backgroundColor = [_text->_ink[INK] colorWithAlphaComponent:_held ? 0.24 : _over ? 0.18 : 0.11].CGColor;
+}
+- (void)drawRect:(NSRect)dirty {
+    StraysListing *t = _text;
+    if (!t || !t->_count) return;
+    CGContextRef to = NSGraphicsContext.currentContext.CGContext;
+    double w = self.bounds.size.width, room = self.bounds.size.height;
+    static CTFontRef font;
+    if (!font) font = (CTFontRef)CFBridgingRetain([NSFont monospacedSystemFontOfSize:MAP_LETTER / 0.6 weight:NSFontWeightBold]);
+    NSString *all = t.textStorage.string;
+    NSUInteger size = all.length, first = MAX(0, (dirty.origin.y + _off) / MAP_LINE), last = MIN(t->_count, (NSUInteger)ceil((NSMaxY(dirty) + _off) / MAP_LINE));
+    NSUInteger most = MIN((NSUInteger)((w - MAP_LEFT - MAP_EDGE) / MAP_LETTER), MAP_MOST);
+    unichar said[MAP_MOST], out[MAP_MOST];
+    CGGlyph glyphs[MAP_MOST];
+    CGPoint places[MAP_MOST];
+    CGContextSaveGState(to);
+    CGContextSetTextMatrix(to, CGAffineTransformMakeScale(1, -1));
+    NSUInteger run = 0;
+    if (first < last && t->_runs) {
+        NSUInteger lo = 0, hi = t->_runs;
+        while (lo < hi) { NSUInteger mid = (lo + hi) / 2; if (t->_ends[mid] > t->_starts[first]) hi = mid; else lo = mid + 1; }
+        run = lo;
+    }
+    for (NSUInteger line = first; line < last; line++) {
+        double y = line * MAP_LINE - _off;
+        if (t->_kinds[line] != SAME) {
+            [t->_ink[t->_kinds[line] == IS_NEW ? NEW : GONE] setFill];
+            NSRectFill(NSMakeRect(0, y, w - MAP_EDGE, MAP_LINE));
+            [t->_ink[t->_kinds[line] == IS_NEW ? NEW_MARK : GONE_MARK] setFill];
+            NSRectFill(NSMakeRect(2, y, 2, MAP_LINE));
+        }
+        NSUInteger from = t->_starts[line], end = MIN(line + 1 < t->_count ? t->_starts[line + 1] : size, size);
+        if (from >= end) continue;
+        NSUInteger n = MIN(end - from, most), col = 0, have = 0;
+        [all getCharacters:said range:NSMakeRange(from, n)];
+        NSColor *ink = nil;
+        for (NSUInteger i = 0; i <= n; i++) {
+            while (run < t->_runs && t->_ends[run] <= from + i) run++;
+            NSColor *now = i < n && run < t->_runs ? t->_paints[@(t->_colors[run])][NSForegroundColorAttributeName] : t->_ink[INK];
+            if (have && (i == n || now != ink)) {
+                CTFontGetGlyphsForCharacters(font, out, glyphs, have);
+                CGContextSetFillColorWithColor(to, [ink colorWithAlphaComponent:0.8].CGColor);
+                CTFontDrawGlyphs(font, glyphs, places, have, to);
+                have = 0;
+            }
+            if (i == n || col >= most) { if (i < n) continue; break; }
+            ink = now;
+            unichar c = said[i];
+            // Tabs are four wide, as in the code.
+            if (c == '\t') { col += 4 - col % 4; continue; }
+            if (c > ' ') { out[have] = c; places[have++] = CGPointMake(MAP_LEFT + col * MAP_LETTER, -(y + MAP_LINE - 0.4)); }
+            col++;
+        }
+    }
+    CGContextRestoreGState(to);
+    [t->_ink[GONE_MARK] setFill];
+    for (NSUInteger line = first; line <= last; line++) if (t->_cuts[line]) NSRectFill(NSMakeRect(2, line * MAP_LINE - _off - 0.5, 6, 1));
+    // What changed in the whole file, also where the map does not reach now.
+    double each = MIN(room / t->_count, MAP_LINE);
+    for (NSUInteger line = 0; line <= t->_count; line++) {
+        BOOL cut = t->_cuts[line];
+        if (!cut && (line == t->_count || t->_kinds[line] == SAME)) continue;
+        NSUInteger end = line + 1;
+        while (!cut && end < t->_count && t->_kinds[end] == t->_kinds[line] && !t->_cuts[end]) end++;
+        [t->_ink[cut && (line == t->_count || t->_kinds[line] == SAME) ? GONE_MARK : t->_kinds[line] == IS_NEW ? NEW_MARK : GONE_MARK] setFill];
+        NSRectFill(NSMakeRect(w - 3, MIN(line * each, room - 2), 3, MAX((end - line) * each, 2)));
+        line = end - 1;
+    }
+}
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    for (NSTrackingArea *a in self.trackingAreas.copy) [self removeTrackingArea:a];
+    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect owner:self userInfo:nil]];
+}
+- (void)mouseEntered:(NSEvent *)e { _over = YES; [self paintLens]; }
+- (void)mouseExited:(NSEvent *)e { _over = NO; [self paintLens]; }
+- (void)mouseDown:(NSEvent *)e {
+    StraysListing *t = _text;
+    if (!t->_count) return;
+    double y = [self convertPoint:e.locationInWindow fromView:nil].y;
+    NSRect lens = _lens.frame;
+    if (y < lens.origin.y || y > NSMaxY(lens)) {
+        // The line that was pressed comes to the middle.
+        NSUInteger line = MIN((NSUInteger)MAX((y + _off) / MAP_LINE, 0), t->_count - 1);
+        map_scroll(t, MAX(0, map_line_top(t, line) - t.enclosingScrollView.contentSize.height / 2));
+        [self follow];
+        lens = _lens.frame;
+    }
+    _grip = MIN(MAX(y - lens.origin.y, 0), lens.size.height);
+    _held = YES;
+    [self paintLens];
+}
+- (void)mouseDragged:(NSEvent *)e {
+    StraysListing *t = _text;
+    if (!_held || !t->_count) return;
+    double y = [self convertPoint:e.locationInWindow fromView:nil].y, way = MIN(self.full, self.bounds.size.height) - _lens.frame.size.height;
+    if (way <= 0) return;
+    double most = MAX(t.frame.size.height - t.enclosingScrollView.contentSize.height, 0);
+    map_scroll(t, MIN(MAX((y - _grip) / way, 0), 1) * most);
+}
+- (void)mouseUp:(NSEvent *)e { _held = NO; [self paintLens]; }
+- (void)scrollWheel:(NSEvent *)e { [_text.enclosingScrollView scrollWheel:e]; }
+@end
+
+// Around them: the numbers at the left, the map at the right, and the code with its scrollers in what is left.
 @interface StraysListingBox : NSView
 @end
 @implementation StraysListingBox
@@ -164,7 +330,7 @@ static NSFont *code_font(double size) { return [NSFont monospacedSystemFontOfSiz
 @end
 
 // One for each side, as both can show code.
-typedef struct { StraysListingBox *box; StraysListingScroll *scroll; StraysListing *text; StraysListingNumbers *numbers; NSTextStorage *store; uint64_t page; double side; } CodePlace;
+typedef struct { StraysListingBox *box; StraysListingScroll *scroll; StraysListing *text; StraysListingNumbers *numbers; StraysListingMap *map; NSTextStorage *store; uint64_t page; double side; BOOL maps; } CodePlace;
 static CodePlace g_code[2];
 static NSMutableDictionary<NSNumber *, NSNumber *> *g_at;  // how far each page was scrolled
 
@@ -217,12 +383,20 @@ static CodePlace *code_place(uint32_t which) {
     StraysListingNumbers *n = c->numbers = [[StraysListingNumbers alloc] initWithFrame:NSZeroRect];
     n->_text = t;
     n.clipsToBounds = YES;
+    StraysListingMap *m = c->map = [[StraysListingMap alloc] initWithFrame:NSZeroRect];
+    m->_text = t;
+    m.clipsToBounds = YES;
+    m.hidden = YES;
+    m->_lens = [[StraysListingLens alloc] initWithFrame:NSZeroRect];
+    m->_lens.wantsLayer = YES;
+    [m addSubview:m->_lens];
     [box addSubview:s];
     [box addSubview:n];
+    [box addSubview:m];
     // They go along when the code scrolls, and when the search comes in over it.
     s.contentView.postsBoundsChangedNotifications = s.contentView.postsFrameChangedNotifications = YES;
     for (NSNotificationName moved in @[NSViewBoundsDidChangeNotification, NSViewFrameDidChangeNotification])
-        [NSNotificationCenter.defaultCenter addObserverForName:moved object:s.contentView queue:nil usingBlock:^(NSNotification *x) { n.needsDisplay = YES; }];
+        [NSNotificationCenter.defaultCenter addObserverForName:moved object:s.contentView queue:nil usingBlock:^(NSNotification *x) { n.needsDisplay = YES; [m follow]; }];
     strays_share_keys(box, ^BOOL(NSEvent *e) { return code_wants(c, e); }, ^{ [t.window makeFirstResponder:t]; });
     return c;
 }
@@ -236,6 +410,8 @@ static double line_top(CodePlace *c, NSUInteger line) {
 }
 // The numbers take their column and the scroll view what is left. What wraps does so in that width, and a ground under a line
 // reaches the end of the panel.
+// In a narrow panel the code needs the room of the map.
+static const double MAP_LEAST = 460;
 // Formatted text has no numbers, and stays in the middle of a wide panel: longer lines are hard to follow.
 static const double PROSE_MOST = 760;
 static void fit_beside(CodePlace *c) {
@@ -243,7 +419,10 @@ static void fit_beside(CodePlace *c) {
     double side = c->text->_formatted ? 0 : c->side;
     c->numbers.hidden = c->text->_formatted;
     c->numbers.frame = NSMakeRect(0, 0, side, all.size.height);
-    c->scroll.frame = NSMakeRect(side, 0, MAX(all.size.width - side, 0), all.size.height);
+    BOOL maps = c->maps && !c->text->_formatted && c->text->_count && all.size.width >= MAP_LEAST;
+    c->map.hidden = !maps;
+    c->map.frame = NSMakeRect(all.size.width - MAP_W, 0, MAP_W, all.size.height);
+    c->scroll.frame = NSMakeRect(side, 0, MAX(all.size.width - side - (maps ? MAP_W : 0), 0), all.size.height);
     [c->scroll tile];
     double w = MAX(c->scroll.contentView.bounds.size.width, 1);
     BOOL wraps = c->text.textContainer.widthTracksTextView;
@@ -252,6 +431,7 @@ static void fit_beside(CodePlace *c) {
     if (c->text.minSize.width != w) c->text.minSize = NSMakeSize(w, 0);
     if (wraps) c->text.textContainer.size = NSMakeSize(MAX(w - 2 * c->text.textContainerInset.width, 1), CGFLOAT_MAX);
     if (wraps ? c->text.frame.size.width != w : c->text.frame.size.width < w) [c->text setFrameSize:NSMakeSize(w, c->text.frame.size.height)];
+    [c->map follow];
 }
 static void scroll_to(CodePlace *c, double y) {
     // What is above has to be laid out first, or it moves when it is.
@@ -261,7 +441,10 @@ static void scroll_to(CodePlace *c, double y) {
     [clip scrollToPoint:[clip constrainBoundsRect:(NSRect){{0, y}, clip.bounds.size}].origin];
     [c->scroll reflectScrolledClipView:clip];
     c->numbers.needsDisplay = YES;
+    [c->map follow];
 }
+static double map_line_top(StraysListing *t, NSUInteger line) { for (int i = 0; i < 2; i++) if (g_code[i].text == t) return line_top(&g_code[i], line); return 0; }
+static void map_scroll(StraysListing *t, double y) { for (int i = 0; i < 2; i++) if (g_code[i].text == t) scroll_to(&g_code[i], y); }
 static double scrolled(CodePlace *c) { return c->scroll.contentView.bounds.origin.y; }
 
 // `lines`: from which line, how many and what they are, three numbers each.
@@ -285,6 +468,7 @@ void strays_code_text(uint32_t which, uint64_t page, const uint8_t *path, uint64
         for (int i = 0; i < INKS; i++) t->_ink[i] = color_of(inks[i]);
 
         t->_formatted = formatted;
+        c->maps = look & 4;
         t.horizontallyResizable = !wraps;
         t.textContainer.widthTracksTextView = wraps;
         if (!wraps) t.textContainer.size = NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX);
@@ -366,6 +550,8 @@ void strays_code_text(uint32_t which, uint64_t page, const uint8_t *path, uint64
         [t setSelectedRange:NSMakeRange(0, 0)];
         double y = same ? 0 : [g_at[@(page)] doubleValue];
         if (kept) for (NSUInteger i = kept - 1; i < count; i++) if (t->_numbers[i] == kept) { y = line_top(c, i) + off; break; }
+        c->map.needsDisplay = YES;
+        [c->map paintLens];
         scroll_to(c, y);
         t.needsDisplay = YES;
     }

@@ -127,7 +127,7 @@ pub fn State.called(mut s: State, no: u64, line: [u8]) {
             let done = try s.call(i, notification.method, notification.params ?? "{}")
             if done is .Err(e) { jsonrpc.encode_error_into(.Null, e, mut out) }
         }
-        .Ok(.Response { response }) => { let id = s.links[i].id.clone(); if response.id.as_i64() is .Some(asked) { if !s.form_done(id, asked, if response.outcome is .Result { raw } { .Some(raw.clone()) } else { .None }) && !s.told_before(id, asked, if response.outcome is .Result { raw } { .Some(raw.clone()) } else { .None }) { s.answered(id, asked, if response.outcome is .Result { raw } { raw.trim() == "true" } else { false }) } } }
+        .Ok(.Response { response }) => { let id = s.links[i].id.clone(); if response.id.as_i64() is .Some(asked) { if !s.form_done(id, asked, if response.outcome is .Result { raw } { .Some(raw.clone()) } else { .None }) && !s.page_sent(id, asked, if response.outcome is .Result { raw } { .Some(raw.clone()) } else { .None }) && !s.told_before(id, asked, if response.outcome is .Result { raw } { .Some(raw.clone()) } else { .None }) { s.answered(id, asked, if response.outcome is .Result { raw } { raw.trim() == "true" } else { false }) } } }
     }
     if out.is_empty() { return }
     if s.link(no) is .Some(i) { s.send_link(i, out.view_of()) }
@@ -243,8 +243,11 @@ priv fn State.call(mut s: State, i: u64, what: str, raw: str) -> str fails { jso
             s.pages[at].what = .Code
         } else if to.tree is .Some(tree) {
             if tree.rows.len() > ROWS_MOST { fail refuse("more than $ROWS_MOST rows") }
-            s.pages[at].tree = tree.clone()
+            let tree = tree.clone()
+            if !tree.settle() { fail refuse("each act needs an id and a title, the button a name, and there are $ACTS_MOST acts at most") }
+            s.pages[at].tree = tree
             s.pages[at].what = .Tree
+            s.fill_draft(at)
             s.pages[at].scroll = std.num.min<f32>(s.pages[at].scroll, s.page_most(at))
         } else if to.fields is .Some(fields) {
             if fields.rows.len() > FIELDS_MOST { fail refuse("more than $FIELDS_MOST rows") }

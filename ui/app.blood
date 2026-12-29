@@ -63,6 +63,10 @@ pub enum Task {
     PickTheme { id: u64 }
     /// Ask before a space goes.
     AskDrop { id: u64, ask: Question }
+    /// Something to do on a page of a plugin, see `compose.blood`; the menu beside its button; and what was copied, for its field.
+    AskAct { no: u64, row: str, act: str, sends: bool, ask: Question }
+    SendMenu { no: u64 }
+    PasteDraft { no: u64 }
     /// Offer emoji beside the row this is for.
     PickIcon { what: IconOf }
     /// Bring the main window to the front.
@@ -327,6 +331,16 @@ pub enum Msg {
     /// The same for the page of a plugin. A press on a row in it, and on the switch for what changed.
     ClosePage { no: u64 }
     PressRow { no: u64, row: str }
+    /// What a plugin offers for a row, or with "" for its page, and the same after the question. `sends` goes with the text over the rows.
+    ActRow { no: u64, row: str, act: str, sends: bool }
+    DoAct { no: u64, row: str, act: str, sends: bool }
+    DraftTyped { no: u64, change: ui.FieldChange }
+    /// Enter in it: the line ends there.
+    BreakDraft { no: u64 }
+    PasteDraft { no: u64 }
+    LeaveDraft
+    SendDraft { no: u64 }
+    SendMenu { no: u64 }
     TurnChanges { no: u64 }
     /// The one that shows Markdown formatted.
     TurnPreview { no: u64 }
@@ -1704,6 +1718,14 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ShowTab { tab } => { s.show_tab(tab); if tab is .Preview | .Page { .. } { s.pane.keys = .None; cmds.focus(ui.Id.none()) } }
         .ClosePage { no } => { s.close_page(no, true); cmds.focus(ui.Id.none()) }
         .PressRow { no, row } => s.press_row(no, row)
+        .ActRow { no, row, act, sends } => s.act_row(no, row, act, sends)
+        .DoAct { no, row, act, sends } => s.do_act(no, row, act, sends)
+        .DraftTyped { no, change } => s.draft_typed(no, change)
+        .BreakDraft { no } => s.draft_put(no, "\n")
+        .PasteDraft { no } => s.todo.push(.PasteDraft { no })
+        .LeaveDraft => cmds.focus(ui.Id.none())
+        .SendDraft { no } => s.send_draft(no)
+        .SendMenu { no } => s.todo.push(.SendMenu { no })
         .TurnChanges { no } => s.turn_changes(no)
         .TurnPreview { no } => s.turn_preview(no)
         .EditField { no, row } => { s.open_form(no, row); s.todo.push(.TypeField { no, at: 0, part: if row.is_empty() { .Name } else { .Value } }) }

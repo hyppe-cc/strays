@@ -4,16 +4,16 @@ namespace strays_code
 
 /// As `page.set` takes it, see docs/PLUGINS.md.
 @derive(std.Json)
-struct Shown { text: str = "", colors: Vec<u32> = [], lines: Vec<u32> = [], plus: u64 = 0, minus: u64 = 0, shows: bool = true, wraps: bool = false, markdown: bool = false, note: str = "" }
+struct Shown { text: str = "", colors: Vec<u32> = [], lines: Vec<u32> = [], plus: u64 = 0, minus: u64 = 0, shows: bool = true, wraps: bool = false, markdown: bool = false, map: bool = false, note: str = "" }
 
 priv const NEW: u32 = 1
 priv const GONE: u32 = 2
 /// Longer lines are made by tools. They wrap, and nobody needs their colours.
 priv const LINE_MOST: u64 = 2_000
 
-fn shown(path: str, text: str, before: Option<str>, shows: bool, cut: bool) -> Shown {
+fn shown(path: str, text: str, before: Option<str>, shows: bool, cut: bool, map: bool = false) -> Shown {
     let name = std.path.file_name(path) ?? path
-    let out = Shown { shows, markdown: marked(name), note: if cut { "…" } else { "" } }
+    let out = Shown { shows, map, markdown: marked(name), note: if cut { "…" } else { "" } }
     out.wraps = longest(text) > LINE_MOST || prose(name)
     out.text = text.clone()
     if !out.wraps { out.colors = colour(name, text) }

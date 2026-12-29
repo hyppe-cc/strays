@@ -200,7 +200,7 @@ pub const TREE_HEAD: f32 = 46.0
 pub fn State.page_most(s: State, i: u64) -> f32 {
     if s.pages[i].what is .Fields { return s.fields_most(i) }
     if !(s.pages[i].what is .Tree) { return 0.0 }
-    std.num.max<f32>(s.pages[i].tree.rows.len().to_f32() * TREE_ROW + 2.0 * EDGE + TREE_HEAD - s.page_room(i), 0.0)
+    std.num.max<f32>(s.pages[i].tree.rows.len().to_f32() * TREE_ROW + 2.0 * EDGE + s.tree_head(i) - s.page_room(i), 0.0)
 }
 /// How high a page is: a panel under its tabs, or the place of the files under their bar.
 pub fn State.page_room(s: State, i: u64) -> f32 {
@@ -209,15 +209,32 @@ pub fn State.page_room(s: State, i: u64) -> f32 {
 }
 /// What lies over a page in the place of the files.
 priv fn State.page_top(s: State) -> f32 { BAR_H + if s.thin() { s.thin_bar() } else { 0.0 } + if s.has_notice() { NOTICE_H } else { 0.0 } }
+/// Where a page lies in the window.
+pub fn State.page_place(s: State, i: u64) -> ui.Rect {
+    if !s.is_inside(i) { return s.page_in(s.page_side(i)) }
+    let at = s.lay().main
+    ui.Rect { x: at.x, y: at.y + s.page_top(), w: at.w, h: s.page_room(i) }
+}
+/// Which row of a page lies under a point of the window.
+priv fn State.row_under(s: State, i: u64, x: f32, y: f32) -> Option<u64> {
+    let at = s.page_place(i)
+    let top = at.y + s.tree_head(i)
+    if !(s.pages[i].what is .Tree) || x < std.num.max<f32>(at.x, s.cover()) || x >= at.x + at.w || y < top || y >= at.y + at.h { return .None }
+    let r = ((y - top + std.num.min<f32>(s.pages[i].scroll, s.page_most(i))) / TREE_ROW).to_u64()
+    if r < s.pages[i].tree.rows.len() { .Some(r) } else { .None }
+}
+/// The page with rows under a point, and which of them is there.
+pub fn State.page_row_at(s: State, x: f32, y: f32) -> Option<(u64, u64)> {
+    if s.viewing { return .None }
+    if s.viewed() is .Some(i) { if s.row_under(i, x, y) is .Some(r) { return .Some((i, r)) } }
+    for side in [Side.Right, Side.Bottom] { if s.page_in_front(side) is .Some(i) { if s.row_under(i, x, y) is .Some(r) { return .Some((i, r)) } } }
+    .None
+}
 /// The file of a row there, under a point of the window. Only what lies in the folder of the page: what a plugin says of
 /// other places is not carried out of Strays.
 pub fn State.page_file_at(s: State, x: f32, y: f32) -> Option<str> {
     let .Some(i) = s.viewed() else { return .None }
-    let at = s.lay().main
-    let top = at.y + s.page_top() + TREE_HEAD
-    if !(s.pages[i].what is .Tree) || x < std.num.max<f32>(at.x, s.cover()) || x >= at.x + at.w || y < top || y >= at.y + s.page_top() + s.page_room(i) { return .None }
-    let r = ((y - top + std.num.min<f32>(s.pages[i].scroll, s.page_most(i))) / TREE_ROW).to_u64()
-    if r >= s.pages[i].tree.rows.len() { return .None }
+    let .Some(r) = s.row_under(i, x, y) else { return .None }
     let path = s.pages[i].tree.rows[r].path.clone()
     if path.is_empty() || path == s.pages[i].dir || !is_under(path, s.pages[i].dir) || std.path.normalize(path) != path { .None } else { .Some(path) }
 }

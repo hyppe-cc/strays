@@ -1,0 +1,132 @@
+/// What people do on a page with rows: act on one of them, or on all of the page, and write a text over them that the plugin
+/// sends, such as the message of a commit. The plugin says what there is to do, see `PageAct`; Strays draws it, asks first
+/// where that is wanted, and passes it on. `view_page.blood` has how it looks.
+namespace strays
+
+@derive(std.Json) priv struct RowAct { page: str, row: str, act: str }
+@derive(std.Json) priv struct PageSend { page: str, text: str, act: str }
+/// What a plugin answers: "" when it is done, or why not.
+@derive(std.Json) priv struct SendDone { wrong: str = "" }
+
+/// The field, the button under it, and the room around them.
+pub const WRITE_H: f32 = 34.0
+pub const WRITE_GAP: f32 = 8.0
+pub const SEND_H: f32 = 30.0
+pub const SEND_MORE: f32 = 30.0
+/// Two lines that say why it was not sent.
+pub const WRONG_H: f32 = 36.0
+/// More than this nobody finds in a menu.
+pub const ACTS_MOST: u64 = 24
+/// A field has one line, so the end of a line is a sign in it.
+priv const BREAK: str = "⏎"
+
+/// What stands over the rows of a page: its title, and the field with its button when it has one.
+pub fn State.tree_head(s: State, i: u64) -> f32 {
+    if s.pages[i].tree.compose.is_none() { return TREE_HEAD }
+    TREE_HEAD + WRITE_H + WRITE_GAP + SEND_H + WRITE_GAP + if s.pages[i].wrong.is_empty() { 0.0 } else { WRONG_H }
+}
+/// The button beside the one that sends, which opens the other ways to do it. In the window, for the menu.
+pub fn State.send_spot(s: State, i: u64) -> ui.Rect {
+    let at = s.page_place(i)
+    ui.Rect { x: at.x + at.w - PAGE_PAD - SEND_MORE, y: at.y + TREE_HEAD + WRITE_H + WRITE_GAP, w: SEND_MORE, h: SEND_H }
+}
+pub fn TreeSheet.act(t: TreeSheet, id: str) -> Option<PageAct> {
+    for a in t.acts { if a.id == id { return .Some(a.clone()) } }
+    .None
+}
+/// Without the points that say that a question follows.
+priv fn PageAct.ok(a: PageAct) -> str { if a.title.ends_with("…") { a.title[..a.title.len() - 3].clone() } else { a.title.clone() } }
+
+/// Checks what a plugin sends, and makes its words fit to show.
+fn TreeSheet.settle(mut t: TreeSheet) -> bool {
+    if t.acts.len() > ACTS_MOST { return false }
+    for a in mut t.acts {
+        a.title = plain(a.title)
+        a.icon = plain(a.icon)
+        a.ask = plain(a.ask, 200)
+        a.why = plain(a.why, 300)
+        if a.id.is_empty() || a.title.is_empty() { return false }
+    }
+    if t.compose is .Some(c) {
+        let send = plain(c.send)
+        if send.is_empty() { return false }
+        t.compose = .Some(Compose { hint: plain(c.hint, 100), send, ..c.clone() })
+    }
+    true
+}
+
+/// People chose something for a row, or with "" for the page. Some of it asks first.
+fn State.act_row(mut s: State, no: u64, row: str, act: str, sends: bool = false) {
+    let .Some(i) = s.page_no(no) else { return }
+    let .Some(a) = s.pages[i].tree.act(act) else { return }
+    if a.ask.is_empty() { s.do_act(no, row, act, sends); return }
+    let name = ""
+    for r in s.pages[i].tree.rows { if r.id == row { name = r.title.clone() } }
+    s.todo.push(.AskAct { no, row: row.clone(), act: act.clone(), sends, ask: Question { title: a.ask.replace("{}", name), info: a.why.replace("{}", name), ok: a.ok() } })
+}
+/// They agreed, or nothing had to be asked. The page may have changed meanwhile: the plugin looks again itself.
+fn State.do_act(mut s: State, no: u64, row: str, act: str, sends: bool) {
+    let .Some(i) = s.page_no(no) else { return }
+    if sends { s.send_page(i, act); return }
+    let plugin = s.pages[i].plugin.clone()
+    s.tell_plugin(plugin, "row.act", std.json.encode(RowAct { page: s.pages[i].id.clone(), row: row.clone(), act: act.clone() }), true)
+}
+
+/// Whether the button does something: there is a text, and nothing is on its way.
+pub fn State.can_send(s: State, i: u64) -> bool {
+    let .Some(c) = s.pages[i].tree.compose else { return false }
+    !c.off && s.pages[i].sending == 0 && !s.pages[i].draft.value.replace(BREAK, "").trim().is_empty()
+}
+fn State.send_draft(mut s: State, no: u64) { if s.page_no(no) is .Some(i) { if s.can_send(i) { s.send_page(i, "") } } }
+priv fn State.send_page(mut s: State, i: u64, act: str) {
+    // Once is enough.
+    if s.pages[i].sending != 0 { return }
+    let plugin = s.pages[i].plugin.clone()
+    let .Some(at) = s.wake_plugin(plugin) else { return }
+    s.asked_no += 1
+    s.links[at].asked = .Some(s.pane.now)
+    let text = s.pages[i].draft.value.replace(BREAK, "\n").trim()
+    let line = std.bytes.Bytes.new()
+    let made = try jsonrpc.encode_request_raw_into(.Int { value: s.asked_no }, "page.send", .Some(std.json.encode(PageSend { page: s.pages[i].id.clone(), text, act: act.clone() })), mut line)
+    if made is .Err(_) { return }
+    s.send_link(at, line.view_of())
+    s.pages[i].sending = s.asked_no
+    s.pages[i].wrong = ""
+}
+/// The plugin answered. `false` when it was about something else.
+fn State.page_sent(mut s: State, plugin: str, no: i64, raw: Option<str>) -> bool {
+    if no == 0 { return false }
+    for i in 0..s.pages.len() {
+        if s.pages[i].plugin != plugin || s.pages[i].sending != no { continue }
+        let wrong = tr(s.lang, .NotSaved)
+        if raw is .Some(text) { let read = try std.json.decode<SendDone>(text); if read is .Ok(d) { wrong = plain(d.wrong, 400) } }
+        s.pages[i].sending = 0
+        s.pages[i].wrong = wrong.clone()
+        if wrong.is_empty() { s.pages[i].draft.set("") }
+        return true
+    }
+    false
+}
+/// What a plugin wants in the field comes in only while nobody wrote something there.
+fn State.fill_draft(mut s: State, i: u64) {
+    let .Some(c) = s.pages[i].tree.compose else { return }
+    if !c.fill.is_empty() && s.pages[i].draft.value.is_empty() { s.pages[i].draft.set(c.fill.trim().replace("\r", "").replace("\n", BREAK)) }
+}
+
+/// Typed in the field. While it is on its way nothing changes, or what is typed then would go with it.
+fn State.draft_typed(mut s: State, no: u64, change: ui.FieldChange) {
+    let .Some(i) = s.page_no(no) else { return }
+    if s.pages[i].sending != 0 && !(change.operation is .Select) { return }
+    if !(change.operation is .Select) { s.pages[i].wrong = "" }
+    let _ = s.pages[i].draft.apply_change(change)
+}
+/// What was copied, with its lines, or the end of a line.
+pub fn State.draft_put(mut s: State, no: u64, text: str) {
+    let .Some(i) = s.page_no(no) else { return }
+    let end = text.len()
+    while end > 0 && text != "\n" && (text.byte(end - 1) == '\n' || text.byte(end - 1) == '\r') { end -= 1 }
+    if end == 0 { return }
+    let kept: str = text[..end].clone()
+    let one = kept.replace("\r", "").replace("\n", BREAK)
+    s.draft_typed(no, ui.FieldChange { operation: .Paste, selection: s.pages[i].draft.selection, text: one })
+}

@@ -150,6 +150,8 @@ The owner's changes after using the app. In the order they are built:
 | 85 | Corners as on the Mac, shadows and inset shadows for the shell | R-167 | `bridge/strays_plate.m`, `bridge/strays_theme.m`, `ui/plate.blood` | done, asked for by the owner. Seen in pictures with a light and a dark theme; not over a whole screen, and not yet seen by them |
 | 86 | The switch of the bar and the emoji picker on macOS 27, and a bar that is less plain | R-168 | `bridge/strays_native.m`, `bridge/strays_emoji.m` | done, reported by the owner. Tried with made-up presses and keys, not yet by them |
 | 87 | Emoji and labels on the shell in their right colours | R-169 | `ui/faces.blood`, `ui/plate.blood`, `bridge/strays_theme.m`, `bridge/strays_plate.m` | done, reported by the owner. Seen in pictures, light and dark, not yet by them |
+| 88 | Changes in Source Control: message, commit, amend, undo, stage, revert, delete | R-170, R-171, R-149 | `plugins/source/act.blood`, `ui/compose.blood`, `ui/view_page.blood`, `host/page.blood` | done, asked for by the owner with a picture of VS Code. Tried in temporary repositories, not yet by them. Signing with a passphrase, LFS and submodules are not tried |
+| 89 | A map of the file beside the code | R-172 | `bridge/strays_code.m`, `plugins/code/` | done, asked for by the owner with a picture of VS Code. Seen in pictures, dark and light, not yet by them |
 
 ## Stage 5: release
 

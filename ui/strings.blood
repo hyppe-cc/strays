@@ -25,7 +25,7 @@ namespace strays
     NewItem, MakeSpace, MakeIt, SpaceName, ChooseTheme, EditTheme, LookAuto, LookLight, LookDark, Opacity, Noise, AddColor, DropColor, ColorCode, SameAs, NoColor
     MediaOnly, MediaInfo, NoMedia, OnlyOthers, ShowAll
     Project, FolderMenu, OpenIn, OpenWith, NoApp, AppGone, NotWritten, StaysPut
-    AtWork, AllTabs, KeepSide, FloatSide, SideTitle, SideWhy, SideStays, SideFloats, FilesView, PressFile, ShowChanges, HideChanges, ShowSource
+    AtWork, AllTabs, KeepSide, FloatSide, SideTitle, SideWhy, SideStays, SideFloats, FilesView, PressFile, ShowChanges, HideChanges, ShowSource, AtIt
     PluginOptions, RightBar
     FieldName, FieldValue, FieldNote, ValueHint, NoteHint, AddAnother, EditIt, Save, RemoveSure, NotSaved, NoneRead, FindField, NoFields, NoFound
     Plugins, ShowBottom, HideBottom, ShowRight, HideRight, Preview, MoveRight, MoveBottom, MorePlugins, NotStarted, PluginFell, BadPlugin, ItEnded, EndedHow, AskPaste, PasteWhy, Paste, AskEnd, EndWhy, AskQuit, QuitWhy, Quit
@@ -58,6 +58,7 @@ pub fn tr(l: Lang, t: Text) -> str {
         .ShowChanges => ("Show what changed", "Mostrar lo que cambió")
         .HideChanges => ("Hide what changed", "Ocultar lo que cambió")
         .ShowSource => ("Show the Markdown", "Mostrar el Markdown")
+        .AtIt => ("Working on it", "En ello")
         .ShowBottom => ("Show the panel below", "Mostrar el panel de abajo")
         .HideBottom => ("Hide the panel below", "Ocultar el panel de abajo")
         .ShowRight => ("Show the panel at the right", "Mostrar el panel de la derecha")

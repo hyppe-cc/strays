@@ -12,6 +12,10 @@
     { "id": "open", "title": "Code view", "es": "Vista de código", "choices": [
       { "id": "always", "title": "Always in projects", "es": "Siempre en proyectos" },
       { "id": "asked", "title": "When a file opens", "es": "Al abrir un archivo" }
+    ] },
+    { "id": "map", "title": "Map of the file", "es": "Mapa del archivo", "choices": [
+      { "id": "shown", "title": "Beside the code", "es": "Junto al código" },
+      { "id": "hidden", "title": "Hidden", "es": "Oculto" }
     ] }
   ],
   "opens": [{ "types": ["code", "text", "markdown"], "priority": 100 }],

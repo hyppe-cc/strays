@@ -180,11 +180,14 @@ Keeps the translucent shell and the viewer of 1.3 (screenshots in [`ref/`](../re
 - Code 12 medium in the mono of macOS. Numbers in 11, dimmed, at the right of their column. The file is shown as it is now. A new line has a green ground over the whole width and a `+` beside its number, for people who do not see the colours. Lines that are gone are not written out: where nothing took their place a short red tick lies between two numbers, and the switch says how many. A deleted file has a page that only says so.
 - The line that was asked for stands a third of the way down, and is picked.
 - The numbers have a column of their own, and the code scrolls beside it with its scrollers. The wheel over the numbers moves the code.
+- At the right a map of the file, 104 points wide and 2 for each line, in the colours of the code. New lines have a green ground and gone ones a red tick, and at its edge marks say where in the whole file they are. What is on screen is lit, more under the pointer. Under 460 points of room, and while Markdown shows formatted, there is none.
 - Markdown has a button Preview beside the switch, lit while it shows formatted, as in [Preview](#preview): no numbers, nothing about changes, and in a wide panel in the middle, 760 points at most. Each of the two keeps its place. Going to a line shows the text again.
 
 ## Source Control
 
 - The branch, and under it how many files changed. Groups Conflicts, Staged, Changed and New, each with its number. A row has icon, name, folder dimmed, `+` and `−`, and the letter.
+- At the right of the branch Undo Last Commit… and Refresh. Under it the message, 34 points with a blue rim while it is typed in, and the button, 30 points: blue when it can commit, else a card with dimmed words. A `⌄` at its end opens the other ways. What went wrong is in red under it, two lines at most.
+- Under the pointer a row shows its first two buttons in the place of the numbers; the letter stays. The name of a group has them always, dimmed. All that can be done is in the menu of a right-click.
 
 ## Names and values
 

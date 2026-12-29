@@ -1,0 +1,116 @@
+namespace strays
+
+priv const ACTS: str = "\"acts\":[{\"id\":\"stage\",\"title\":\"Stage\",\"icon\":\"plus\"},{\"id\":\"revert\",\"title\":\"Revert…\",\"icon\":\"minus\",\"ask\":\"Revert “{}”?\",\"why\":\"{} goes to the Trash.\"},{\"id\":\"trash\",\"title\":\"Delete\",\"icon\":\"trash\"},{\"id\":\"again\",\"title\":\"Refresh\",\"icon\":\"arrow.clockwise\"},{\"id\":\"amend\",\"title\":\"Amend…\",\"icon\":\"pencil\",\"ask\":\"Change it?\"}]"
+
+/// A page with rows that can be acted on, and a field over them.
+priv fn with_changes(compose: str = "{\"hint\":\"Message\",\"send\":\"Commit\",\"more\":[\"amend\"]}") -> State {
+    let s = bureau()
+    in_source(mut s)
+    let rows = "{\"id\":\"changed\",\"title\":\"Changed\",\"note\":\"1\",\"head\":true,\"acts\":[\"stage\"]},{\"id\":\"r\",\"title\":\"b.ts\",\"path\":\"$DEMO/b.ts\",\"mark\":\"M\",\"plus\":3,\"acts\":[\"revert\",\"stage\",\"trash\",\"none\"]}"
+    assert calls_in(mut s, "source", "page.set", "{\"id\":\"list\",\"tree\":{\"title\":\"main\",$ACTS,\"top\":[\"again\"],\"compose\":$compose,\"rows\":[$rows]}}").contains("null")
+    at_rest(mut s)
+    s
+}
+priv fn source_heard(mut s: State) -> str { let at = s.wake_plugin("source") ?? return "gone"; mail(mut s, at) }
+priv fn sent(mut s: State, wrong: str) { let at = s.wake_plugin("source") ?? return; let _ = api_says(mut s, at, "{\"jsonrpc\":\"2.0\",\"id\":${s.asked_no},\"result\":{\"wrong\":\"$wrong\"}}") }
+priv fn rows_page() -> ui.Id { ui.key("root").child("edge").child("body").child("main").child("files").child("middle").child("rows page") }
+
+test "a message is written with real keys, goes to the plugin once, and stays until that says yes" {
+    let s = with_changes()
+    let no = s.pages[0].no
+    let r = rig(s)
+    let field = r.scene.rect_of(rows_page().child("compose").child("write").child("field")) ?? NOWHERE
+    let button = r.scene.rect_of(rows_page().child("compose").child("send").child("main")) ?? NOWHERE
+    assert field.w > 150.0 && field.h == WRITE_H && button.w > 100.0 && button.h == SEND_H && button.y >= field.y + field.h
+    let _ = source_heard(mut s)
+    // Empty, there is nothing to send.
+    click(mut r, mut s, button.x + 20.0, button.y + 10.0)
+    assert !source_heard(mut s).contains("page.send") && !s.can_send(0)
+    click(mut r, mut s, field.x + 30.0, field.y + 16.0)
+    s.todo.clear()
+    let cursor = s.cursor.clone()
+    input(mut r, mut s, .Commit { text: "Fix it" })
+    input(mut r, mut s, .Key { key: .Enter })
+    input(mut r, mut s, .Commit { text: "Because" })
+    for _i in 0u64..2 { input(mut r, mut s, .Key { key: .Char { ch: 'v' }, mods: ui.Mods { cmd: true } }) }
+    assert s.todo.len() == 2 && s.todo[0] is .PasteDraft && s.cursor == cursor
+    s.draft_put(no, "\r\nand more\n")
+    input(mut r, mut s, .Key { key: .Enter, mods: ui.Mods { cmd: true } })
+    input(mut r, mut s, .Key { key: .Enter, mods: ui.Mods { cmd: true } })
+    let told = source_heard(mut s)
+    assert told.contains("\"text\":\"Fix it\\nBecause\\nand more\"") && told.split("page.send").len() == 2
+    // What is typed while it is on its way would go with it.
+    input(mut r, mut s, .Commit { text: "x" })
+    let tall = s.tree_head(0)
+    sent(mut s, "Tests failed")
+    assert !s.pages[0].draft.value.ends_with("x") && s.pages[0].wrong == "Tests failed" && s.pages[0].draft.value.starts_with("Fix it") && s.tree_head(0) > tall
+    assert rig(s).scene.rect_of(rows_page().child("compose").child("wrong")).is_some()
+    send(mut s, .SendDraft { no })
+    assert s.pages[0].wrong.is_empty()
+    sent(mut s, "")
+    assert s.pages[0].draft.value.is_empty() && s.pages[0].sending == 0
+    // Backspace in the field never reaches a file.
+    s.todo.clear()
+    input(mut r, mut s, .Key { key: .Backspace, mods: ui.Mods { cmd: true } })
+    input(mut r, mut s, .Key { key: .Escape })
+    assert s.todo.is_empty() && s.pages.len() == 1 && s.cursor == cursor
+}
+
+test "what a row offers is pressed where it is drawn, and asks first when it says so" {
+    let s = with_changes()
+    let r = rig(s)
+    let row = rows_page().child("rows").index(1)
+    let at = r.scene.rect_of(row.child("row")) ?? NOWHERE
+    assert at.w > 150.0 && r.scene.rect_of(row.child("row").child("face").child("stage")).is_none()
+    let _ = source_heard(mut s)
+    input(mut r, mut s, .Move { x: at.x + 40.0, y: at.y + 10.0 })
+    let stage = r.scene.rect_of(row.child("row").child("face").child("stage")) ?? NOWHERE
+    let revert = r.scene.rect_of(row.child("row").child("face").child("revert")) ?? NOWHERE
+    assert stage.w > 18.0 && stage.x > revert.x && stage.x + stage.w <= at.x + at.w && r.scene.rect_of(row.child("row").child("face").child("trash")).is_none()
+    click(mut r, mut s, stage.x + 11.0, stage.y + 11.0)
+    let told = source_heard(mut s)
+    assert told.contains("row.act") && told.contains("\"row\":\"r\"") && told.contains("\"act\":\"stage\"") && !told.contains("row.opened")
+    s.todo.clear()
+    click(mut r, mut s, revert.x + 11.0, revert.y + 11.0)
+    assert !source_heard(mut s).contains("row.act")
+    let .AskAct { no, row: name, act, sends, ask } = s.todo[0].clone() else { assert false; return }
+    assert ask.title == "Revert “b.ts”?" && ask.info == "b.ts goes to the Trash." && ask.ok == "Revert"
+    send(mut s, .DoAct { no, row: name, act, sends })
+    assert source_heard(mut s).contains("\"act\":\"revert\"")
+    // The name over a part, and the page itself.
+    let head = r.scene.rect_of(rows_page().child("rows").index(0).child("head").child("stage")) ?? NOWHERE
+    click(mut r, mut s, head.x + 11.0, head.y + 11.0)
+    assert source_heard(mut s).contains("\"row\":\"changed\"")
+    let again = r.scene.rect_of(rows_page().child("top").child("again")) ?? NOWHERE
+    click(mut r, mut s, again.x + 15.0, again.y + 15.0)
+    assert source_heard(mut s).contains("\"act\":\"again\"")
+}
+
+test "a right-click finds the row under the field, and its menu has all that can be done" {
+    let s = with_changes()
+    let r = rig(s)
+    let at = r.scene.rect_of(rows_page().child("rows").index(1).child("row")) ?? NOWHERE
+    assert s.page_row_at(at.x + 20.0, at.y + 1.0) == .Some((0u64, 1u64)) && s.page_row_at(at.x + 20.0, at.y + TREE_ROW + 1.0).is_none()
+    assert s.page_file_at(at.x + 20.0, at.y + 10.0) == .Some("$DEMO/b.ts")
+    let menu = page_row_menu(s, 0, 1)
+    assert [m.text[1..].clone() for m in menu if !m.text.starts_with("-")] == [tr(.En, .Open), "Revert…", "Stage", "Delete", tr(.En, .Reveal)]
+    // The button beside the one that sends: its menu opens where it is drawn.
+    let more = r.scene.rect_of(rows_page().child("compose").child("send").child("more")) ?? NOWHERE
+    let spot = s.send_spot(0)
+    assert more.w == SEND_MORE && std.f32.abs(more.x - spot.x) < 1.0 && std.f32.abs(more.y - spot.y) < 1.0 && more.h == spot.h
+    let ways = send_menu(s, 0)
+    assert ways.len() == 2 && ways[0].text == "!Commit" && ways[1].text == ".Amend…"
+    let _ = source_heard(mut s)
+    // It can go without a text.
+    send(mut s, .DoAct { no: s.pages[0].no, row: "", act: "amend", sends: true })
+    assert source_heard(mut s).contains("\"text\":\"\",\"act\":\"amend\"")
+}
+
+test "what a plugin puts in the field never takes the place of what someone wrote" {
+    let s = with_changes("{\"hint\":\"Message\",\"send\":\"Commit\",\"fill\":\"Old one\\n\\nMore\\n\"}")
+    assert s.pages[0].draft.value == "Old one⏎⏎More" && s.can_send(0)
+    s.pages[0].draft.set("Mine")
+    let set = "{\"id\":\"list\",\"tree\":{\"title\":\"main\",\"compose\":{\"send\":\"Commit\",\"fill\":\"Other\",\"off\":true}}}"
+    assert calls_in(mut s, "source", "page.set", set).contains("null") && s.pages[0].draft.value == "Mine" && !s.can_send(0)
+    for bad in ["\"acts\":[{\"id\":\"\",\"title\":\"a\"}]", "\"acts\":[{\"id\":\"a\",\"title\":\"\"}]", "\"compose\":{\"send\":\"\"}"] { assert calls_in(mut s, "source", "page.set", "{\"id\":\"list\",\"tree\":{$bad}}").contains("error") }
+}

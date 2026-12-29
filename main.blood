@@ -700,6 +700,21 @@ priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: st
                     if !scripted { let _ = r.with_window(.Main) { mut win => text = win.clipboard_read() ?? "" } }
                     st.paste_field(no, at, part, text)
                 }
+                .PasteDraft { no } => {
+                    let text: str = if scripted { st.named.replace("\\n", "\n") } else { "" }
+                    if !scripted { let _ = r.with_window(.Main) { mut win => text = win.clipboard_read() ?? "" } }
+                    st.draft_put(no, text)
+                }
+                .AskAct { no, row, act, sends, ask } => {
+                    if scripted { std.sys.Stdio.eprintln("ask ${ask.title} ${ask.info}") }
+                    if if scripted { st.answer } else { Native.confirm(ask.title, ask.info, ask.ok, tr(st.lang, .Cancel)) == 1 } { send(mut st, .DoAct { no, row: row.clone(), act: act.clone(), sends }) }
+                }
+                .SendMenu { no } => {
+                    let .Some(i) = st.page_no(no) else { continue }
+                    let menu = send_menu(st, i)
+                    let at = st.send_spot(i)
+                    choose(mut st, menu, r.window_handle(.Main), at.x, at.y, at.w, at.h)
+                }
                 .TtyPaste => {
                     // A script has nothing to do with what someone copied.
                     let text: str = if scripted { st.named.replace("\\n", "\n") } else { "" }
@@ -1266,7 +1281,7 @@ priv fn fill_code(st: State, i: u64, which: u32) needs { Native } {
     if st.is_formatted(i) { Native.code_text(which, page + 1, path, st.pages[i].code.as_now(), [], [], inks, st.pages[i].code.note, 3); return }
     let runs: Vec<u32> = []
     for n in 0..st.pages[i].code.colors.len() { runs.push(if n % 2 == 0 { st.pages[i].code.colors[n] } else { k.code(st.pages[i].code.colors[n]) }) }
-    Native.code_text(which, page, path, st.pages[i].code.text, runs, st.pages[i].code.lines, inks, st.pages[i].code.note, if st.pages[i].code.wraps { 2 } else { 0 })
+    Native.code_text(which, page, path, st.pages[i].code.text, runs, st.pages[i].code.lines, inks, st.pages[i].code.note, (if st.pages[i].code.wraps { 2u32 } else { 0u32 }) | (if st.pages[i].code.map { 4u32 } else { 0u32 }))
 }
 @derive(Eq) priv struct Playing { win: Win, path: str }
 
@@ -1365,6 +1380,7 @@ priv fn right_click(mut st: State, host: u64, x: f32, y: f32) needs { Native } {
     if !st.alone { if st.row_at(x, y) is .Some(what) { row = .Some(what) } }
     let menu: Vec<MenuItem> = []
     if st.tab_at(x, y) is .Some(tab) { choose(mut st, tab_menu(st, tab), host, x, y); return }
+    if row.is_none() && !st.alone && x >= st.side_end() { if st.page_row_at(x, y) is .Some((i, n)) { choose(mut st, page_row_menu(st, i, n), host, x, y); return } }
     if row is .Some(what) {
         menu = match what { .Space { at } => space_menu(st, at), .NewSpace => spaces_menu(st), .Folder { at } => folder_menu(st, at), .Step { at, step } => sub_menu(st, st.folders[at].steps[step]), .Group { at } => group_menu(st, at), .Trash => trash_menu(st), .Run { at } => run_menu(st, at), _ => side_menu(st) }
     } else if !st.alone && x < st.side_end() {

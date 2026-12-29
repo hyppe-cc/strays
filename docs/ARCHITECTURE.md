@@ -50,6 +50,7 @@ moving a file between folders changes no code. A new domain gets its own folder.
 | | `pane.blood` | The terminals in the panels: sessions, keys, paste and links |
 | | `runs.blood` | What plugins keep open as rows of the sidebar: names, pins, and what a press does |
 | | `pages.blood`, `view_page.blood` | Pages of plugins: who opens a file, tabs, thin files; drawing them |
+| | `compose.blood` | What can be done on a page with a list, the text over it, and asking the plugin to do it |
 | | `fields.blood`, `view_fields.blood` | Pages of names and values: the form, what is typed, and asking the plugin to save; drawing them |
 | | `views.blood` | The switch over the files, what plugins show in their place or put in the bar, and the options people chose |
 | | `sidebar.blood` | Whether the sidebar stays or floats, and when a floating one comes and goes |
@@ -71,7 +72,7 @@ moving a file between folders changes no code. A new domain gets its own folder.
 | `bridge/` | `bridge.blood`, `strays_bridge.{h,m}` | Native bridge |
 | | `strays_native.m` | Native views over the canvas: the bar and the PDF view |
 | | `strays_reader.m` | The text and Markdown of the reader, in AppKit |
-| | `strays_code.m` | Code on a page, in AppKit: line numbers, colours, grounds for what changed, search |
+| | `strays_code.m` | Code on a page, in AppKit: line numbers, colours, grounds for what changed, the map, search |
 | | `strays_intro.m` | The welcome, in Core Animation |
 | | `strays_fog.m` | The fog behind the welcome, in Metal |
 | | `strays_shelf.m` | The live panel, in AppKit |

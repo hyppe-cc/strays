@@ -189,7 +189,7 @@ priv fn type_space(s: State, mut v: ui.View<Msg>, key: str, emoji: str, wide: f3
 }
 
 /// So few letters say more from the start than from both ends.
-priv fn fit_end(mut v: ui.View<Msg>, name: str, font: ui.Font, w: f32) -> str {
+fn fit_end(mut v: ui.View<Msg>, name: str, font: ui.Font, w: f32) -> str {
     if v.measure_text(name, font) <= w { return name.clone() }
     let keep = name.len()
     while keep > 0 {

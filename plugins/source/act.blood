@@ -1,0 +1,161 @@
+/// What changes a repository, and only when people ask for it. The real `git` does it, with their hooks and settings, and
+/// what would be lost goes to the Trash first. Looking never needs it, see `look.blood`.
+namespace strays_source
+
+/// The programs that do it. Tests have a Trash of their own.
+struct Tools { git: str, trash: str = "/usr/bin/trash" }
+
+/// Those that Strays uses too. `/usr/bin/git` may only open a window that offers to install the tools of Apple.
+priv const GITS: [str; 4] = ["/opt/homebrew/bin/git", "/usr/local/bin/git", "/Library/Developer/CommandLineTools/usr/bin/git", "/Applications/Xcode.app/Contents/Developer/usr/bin/git"]
+/// So many paths fit in one call.
+priv const AT_ONCE: u64 = 200
+
+fn Tools.find() -> Option<Tools> needs { std.sys.Fs } {
+    for at in GITS { if std.sys.Fs.exists(at) ?? false { return .Some(Tools { git: at.clone() }) } }
+    .None
+}
+
+/// Why something did not happen, for people to read.
+struct Refused { why: str }
+
+priv fn say(spanish: bool, en: str, es: str) -> str { if spanish { es.clone() } else { en.clone() } }
+
+/// Runs a program to its end with nothing to read: our own input is the line to Strays. Answers what it wrote.
+priv fn run(program: str, words: Vec<str>) -> str needs { std.sys.Env, std.sys.Process } fails { Refused } {
+    let c = std.sys.command(program)
+    c.args = words.clone()
+    let env: Vec<str> = ["GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true"]
+    for name in ["HOME", "USER", "PATH", "TMPDIR", "LANG", "SSH_AUTH_SOCK", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"] { if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") } }
+    c.env = .Some(env)
+    let done = try {
+        let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true })?
+        std.sys.IoChild.close(move child)?
+    }
+    match move done {
+        .Err(_) => fail Refused { why: "${std.path.file_name(program) ?? program}?" }
+        .Ok(out) => { if out.status is .Code { code: 0 } { out.stdout.clone() } else { fail Refused { why: last_words("${out.stdout}\n${out.stderr}") } } }
+    }
+}
+/// The last line says what went wrong, with git and with most hooks.
+fn last_words(text: str) -> str {
+    let out = "git"
+    for line in text.lines() { if !line.trim().is_empty() { out = line.trim() } }
+    for start in ["fatal: ", "error: "] { if out.starts_with(start) { return out[start.len()..].clone() } }
+    out
+}
+priv fn Tools.run(t: Tools, root: str, words: Vec<str>) -> str needs { std.sys.Env, std.sys.Process } fails { Refused } {
+    // A name such as `*.txt` is only that name.
+    let all: Vec<str> = ["-C", root.clone(), "--literal-pathspecs"]
+    for w in words { all.push(w.clone()) }
+    run(t.git, all)?
+}
+/// The same for many files, some at a time.
+priv fn Tools.run_on(t: Tools, root: str, words: Vec<str>, names: Vec<str>) needs { std.sys.Env, std.sys.Process } fails { Refused } {
+    let from: u64 = 0
+    while from < names.len() {
+        let all = words.clone()
+        all.push("--")
+        for i in from..std.num.min<u64>(from + AT_ONCE, names.len()) { all.push(names[i].clone()) }
+        let _ = t.run(root, all)?
+        from += AT_ONCE
+    }
+}
+/// Puts files in the Trash. All of them are looked at before the first one goes: a folder here is a repository of its own.
+priv fn Tools.discard(t: Tools, items: Vec<Item>, spanish: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
+    let paths: Vec<str> = []
+    for i in items {
+        let st = try std.sys.Fs.lstat(i.path)
+        let fits = if st is .Ok(info) { info.kind is .File | .Symlink } else { false }
+        if !fits { fail Refused { why: say(spanish, "${i.name} is not a file", "${i.name} no es un archivo") } }
+        paths.push(i.path.clone())
+    }
+    let from: u64 = 0
+    while from < paths.len() {
+        let all: Vec<str> = ["-s"]
+        for i in from..std.num.min<u64>(from + AT_ONCE, paths.len()) { all.push(paths[i].clone()) }
+        let _ = run(t.trash, all)?
+        from += AT_ONCE
+    }
+    // What is still there would be lost by what comes next.
+    for p in paths { if (try std.sys.Fs.lstat(p)).is_ok() { fail Refused { why: say(spanish, "${std.path.file_name(p) ?? p} could not go to the Trash", "${std.path.file_name(p) ?? p} no se pudo llevar a la papelera") } } }
+}
+
+priv fn has_commit(t: Tools, root: str, what: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    let read: Option<str> = try t.run(root, ["rev-parse", "-q", "--verify", what.clone()])
+    read.is_some()
+}
+priv fn names_of(items: Vec<Item>) -> Vec<str> { [i.name.clone() for i in items] }
+
+/// Which files a row stands for, as the repository is now: `changed:PATH` is one of them, and `changed` that whole part.
+fn chosen(l: Look, row: str) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for i in l.items {
+        let key = part_key(i.part)
+        if row == key || row == "$key:${i.path}" { out.push(i.clone()) }
+    }
+    out
+}
+
+/// Does what people chose for a row. It looks again first, so nothing happens to what is not as they saw it.
+fn act(t: Tools, project: str, row: str, what: str, spanish: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
+    let .Some(l) = look(project) else { fail Refused { why: say(spanish, "No repository here", "Aquí no hay un repositorio") } }
+    let items = chosen(l, row)
+    if items.is_empty() { fail Refused { why: say(spanish, "This changed meanwhile", "Esto cambió mientras tanto") } }
+    let part = items[0].part
+    if what == "stage" && !(part is .Staged | .Clash) || what == "resolve" && part is .Clash {
+        t.run_on(l.root, ["add", "-A"], names_of(items))?
+        return
+    }
+    if what == "unstage" && part is .Staged {
+        // Before the first commit there is nothing to go back to.
+        t.run_on(l.root, if has_commit(t, l.root, "HEAD") { ["reset", "-q"] } else { ["rm", "-q", "--cached", "-f"] }, names_of(items))?
+        return
+    }
+    if (what == "revert" || what == "restore" || what == "revert-all") && part is .Changed {
+        let there: Vec<Item> = []
+        // One that git only heard of has nothing to go back to.
+        let back: Vec<Item> = [i.clone() for i in items if i.mark != "A"]
+        for i in back { if i.mark != "D" { there.push(i.clone()) } }
+        t.discard(there, spanish)?
+        t.run_on(l.root, ["checkout", "-q"], names_of(back))?
+        return
+    }
+    if (what == "trash" || what == "trash-all") && part is .Changed | .New { t.discard([i.clone() for i in items if i.mark != "D"], spanish)?; return }
+    fail Refused { why: say(spanish, "This changed meanwhile", "Esto cambió mientras tanto") }
+}
+
+/// Makes a commit of what is staged, or of everything when nothing is. `amend` changes the last one instead.
+fn commit(t: Tools, project: str, text: str, amend: bool, spanish: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
+    let .Some(l) = look(project) else { fail Refused { why: say(spanish, "No repository here", "Aquí no hay un repositorio") } }
+    let staged = false
+    for i in l.items {
+        if i.part is .Clash { fail Refused { why: say(spanish, "Resolve the conflicts first", "Primero resuelve los conflictos") } }
+        if i.part is .Staged { staged = true }
+    }
+    let said = text.trim()
+    if amend {
+        if !staged && said.is_empty() { fail Refused { why: say(spanish, "Write a message or stage something first", "Escribe un mensaje o prepara algo primero") } }
+        let _ = t.run(l.root, if said.is_empty() { ["commit", "-q", "--amend", "--no-edit"] } else { ["commit", "-q", "--amend", "-m", said] })?
+        return
+    }
+    if said.is_empty() { fail Refused { why: say(spanish, "Write a message first", "Escribe un mensaje primero") } }
+    // A merge whose conflicts ended as they were has nothing staged, and is a commit all the same.
+    let all = !staged && !l.items.is_empty()
+    if !staged && !all && !has_commit(t, l.root, "MERGE_HEAD") { fail Refused { why: say(spanish, "Nothing changed", "Sin cambios") } }
+    if all { let _ = t.run(l.root, ["add", "-A"])? }
+    let done = try t.run(l.root, ["commit", "-q", "-m", said])
+    if done is .Err(e) {
+        // It is as before then. With paths, what git remembers of a merge stays.
+        if all { let _: Option<str> = try t.run(l.root, if has_commit(t, l.root, "HEAD") { ["reset", "-q", "--", "."] } else { ["rm", "-r", "-q", "--cached", "-f", "--", "."] }) }
+        fail e
+    }
+}
+
+/// Takes the last commit back. What was in it stays, staged. Answers its message.
+fn uncommit(t: Tools, project: str, spanish: bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
+    let .Some(l) = look(project) else { fail Refused { why: say(spanish, "No repository here", "Aquí no hay un repositorio") } }
+    if !has_commit(t, l.root, "HEAD~1") { fail Refused { why: say(spanish, "There is no commit before this one", "No hay un commit antes de este") } }
+    let text = t.run(l.root, ["log", "-1", "--format=%B"])?
+    let _ = t.run(l.root, ["reset", "-q", "--soft", "HEAD~1"])?
+    text.trim()
+}

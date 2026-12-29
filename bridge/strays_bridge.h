@@ -136,7 +136,7 @@ void     strays_reader_place(uint64_t host, float x, float y, float w, float h);
 void     strays_reader_hide(uint32_t softly);
 // The code that plugins show, at the right (0) or at the bottom (1), and which page it is of, so each keeps its place. `lines`: from
 // which line, how many, and 1 = new or 2 = gone. `inks`: words, numbers, the grounds and the signs of new lines and of those that are gone, lines, boxes, links.
-// `look` as in the reader: formatted there are no numbers, and `path` says where its pictures lie.
+// `look` as in the reader: formatted there are no numbers, and `path` says where its pictures lie. 4 puts the map of the file at the right.
 void     strays_code_text(uint32_t which, uint64_t page, const uint8_t *path, uint64_t path_len, const uint8_t *text, uint64_t len, const uint32_t *runs, uint64_t n, const uint32_t *lines, uint64_t line_n,
                           const uint32_t *inks, uint64_t ink_count, const uint8_t *note, uint64_t note_len, uint32_t look);
 void     strays_code_line(uint32_t which, uint32_t line);  // by its number, from 1
