@@ -45,7 +45,7 @@ open with Visual Studio Code
 
 These come with Strays. Each can be turned off in Settings (Command-,).
 
-- **Code:** opens code and Markdown large beside the files, to read and to edit: Command-S saves. With line numbers, search, a map of the file and what changed since the last commit.
+- **Code:** opens code and Markdown large beside the files, to read and to edit, with line numbers, search, a map of the file and what changed since the last commit.
 - **Source Control:** the branch and what changed, in place of the files. Commit, amend, stage, revert and delete from there; it needs `git` from Homebrew or the developer tools for that.
 - **Environment:** opens `.env` files as a list of keys and values, to search, add, edit and remove. The rest of the file stays as you wrote it.
 - **Terminal:** shells in tabs beside or under the files, as many as you like, with your own tools. Copied pictures and files paste as their path, which Claude Code shows as a picture.
