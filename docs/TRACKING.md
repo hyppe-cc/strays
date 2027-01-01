@@ -2,7 +2,7 @@
 
 Status: `todo`, `doing`, `done`, `blocked`. A task is `done` only after its check has passed.
 
-**Now: stage 5, the release.** The owner approved stage 4 on 2026-12-25. 2.0.0 is out on GitHub and Homebrew since 2026-12-26, 2.0.1 with the reader since the same day, and 2.1.0 with the plugins, 2.1.1 with more terminals and 2.1.2 with better borders since 2026-12-28, and 2.2.0 with commits and the map since 2026-12-29; the App Store and the website are left, listed there. Stages 1 to 3 wait only
+**Now: stage 5, the release.** The owner approved stage 4 on 2026-12-25. 2.0.0 is out on GitHub and Homebrew since 2026-12-26, 2.0.1 with the reader since the same day, and 2.1.0 with the plugins, 2.1.1 with more terminals and 2.1.2 with better borders since 2026-12-28, 2.2.0 with commits and the map since 2026-12-29, and 2.3.0 with editing, Actions and drag and drop since 2027-01-01; the App Store and the website are left, listed there. Stages 1 to 3 wait only
 for the checks by hand listed below. Cleanup is in phase 2.
 
 ## Stage 0: prove the risky parts
@@ -152,16 +152,16 @@ The owner's changes after using the app. In the order they are built:
 | 87 | Emoji and labels on the shell in their right colours | R-169 | `ui/faces.blood`, `ui/plate.blood`, `bridge/strays_theme.m`, `bridge/strays_plate.m` | done, reported by the owner. Seen in pictures, light and dark, not yet by them |
 | 88 | Changes in Source Control: message, commit, amend, undo, stage, revert, delete | R-170, R-171, R-149 | `plugins/source/act.blood`, `ui/compose.blood`, `ui/view_page.blood`, `host/page.blood` | done, asked for by the owner with a picture of VS Code. Tried in temporary repositories, not yet by them. Signing with a passphrase, LFS and submodules are not tried |
 | 89 | A map of the file beside the code | R-172 | `bridge/strays_code.m`, `plugins/code/` | done, asked for by the owner with a picture of VS Code. Seen in pictures, dark and light, not yet by them |
-| 90 | The folder people are in stays in sight under a folded group or folder, also one level further in | R-101, R-131 | `ui/side.blood`, `ui/view_main.blood` | done, asked for by the owner. Not yet seen by them, not in a release |
-| 91 | Folders inside folders of the sidebar unfold too | R-131, R-101 | `ui/side.blood`, `ui/view_main.blood`, `library/index.blood`, `library/settings.blood` | done, asked for by the owner. Not yet seen by them, not in a release |
-| 92 | Source Control without ignored files, and with small headings | R-179 | `plugins/source/` | done, asked for by the owner. Not yet seen by them, not in a release |
-| 93 | Labels beside their button and never over others | R-90 | `ui/view_main.blood`, `ui/view_viewer.blood`, `ui/view_page.blood` | done, asked for by the owner. Not yet seen by them, not in a release |
-| 94 | A click replaces the open file, Shift-click opens one more, and tabs scroll | R-173, R-174 | `ui/pages.blood`, `ui/panels.blood`, `ui/view_panel.blood` | done, asked for by the owner. Not yet seen by them, not in a release. Left: the wheel with a real trackpad |
-| 95 | Actions in the sidebar, with a pin, and the same for plugins | R-175, R-177 | `ui/actions.blood`, `host/api.blood`, `host/plugin.blood` | done, asked for by the owner. Not yet seen by them, not in a release |
-| 96 | New files and folders, and files dropped on folders, the tree, the files and the code | R-176 | `actions/errands.blood`, `ui/haul.blood`, `bridge/strays_bridge.m` | done, asked for by the owner. Not yet seen by them, not in a release. Left: a drag from Finder by hand, tried only with made-up ones |
-| 97 | Writing in the code | R-178 | `bridge/strays_code.m`, `ui/edits.blood`, `plugins/code/` | done, asked for by the owner. Not yet seen by them, not in a release. Left: accents of two keys, and a file near 2 MB |
-| 98 | Terminals in the sidebar by their folder only | R-131 | `ui/runs.blood`, `ui/view_main.blood` | done, asked for by the owner. Not yet seen by them, not in a release |
-| 99 | Pictures and files pasted in a terminal | R-180 | `bridge/strays_tty.m`, `helper/strays_terminal.m`, `ui/pane.blood` | done, asked for by the owner. Not yet seen by them, not in a release |
+| 90 | The folder people are in stays in sight under a folded group or folder, also one level further in | R-101, R-131 | `ui/side.blood`, `ui/view_main.blood` | done, asked for by the owner. Not yet seen by them, in 2.3.0 |
+| 91 | Folders inside folders of the sidebar unfold too | R-131, R-101 | `ui/side.blood`, `ui/view_main.blood`, `library/index.blood`, `library/settings.blood` | done, asked for by the owner. Not yet seen by them, in 2.3.0 |
+| 92 | Source Control without ignored files, and with small headings | R-179 | `plugins/source/` | done, asked for by the owner. Not yet seen by them, in 2.3.0 |
+| 93 | Labels beside their button and never over others | R-90 | `ui/view_main.blood`, `ui/view_viewer.blood`, `ui/view_page.blood` | done, asked for by the owner. Not yet seen by them, in 2.3.0 |
+| 94 | A click replaces the open file, Shift-click opens one more, and tabs scroll | R-173, R-174 | `ui/pages.blood`, `ui/panels.blood`, `ui/view_panel.blood` | done, asked for by the owner. Not yet seen by them, in 2.3.0. Left: the wheel with a real trackpad |
+| 95 | Actions in the sidebar, with a pin, and the same for plugins | R-175, R-177 | `ui/actions.blood`, `host/api.blood`, `host/plugin.blood` | done, asked for by the owner. Not yet seen by them, in 2.3.0 |
+| 96 | New files and folders, and files dropped on folders, the tree, the files and the code | R-176 | `actions/errands.blood`, `ui/haul.blood`, `bridge/strays_bridge.m` | done, asked for by the owner. Not yet seen by them, in 2.3.0. Left: a drag from Finder by hand, tried only with made-up ones |
+| 97 | Writing in the code | R-178 | `bridge/strays_code.m`, `ui/edits.blood`, `plugins/code/` | done, asked for by the owner. Not yet seen by them, in 2.3.0. Left: accents of two keys, and a file near 2 MB |
+| 98 | Terminals in the sidebar by their folder only | R-131 | `ui/runs.blood`, `ui/view_main.blood` | done, asked for by the owner. Not yet seen by them, in 2.3.0 |
+| 99 | Pictures and files pasted in a terminal | R-180 | `bridge/strays_tty.m`, `helper/strays_terminal.m`, `ui/pane.blood` | done, asked for by the owner. Not yet seen by them, in 2.3.0 |
 
 ## Stage 5: release
 
@@ -184,6 +184,7 @@ The owner's changes after using the app. In the order they are built:
 | Publish: 2.1.1 with more terminals and the scratch folder of Claude | R-50, R-164, R-165 | done 2026-12-28: build 9, from `46a5b75`, on GitHub and Homebrew, Apple silicon only |
 | Publish: 2.1.2 with the borders, the bar and the emoji | R-50, R-167 to R-169 | done 2026-12-28: build 10, from `76b2e65`, on GitHub and Homebrew, Apple silicon only |
 | Publish: 2.2.0 with commits in Source Control and the map | R-50, R-170 to R-172 | done 2026-12-29: build 11, from `2796637`, on GitHub and Homebrew, Apple silicon only |
+| Publish: 2.3.0 with editing, Actions, drag and drop and pictures in terminals | R-50, R-173 to R-180 | done 2027-01-01: build 12, from `29d1120`, on GitHub and Homebrew, Apple silicon only |
 | Rules on GitHub for branches, pull requests, release tags and secrets | R-50 | done 2026-12-28: read back from GitHub as active, see D-192. No pull request has gone through them yet |
 | Publish: website, App Store | R-50 | todo, with the owner's word. The website still describes 1.3 |
 
