@@ -2,7 +2,7 @@
 
 Status: `todo`, `doing`, `done`, `blocked`. A task is `done` only after its check has passed.
 
-**Now: stage 5, the release.** The owner approved stage 4 on 2026-12-25. 2.0.0 is out on GitHub and Homebrew since 2026-12-26, 2.0.1 with the reader since the same day, and 2.1.0 with the plugins, 2.1.1 with more terminals and 2.1.2 with better borders since 2026-12-28, 2.2.0 with commits and the map since 2026-12-29, and 2.3.0 with editing, Actions and drag and drop since 2027-01-01; the App Store and the website are left, listed there. Stages 1 to 3 wait only
+**Now: stage 5, the release.** The owner approved stage 4 on 2026-12-25. 2.0.0 is out on GitHub and Homebrew since 2026-12-26, 2.0.1 with the reader since the same day, and 2.1.0 with the plugins, 2.1.1 with more terminals and 2.1.2 with better borders since 2026-12-28, 2.2.0 with commits and the map since 2026-12-29, and 2.3.0 with editing, Actions and drag and drop and 2.4.0 with paths in terminals since 2027-01-01; the App Store and the website are left, listed there. Stages 1 to 3 wait only
 for the checks by hand listed below. Cleanup is in phase 2.
 
 ## Stage 0: prove the risky parts
@@ -162,12 +162,12 @@ The owner's changes after using the app. In the order they are built:
 | 97 | Writing in the code | R-178 | `bridge/strays_code.m`, `ui/edits.blood`, `plugins/code/` | done, asked for by the owner. Not yet seen by them, in 2.3.0. Left: accents of two keys, and a file near 2 MB |
 | 98 | Terminals in the sidebar by their folder only | R-131 | `ui/runs.blood`, `ui/view_main.blood` | done, asked for by the owner. Not yet seen by them, in 2.3.0 |
 | 99 | Pictures and files pasted in a terminal | R-180 | `bridge/strays_tty.m`, `helper/strays_terminal.m`, `ui/pane.blood` | done, asked for by the owner. Not yet seen by them, in 2.3.0 |
-| 100 | Headings of Source Control on one level | R-179 | `plugins/source/main.blood` | done, asked for by the owner. Not yet seen by them, not in a release |
-| 101 | Pictures and files pasted in a folder | R-181 | `bridge/strays_tty.m`, `actions/errands.blood`, `ui/actions.blood` | done, asked for by the owner. Not yet seen by them, not in a release |
-| 102 | Actions that read as buttons: Open Terminal, Open Claude | R-175 | `host/plugin.blood`, `ui/actions.blood`, `plugins/` | done, asked for by the owner. Not yet seen by them, not in a release |
-| 103 | Hidden files in a search | R-182 | `library/index.blood`, `library/live.blood`, `ui/tree.blood` | done, asked for by the owner. Not yet seen by them, not in a release |
-| 104 | Paths in terminals open with Control-click or a double press | R-183 | `ui/paths.blood`, `helper/`, `bridge/` | done, asked for by the owner. Not yet seen by them, not in a release |
-| 105 | A filled window keeps its size when dragged | R-184 | `bridge/strays_bridge.m` | done, asked for by the owner. They saw it work with a real pointer. Not in a release |
+| 100 | Headings of Source Control on one level | R-179 | `plugins/source/main.blood` | done, asked for by the owner. Not yet seen by them, in 2.4.0 |
+| 101 | Pictures and files pasted in a folder | R-181 | `bridge/strays_tty.m`, `actions/errands.blood`, `ui/actions.blood` | done, asked for by the owner. Not yet seen by them, in 2.4.0 |
+| 102 | Actions that read as buttons: Open Terminal, Open Claude | R-175 | `host/plugin.blood`, `ui/actions.blood`, `plugins/` | done, asked for by the owner. Not yet seen by them, in 2.4.0 |
+| 103 | Hidden files in a search | R-182 | `library/index.blood`, `library/live.blood`, `ui/tree.blood` | done, asked for by the owner. Not yet seen by them, in 2.4.0 |
+| 104 | Paths in terminals open with Control-click or a double press | R-183 | `ui/paths.blood`, `helper/`, `bridge/` | done, asked for by the owner. Not yet seen by them, in 2.4.0 |
+| 105 | A filled window keeps its size when dragged | R-184 | `bridge/strays_bridge.m` | done, asked for by the owner. They saw it work with a real pointer. In 2.4.0 |
 
 ## Stage 5: release
 
@@ -191,6 +191,7 @@ The owner's changes after using the app. In the order they are built:
 | Publish: 2.1.2 with the borders, the bar and the emoji | R-50, R-167 to R-169 | done 2026-12-28: build 10, from `76b2e65`, on GitHub and Homebrew, Apple silicon only |
 | Publish: 2.2.0 with commits in Source Control and the map | R-50, R-170 to R-172 | done 2026-12-29: build 11, from `2796637`, on GitHub and Homebrew, Apple silicon only |
 | Publish: 2.3.0 with editing, Actions, drag and drop and pictures in terminals | R-50, R-173 to R-180 | done 2027-01-01: build 12, from `29d1120`, on GitHub and Homebrew, Apple silicon only |
+| Publish: 2.4.0 with paths in terminals, hidden files in a search and pasting into folders | R-50, R-181 to R-184 | done 2027-01-01: build 13, from `8c34770`, on GitHub and Homebrew, Apple silicon only |
 | Rules on GitHub for branches, pull requests, release tags and secrets | R-50 | done 2026-12-28: read back from GitHub as active, see D-192. No pull request has gone through them yet |
 | Publish: website, App Store | R-50 | todo, with the owner's word. The website still describes 1.3 |
 
