@@ -45,7 +45,7 @@ This one needs [lazygit](https://github.com/jesseduffield/lazygit), which you in
 | `panel` | `right` or `bottom`: where it opens. Once you drag its tab to the other one, that counts. `files`: in the place of the files, by the switch over them | `bottom` |
 | `open` | `always`: in each folder it is for, its panel at the right is there before anything is open in it. `asked`: only with a page | `asked` |
 | `options` | What people can choose about it, see [Options](#options) | None |
-| `actions` | What the menu of each of its terminals offers, see [Actions](#actions) | None |
+| `actions` | What the menu of each of its terminals offers, or that of Actions in the sidebar, see [Actions](#actions) | None |
 | `size` | How large its pages start: up to 1 a part of the window, else points. Once you drag the gap, that counts | As any panel |
 | `files` | `thin`: beside its pages the files are a thin tree | They stay |
 | `opens` | Which files it opens, see below | None |
@@ -129,6 +129,8 @@ In Blood, [`plugins/kit`](../plugins/kit/kit.blood) has the loop and the message
 | `row.opened` | You pressed a row of a tree | `page`, `row` |
 | `row.act` | You chose one of the `acts` of a tree, after its question if it has one | `page`, `row` (`""` for one over the whole list), `act` |
 | `page.send` | You sent the text of the field over a tree. **It waits for the answer**, see below | `page`, `text`, and `act` when you chose another way of `more` |
+| `page.edited` | You typed in a page of code with `edits`, and then stopped for 150 ms | `id`, `path`, `text`, `rev` |
+| `page.save` | You saved it. **It waits for the answer**, see below | `id`, `path`, `text`, `stamp`, `over` |
 | `fields.save` | You saved the form of a page with fields. **It waits for the answer**, see below | `page`, `rows` |
 | `fields.remove` | You removed one there. **It waits for the answer** | `page`, `id` |
 | `fields.pasted` | You pasted text with lines, or with a `=`, as a name. It can answer with `page.fill` | `page`, `text` |
@@ -140,7 +142,7 @@ In Blood, [`plugins/kit`](../plugins/kit/kit.blood) has the loop and the message
 | `terminal.moved` | The shell in one of its terminals went to another folder, by what you typed | `page`, `folder`, `from` |
 | `side.pressed`, `side.closed` | You pressed or closed one of its rows | `id`, `folder` |
 | `side.pinned` | You pinned one, or took the pin away | `id`, `on` |
-| `action.pressed` | You chose one of its `actions` for a terminal | `id`, `page`, `folder`, and `pid`, the first process in that terminal |
+| `action.pressed` | You chose one of its `actions` | `id`, `folder`, and for a terminal `page` and `pid`, the first process in it |
 
 The context has `folder` (`""` for all files), `project` (the root around it, or `""`), `space`, `file` under the cursor, `picked` files (200 at most), `marks` (which of the names in the `needs` of plugins lie here), `light`, `language` and `bar`: `view` (`grid`, `list`, `files` for the tree of a project, or the `id` of the plugin in its place), `sort` and `media`.
 
@@ -154,18 +156,20 @@ The context has `folder` (`""` for all files), `project` (the root around it, or
 | `navigate.reveal` `{path}` | Shows a file among the others | `navigate` |
 | `files.open` `{path, line}` | Opens a file, as a click does, with whatever opens such files | `open` |
 | `page.open` `{id, title, icon, path, side, size, files, glance, line}` | Opens a page, or brings it to the front. Only `id` is needed; the rest is as in `plugin.json`. `path` is the file it is about | `pages` |
-| `page.set` `{id, code}`, `{id, tree}` or `{id, fields}` | What is on it, see below | `pages` |
+| `page.set` `{id, code, rev}`, `{id, tree}` or `{id, fields}` | What is on it, see below | `pages` |
 | `page.fill` `{id, rows}` | Puts what it read in a pasted text into the form that is open | `pages` |
 | `page.show` `{id, line}` | Brings it to the front, at that line | `pages` |
-| `page.close` `{id}` | Closes it | `pages` |
+| `page.close` `{id}` | Closes it, unless someone typed something there that is not saved | `pages` |
 | `panel.size` `{id, size, files}` | Another size for it, or `files` thin or not | `pages` |
 | `bar.set` `{items, hide}` | Its part of the bar over the files, see below | `bar` |
 | `bar.choose` `{view, sort, media}` | Shows the files another way. Each one can be left out | `bar` |
 | `changes.set` `{project, files}` | Says what changed: each file has `path`, `mark` (a letter) and `tone`. All of them each time, 20,000 at most | `changes.write` |
 | `changes.of` `{path}` | Asks how a file was. Needs an `id` that is a number | `changes.read` |
+| `actions.set` `{items}` | Its actions in the menu of Actions, in the place of those in its file, 10 at most, see [Actions](#actions) | `actions` |
+| `action.run` `{id}` | Does one of Strays: `open-folder`, `new-file`, `new-folder`, or the `id` of a plugin with terminals. Once for each thing you did | `actions` |
 | `side.set` `{rows}` | Its rows in the sidebar, all of them each time, 20 at most. Each has `id` and `title`, and can have `icon`, `folder` and `mark`, a dot | `side` |
 
-- **You come first.** `navigate`, `files.open`, `page.open`, `page.show`, `bar.choose` and `message.show` work within 3 seconds of something you did that the plugin was told of. By itself a plugin
+- **You come first.** `navigate`, `files.open`, `page.open`, `page.show`, `bar.choose`, `action.run` and `message.show` work within 3 seconds of something you did that the plugin was told of. By itself a plugin
   cannot take you anywhere, come to the front or take the keyboard.
 - Only folders that the space on screen has can be shown.
 - With an `id` a call is answered, with `null` or what was asked for. Without one only a mistake is, so whoever writes a plugin sees why nothing happened.
@@ -175,7 +179,8 @@ The context has `folder` (`""` for all files), `project` (the root around it, or
 ### Pages
 
 A page is a tab in a panel. Strays draws it, so it looks as the rest, dark and light. It belongs to the project it was opened in, shows only there, and stays until it is closed or Strays quits.
-Over 60 pages the one looked at longest ago closes.
+Over 60 pages the one looked at longest ago closes, but never one with something that is not saved.
+One opened with `glance` gives its place to the next file, until people keep it: with a double press on its tab, or by writing in it.
 
 **`code`** is text with line numbers:
 
@@ -187,7 +192,16 @@ Over 60 pages the one looked at longest ago closes.
 | `plus`, `minus`, `shows` | What the switch over it says, and whether the changes show |
 | `wraps`, `note` | Whether long lines wrap, and words under the last line |
 | `map` | The whole text in small at the right, to see where changes are and to go there. A panel under 460 points leaves it out |
+| `edits` | People can write in it. `text` has to be the whole file: with a `note` or lines of kind 2 it stays only to read |
+| `stamp` | Any words by which the plugin knows this text again. They come back with `page.save` |
 | `markdown` | The text is Markdown: a button Preview over it shows it formatted. Strays does that by itself, without the lines that are gone, and the plugin hears nothing of it |
+
+Strays keeps what is typed in a page with `edits`, and the plugin writes the file:
+
+- `page.edited` has all of the text and its `rev`. Answer with `page.set` and that `rev` at its top level, with `colors` and `lines` for that text; `text` can be left out. When more was typed since, Strays drops it.
+- A `page.set` without `rev` says what is in the file now. While something is typed it does not replace that. If the file is another one, people are asked when they save.
+- `page.save` wants the text in the file. The answer is `{"stamp": "…"}` when it is there, `{"wrong": "…"}` with why not, or `{"moved": true}` when the file no longer has the text of `stamp`. Then send the file as it is now with `page.set` **before** you answer, and leave it alone: Strays asks, and with `over` people said that it can go.
+- `path` is there because a plugin that started again has not heard of the page before.
 
 **`tree`** is a list of rows, 20,000 at most, with a `title` and a `note` over it. Each row has `id` and `title`, and can have `note`, `depth`, `head` (it names a group), `path` (the file whose icon it has),
 `mark`, `tone`, `plus` and `minus`.
@@ -258,6 +272,15 @@ whatever the key of the same name in `plugin.json` says, so put that one first. 
 
 They are in the menu of each terminal of the plugin, on its tab and on its row in the sidebar. Five at most, with `es` for Spanish. A press sends `action.pressed` to its program,
 so a plugin needs one. Whoever brings another `program` for a plugin that comes with Strays says its actions anew.
+
+With `"for": "menu"` one is in the menu of **Actions** in the sidebar instead, and people can pin it there. This needs `"actions"` in `may`:
+
+```json
+"may": ["actions"],
+"actions": [{ "id": "deploy", "title": "Deploy", "es": "Desplegar", "icon": "paperplane", "for": "menu" }]
+```
+
+`actions.set` changes them while the plugin runs, all of them each time: `{"items": [{"id": "deploy", "title": "Deploying", "icon": "paperplane", "off": true, "on": false}]}`. One that is `off` is greyed, and one that is `on` has a check.
 
 A folder outside those of the space, which `navigate.open` refuses, a program can open as you would: with `stray -a FOLDER`. `stray` is in the `PATH` of each program, and is the one of the Strays it runs in.
 Claude does this with the scratch folder of its session.

@@ -146,12 +146,12 @@ priv fn two_lines(mut v: ui.View<Msg>, text: str, font: ui.Font, w: f32) -> (str
     (first, fit_end(mut v, rest, font, w))
 }
 /// Something to do with a row, at its end.
-priv fn do_button(mut v: ui.View<Msg>, k: Tone, no: u64, row: str, a: PageAct, under: u32, ink: u32) {
+priv fn do_button(mut v: ui.View<Msg>, k: Tone, no: u64, row: str, a: PageAct, under: u32, ink: u32, over: f32, room: f32) {
     let id = v.scope_id().child(a.id)
     v.stack(a.id, ui.Box { w: px(ACT_W), h: px(ACT_W) }) { mut v =>
         v.button_box("hit", a.title, .Fill, .Fill, v.style(ui.Style { font: UNSEEN, radius: ROUND_PART, bg: .Some(rgb(under)), hover_bg: .Some(rgb(k.lit(under))), pressed_bg: .Some(rgb(k.lit(under, 1.6))) }), .ActRow { no, row: row.clone(), act: a.id.clone(), sends: false })
         v.system_symbol("icon", a.icon, ACT_W, 12.0, 1u8, tint(rgb(ink)))
-        if v.hover_within(id) { tip(mut v, k, a.title, true) }
+        if v.hover_within(id) { tip_aside(mut v, k, a.title, ACT_W, over, room) }
     }
 }
 priv fn draw_line_row(s: State, mut v: ui.View<Msg>, k: Tone, i: u64, r: u64, no: u64, w: f32) {
@@ -160,9 +160,9 @@ priv fn draw_line_row(s: State, mut v: ui.View<Msg>, k: Tone, i: u64, r: u64, no
     for id in t.acts { if acts.len() < ACTS_IN_ROW { if s.pages[i].tree.act(id) is .Some(a) { acts.push(a) } } }
     v.row_ix(r, ui.Box { h: px(TREE_ROW), pad: ui.Insets.xy(HEAD_PAD, 0.0) }) { mut v =>
         if t.head {
-            v.row("head", ui.Box { h: .Fill, gap: 2.0, align: if acts.is_empty() { .End } else { .Center }, pad: ui.Insets { left: 4.0, top: 0.0, right: 4.0, bottom: if acts.is_empty() { 5.0 } else { 0.0 } } }) { mut v =>
+            v.row("head", ui.Box { h: .Fill, gap: 2.0, align: if acts.is_empty() { .End } else { .Center }, pad: ui.Insets { left: 4.0 + t.depth.to_f32() * ROW_IN, top: 0.0, right: 4.0, bottom: if acts.is_empty() { 5.0 } else { 0.0 } } }) { mut v =>
                 v.text_box("name", t.title, .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(k.dim)), font: TINY }))
-                for a in acts { do_button(mut v, k, no, t.id, a, k.ground, k.dim) }
+                for n in 0..acts.len() { do_button(mut v, k, no, t.id, acts[n], k.ground, k.dim, n.to_f32() * (ACT_W + 2.0) + ACT_W, w - 60.0 - acts.len().to_f32() * (ACT_W + 2.0)) }
                 if !acts.is_empty() { v.rect("room", ui.Box { w: px(4.0), h: px(1.0) }) }
                 if !t.note.is_empty() { v.text("note", t.note, v.style(ui.Style { color: .Some(rgb(k.dim)), font: TINY })) }
             }
@@ -175,6 +175,8 @@ priv fn draw_line_row(s: State, mut v: ui.View<Msg>, k: Tone, i: u64, r: u64, no
         let over = !acts.is_empty() && v.hover_within(v.scope_id().child("row"))
         v.stack("row", ui.Box { w: px(w), h: .Fill }) { mut v =>
             v.button_box("hit", t.title, .Fill, .Fill, v.style(ui.Style { font: UNSEEN, radius: ROUND_PART, bg: .Some(rgb(back)), hover_bg: .Some(rgb(k.lit(back))), pressed_bg: .Some(rgb(k.lit(back, 1.6))) }), .PressRow { no, row: t.id.clone() })
+            let key = t.id.clone()
+            v.on_input { move e => if e.kind is .Down { button: .Left, .. } { if e.mods.shift { .Send(.PressRow { no, row: key.clone(), apart: true }) } else { .Pass } } else { .Pass } }
             let facts: str = "${if t.plus > 0 { "+${t.plus}" } else { "" }}${if t.plus > 0 && t.minus > 0 { " " } else { "" }}${if t.minus > 0 { "−${t.minus}" } else { "" }}"
             let taken = if over { acts.len().to_f32() * (ACT_W + 6.0) } else { v.measure_text(facts, TINY) }
             let left = w - 60.0 - t.depth.to_f32() * ROW_IN - taken
@@ -184,7 +186,7 @@ priv fn draw_line_row(s: State, mut v: ui.View<Msg>, k: Tone, i: u64, r: u64, no
                 let rest = left - v.measure_text(name, BODY) - 6.0
                 v.text("name", name, v.style(ui.Style { color: .Some(rgb(k.ink)), font: BODY }))
                 v.text_box("note", if rest > 30.0 { fit_name(mut v, t.note, TINY, rest) } else { "" }, .Fill, .Hug, v.style(ui.Style { color: .Some(rgb(k.dim)), font: TINY }))
-                if over { for a in acts { do_button(mut v, k, no, t.id, a, k.lit(back), k.ink) } } else if !facts.is_empty() { v.text("facts", facts, v.style(ui.Style { color: .Some(rgb(k.dim)), font: TINY })) }
+                if over { for n in 0..acts.len() { do_button(mut v, k, no, t.id, acts[n], k.lit(back), k.ink, n.to_f32() * (ACT_W + 6.0) + ACT_W, w - 30.0 - taken) } } else if !facts.is_empty() { v.text("facts", facts, v.style(ui.Style { color: .Some(rgb(k.dim)), font: TINY })) }
                 if !t.mark.is_empty() { v.text("mark", t.mark, v.style(ui.Style { color: .Some(rgb(k.tone_of(t.tone))), font: NOTE })) }
             }
         }

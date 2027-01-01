@@ -3,6 +3,7 @@
 #error "strays_tty.m needs -fobjc-arc"
 #endif
 #import <Cocoa/Cocoa.h>
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/ioctl.h>
@@ -185,6 +186,66 @@ void strays_link_open(uint64_t no, const uint8_t *plugin, uint64_t plugin_len, c
     }
 }
 
+// ---- Pasting what is no text ----------------------------------------------------------------
+
+static NSPasteboard *g_board;  // for test runs: one of their own, as what someone copied is none of their business
+void strays_tty_copied(const uint8_t *paths, uint64_t len, uint32_t picture) {
+    @autoreleasepool {
+        g_board = [NSPasteboard pasteboardWithName:@"sh.hyppe.strays.test"];
+        [g_board clearContents];
+        NSMutableArray *all = [NSMutableArray array];
+        for (NSString *path in [strays_text(paths, len) componentsSeparatedByString:@"\0"]) {
+            if (picture) { NSImage *i = [[NSImage alloc] initWithContentsOfFile:path]; if (i) [all addObject:i]; } else [all addObject:[NSURL fileURLWithPath:path]];
+        }
+        [g_board writeObjects:all];
+    }
+}
+
+// As Terminal does it: a backslash before all that means something to a shell.
+static NSString *for_shell(NSString *path) {
+    NSMutableString *out = [NSMutableString string];
+    for (NSUInteger i = 0; i < path.length; i++) {
+        unichar c = [path characterAtIndex:i];
+        if (c < 0x80 && !isalnum(c) && !strchr("/._-+,:@%=", c)) [out appendString:@"\\"];
+        [out appendFormat:@"%C", c];
+    }
+    return out;
+}
+
+uint32_t strays_tty_paste(uint64_t no, uint32_t scripted) {
+    @autoreleasepool {
+        NSPasteboard *board = scripted ? g_board : NSPasteboard.generalPasteboard;
+        if (!board) return 0;
+        // Files go by their path, with a space after them for what comes next. As text they would only be names.
+        NSMutableArray<NSString *> *paths = [NSMutableArray array];
+        for (NSURL *u in [board readObjectsForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}]) {
+            NSString *path = u.filePathURL.path;
+            // A name with the end of a line in it would be sent off half way.
+            if (path && [path rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location == NSNotFound) [paths addObject:for_shell(path)];
+        }
+        if (paths.count) { strays_post(STRAYS_EV_PASTED, no, 0, bytes_of([[paths componentsJoinedByString:@" "] stringByAppendingString:@" "])); return 1; }
+        if (![NSImage canInitWithPasteboard:board]) return 0;
+        // Tables and letters come with a picture of themselves, and then the words count. With a picture of a page the only
+        // words are its address.
+        NSString *text = [[board stringForType:NSPasteboardTypeString] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        BOOL address = [text rangeOfString:@"^(https?|data|blob):\\S+$" options:NSRegularExpressionSearch | NSCaseInsensitiveSearch].location != NSNotFound;
+        if (text.length && !address) return 0;
+        NSData *png = [board dataForType:NSPasteboardTypePNG];
+        NSImage *image = png ? nil : [[NSImage alloc] initWithPasteboard:board];
+        NSData *tiff = image.TIFFRepresentation;
+        if (!png && !tiff) return 0;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ @autoreleasepool {
+            NSData *all = png ?: [[NSBitmapImageRep imageRepWithData:tiff] representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                void (^came)(NSString *) = ^(NSString *path) { strays_post(STRAYS_EV_PASTED, no, 1, path.length ? bytes_of([for_shell(path) stringByAppendingString:@" "]) : nil); };
+                if (!all.length || !strays_tty_there()) { came(@""); return; }
+                [helper(^(NSError *e) { came(@""); }) keepPicture:all reply:came];
+            });
+        } });
+        return 1;
+    }
+}
+
 void strays_tty_answer(uint64_t no, uint32_t fine, const uint8_t *text, uint64_t len) {
     @autoreleasepool {
         void (^reply)(BOOL, NSString *);
@@ -240,12 +301,14 @@ BOOL strays_tty_leave(void) {
     @synchronized (g_ttys) { open = g_ttys.allKeys; }
     BOOL busy = NO;
     for (NSNumber *fd in open) if (strays_tty_busy(fd.intValue)) busy = YES;
-    if (!busy || g_words.count < 4) return YES;
+    // What people wrote is worth more than what runs, so that is what it says when there are both.
+    BOOL wrote = strays_code_waiting() > 0;
+    if ((!busy && !wrote) || g_words.count < 5) return YES;
     [NSApp activateIgnoringOtherApps:YES];
     NSAlert *a = [NSAlert new];
     a.alertStyle = NSAlertStyleWarning;
     a.messageText = g_words[0];
-    a.informativeText = g_words[1];
+    a.informativeText = g_words[wrote ? 4 : 1];
     [a addButtonWithTitle:g_words[2]].hasDestructiveAction = YES;
     [a addButtonWithTitle:g_words[3]].keyEquivalent = @"\033";
     return [a runModal] == NSAlertFirstButtonReturn;

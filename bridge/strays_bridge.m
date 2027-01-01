@@ -536,8 +536,11 @@ static void keep_access(NSURL *url);
 @interface StraysDrop : NSView
 @property NSArray<NSValue *> *rows;
 @property NSUInteger plain;  // the rows after these only take folders
+@property NSArray<NSString *> *spots;  // the folders of the other places, and nine numbers for each
+@property NSData *spans;
+@property NSArray<NSString *> *held;  // the paths in the hand
 @property BOOL folders;      // nothing but folders is held
-@property NSInteger hot;
+@property NSInteger hot;     // a row, or after them one of the other places
 @property BOOL close;        // to the edge at the left, or over the sidebar
 @end
 @implementation StraysDrop
@@ -554,19 +557,40 @@ static void keep_access(NSURL *url);
     self.close = on;
     strays_post(STRAYS_EV_NEAR, on, 0, nil);
 }
+- (const float *)span:(NSUInteger)i { return (const float *)self.spans.bytes + i * 9; }
+// A folder does not go into itself, and nothing moves to where it is.
+- (BOOL)goes:(NSString *)to copy:(BOOL)copy {
+    BOOL any = NO;
+    for (NSString *p in self.held) {
+        if ([to isEqualToString:p] || [to hasPrefix:[p stringByAppendingString:@"/"]]) return NO;
+        if (copy || ![p.stringByDeletingLastPathComponent isEqualToString:to]) any = YES;
+    }
+    return any;
+}
 - (NSDragOperation)look:(id<NSDraggingInfo>)info {
     NSPoint p = [self convertPoint:info.draggingLocation fromView:nil];
     [self near:p.x <= (self.close ? 232 : 8)];
+    // Option leaves only Copy, as do apps that keep their files.
+    NSDragOperation can = info.draggingSourceOperationMask;
+    NSDragOperation op = can & NSDragOperationMove ? NSDragOperationMove : can & NSDragOperationCopy ? NSDragOperationCopy : can & NSDragOperationGeneric;
+    BOOL copy = op == NSDragOperationCopy;
     NSInteger at = -1;
     for (NSUInteger i = 0; i < (self.folders ? self.rows.count : MIN(self.plain, self.rows.count)); i++) if (NSPointInRect(p, self.rows[i].rectValue)) { at = (NSInteger)i; break; }
-    NSDragOperation can = info.draggingSourceOperationMask;
-    NSDragOperation op = can & NSDragOperationMove ? NSDragOperationMove : can & NSDragOperationGeneric;
+    // The Trash, the last that takes files, gets no copies.
+    if (copy && at >= 0 && at + 1 == (NSInteger)self.plain) { if (can & NSDragOperationGeneric) op = NSDragOperationGeneric; else op = NSDragOperationNone; }
+    if (at < 0) for (NSUInteger i = 0; i < self.spots.count; i++) {
+        const float *s = [self span:i];
+        if (!NSPointInRect(p, NSMakeRect(s[0], s[1], s[2], s[3]))) continue;
+        if (!((uint32_t)s[8] & 2 && info.draggingSource) && [self goes:self.spots[i] copy:copy]) at = (NSInteger)(self.rows.count + i);
+        break;
+    }
     if (op == NSDragOperationNone) at = -1;
     [self light:at];
     return at < 0 ? NSDragOperationNone : op;
 }
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info {
     NSArray<NSURL *> *held = dropped_files(info);
+    self.held = [held valueForKey:@"path"];
     self.folders = held.count > 0;
     for (NSURL *u in held) if (!is_folder(u)) { self.folders = NO; break; }
     return [self look:info];
@@ -575,49 +599,90 @@ static void keep_access(NSURL *url);
 - (void)draggingExited:(id<NSDraggingInfo>)info { [self light:-1]; [self near:NO]; }
 - (void)draggingEnded:(id<NSDraggingInfo>)info { [self light:-1]; [self near:NO]; }
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)info {
-    if ([self look:info] == NSDragOperationNone) return NO;
+    NSDragOperation op = [self look:info];
+    if (op == NSDragOperationNone) return NO;
     NSArray<NSURL *> *files = dropped_files(info);
     BOOL dirs = NO;
     for (NSURL *u in files) if (is_folder(u)) { dirs = YES; break; }
-    // One that stays in the sidebar has to open the next time too.
-    if (self.hot >= (NSInteger)self.plain) for (NSURL *u in files) keep_access(u);
+    uint64_t how = (dirs ? STRAYS_DROP_DIRS : 0) | (op == NSDragOperationCopy ? STRAYS_DROP_COPY : 0);
     NSString *all = [[files valueForKey:@"path"] componentsJoinedByString:@"\0"];
     if (!all.length) return NO;
-    strays_post(STRAYS_EV_DROP, (uint64_t)self.hot, dirs, [all dataUsingEncoding:NSUTF8StringEncoding]);
+    NSInteger spot = self.hot - (NSInteger)self.rows.count;
+    if (spot >= 0) {
+        if (!dirs && (uint32_t)[self span:(NSUInteger)spot][8] & 4) how |= STRAYS_DROP_OPENS;
+        strays_post(STRAYS_EV_DROP_IN, how, 0, [[@[self.spots[(NSUInteger)spot], all] componentsJoinedByString:@"\0"] dataUsingEncoding:NSUTF8StringEncoding]);
+        return YES;
+    }
+    // One that stays in the sidebar has to open the next time too.
+    if (self.hot >= (NSInteger)self.plain) for (NSURL *u in files) keep_access(u);
+    strays_post(STRAYS_EV_DROP, (uint64_t)self.hot, how, [all dataUsingEncoding:NSUTF8StringEncoding]);
     return YES;
 }
 - (void)drawRect:(NSRect)dirty {
-    if (self.hot < 0 || self.hot >= (NSInteger)self.rows.count) return;
-    NSRect at = self.rows[(NSUInteger)self.hot].rectValue;
-    // The whole list is last, and gets a line around it: filled it would hide the names.
-    if ((NSUInteger)self.hot >= self.plain && (NSUInteger)self.hot + 1 == self.rows.count) {
-        NSBezierPath *line = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(at, 1, 1) xRadius:8 yRadius:8];
-        line.lineWidth = 2;
+    NSInteger spot = self.hot - (NSInteger)self.rows.count;
+    if (self.hot < 0 || spot >= (NSInteger)self.spots.count) return;
+    NSRect at;
+    BOOL line;
+    if (spot >= 0) {
+        const float *s = [self span:(NSUInteger)spot];
+        at = NSMakeRect(s[4], s[5], s[6], s[7]);
+        line = ((uint32_t)s[8] & 1) != 0;
+    } else {
+        at = self.rows[(NSUInteger)self.hot].rectValue;
+        // The whole list is last, and gets a line around it: filled it would hide the names.
+        line = (NSUInteger)self.hot >= self.plain && (NSUInteger)self.hot + 1 == self.rows.count;
+    }
+    if (line) {
+        NSBezierPath *around = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(at, 2, 2) xRadius:8 yRadius:8];
+        around.lineWidth = 2;
         [NSColor.systemBlueColor setStroke];
-        [line stroke];
+        [around stroke];
         return;
     }
-    [[NSColor.systemBlueColor colorWithAlphaComponent:0.45] setFill];
+    [[NSColor.systemBlueColor colorWithAlphaComponent:spot >= 0 ? 0.3 : 0.45] setFill];
     [[NSBezierPath bezierPathWithRoundedRect:at xRadius:8 yRadius:8] fill];
 }
 @end
 
+static StraysDrop *g_drop;
+static StraysDrop *drop_on(uint64_t host) {
+    NSView *root = strays_window(host).contentView;
+    if (!root) return nil;
+    if (!g_drop) {
+        g_drop = [[StraysDrop alloc] initWithFrame:root.bounds];
+        g_drop.hot = -1;
+        g_drop.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [g_drop registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+    }
+    if (g_drop.superview != root) { g_drop.frame = root.bounds; [root addSubview:g_drop]; }
+    return g_drop;
+}
+void strays_drop_front(void) {
+    NSView *root = g_drop.superview;
+    if (root && root.subviews.lastObject != g_drop) [root addSubview:g_drop positioned:NSWindowAbove relativeTo:nil];
+}
+
 void strays_drop_rows(uint64_t host, const float *spans, uint64_t len, uint64_t plain) {
     @autoreleasepool {
-        static StraysDrop *drop;
-        NSView *root = strays_window(host).contentView;
-        if (!root) return;
-        if (!drop) {
-            drop = [[StraysDrop alloc] initWithFrame:root.bounds];
-            drop.hot = -1;
-            drop.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-            [drop registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
-        }
-        if (drop.superview != root) { drop.frame = root.bounds; [root addSubview:drop]; }
+        StraysDrop *drop = drop_on(host);
         NSMutableArray *rows = [NSMutableArray array];
         for (uint64_t i = 0; i + 3 < len; i += 4) [rows addObject:[NSValue valueWithRect:NSMakeRect(spans[i], spans[i + 1], spans[i + 2], spans[i + 3])]];
+        // What lights up is counted from the first row.
+        if (rows.count != drop.rows.count) [drop light:-1];
         drop.rows = rows;
         drop.plain = plain;
+    }
+}
+
+void strays_drop_places(uint64_t host, const float *spans, uint64_t len, const uint8_t *folders, uint64_t folders_len) {
+    @autoreleasepool {
+        StraysDrop *drop = drop_on(host);
+        NSArray<NSString *> *to = len ? strays_list(folders, folders_len) : @[];
+        if (to.count * 9 != len) to = @[];
+        if (drop.hot >= (NSInteger)drop.rows.count) [drop light:-1];
+        drop.spans = [NSData dataWithBytes:spans length:len * sizeof *spans];
+        drop.spots = to;
+        strays_drop_front();
     }
 }
 
@@ -631,6 +696,21 @@ int32_t strays_confirm(const uint8_t *title, uint64_t title_len, const uint8_t *
         [a addButtonWithTitle:strays_text(ok, ok_len)].hasDestructiveAction = YES;
         [a addButtonWithTitle:strays_text(cancel, cancel_len)].keyEquivalent = @"\033";
         return [a runModal] == NSAlertFirstButtonReturn;
+    }
+}
+
+int32_t strays_choose(const uint8_t *title, uint64_t title_len, const uint8_t *info, uint64_t info_len, const uint8_t *names, uint64_t names_len) {
+    @autoreleasepool {
+        NSAlert *a = [NSAlert new];
+        a.alertStyle = NSAlertStyleWarning;
+        a.messageText = strays_text(title, title_len);
+        a.informativeText = strays_text(info, info_len);
+        NSArray<NSString *> *all = [strays_text(names, names_len) componentsSeparatedByString:@"\0"];
+        for (NSString *name in all) {
+            NSButton *b = [a addButtonWithTitle:name];
+            if (name == all.lastObject) b.keyEquivalent = @"\033";
+        }
+        return (int32_t)([a runModal] - NSAlertFirstButtonReturn) + 1;
     }
 }
 
@@ -956,6 +1036,39 @@ int32_t strays_move(const uint8_t *from, uint64_t from_len, const uint8_t *to, u
         int32_t did = move_whole(a, b);
         atomic_fetch_sub(&g_moving, 1);
         return did;
+    }
+}
+
+// It is copied beside its place, under a name that nothing shows, and gets its own once it is whole.
+static int32_t copy_whole(NSString *a, NSString *b) {
+    struct stat st;
+    if (lstat(b.fileSystemRepresentation, &st) == 0) return 1;
+    NSString *part = [b.stringByDeletingLastPathComponent stringByAppendingPathComponent:[@".strays-copy-" stringByAppendingString:NSUUID.UUID.UUIDString]];
+    NSFileManager *fm = [NSFileManager new];
+    int32_t did = [fm copyItemAtPath:a toPath:part error:NULL] ? move_whole(part, b) : -1;
+    if (did != 0) [fm removeItemAtPath:part error:NULL];
+    return did;
+}
+
+int32_t strays_copy(const uint8_t *from, uint64_t from_len, const uint8_t *to, uint64_t to_len) {
+    @autoreleasepool {
+        NSString *a = strays_text(from, from_len), *b = strays_text(to, to_len);
+        if (!a.length || !b.length) return -1;
+        atomic_fetch_add(&g_moving, 1);
+        int32_t did = copy_whole(a, b);
+        atomic_fetch_sub(&g_moving, 1);
+        return did;
+    }
+}
+
+int32_t strays_make_file(const uint8_t *path, uint64_t len) {
+    @autoreleasepool {
+        NSString *p = strays_text(path, len);
+        if (!p.length) return -1;
+        int fd = open(p.fileSystemRepresentation, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0644);
+        if (fd < 0) return errno == EEXIST ? 1 : -1;
+        close(fd);
+        return 0;
     }
 }
 

@@ -271,6 +271,7 @@ pub fn State.tend_pane(mut s: State, now: u64) -> bool {
     s.tend_marks()
     s.tend_files()
     s.tend_changes()
+    s.tend_typed()
     s.tend_disk()
     s.tend_pins()
     s.tend_tabs()
@@ -451,6 +452,15 @@ pub fn State.paste(mut s: State, text: str) -> bool {
     if !s.sessions[i].pane.term.modes().bracketed_paste || asks.has_control || asks.has_bracket_end { return true }
     s.pasted(true)
     false
+}
+/// Copied files, or a picture that is a file by now, for the terminal where they were pasted. Whoever runs in it reads them by their path:
+/// Claude shows a picture, and a shell has the name of a file.
+pub fn State.paste_paths(mut s: State, no: u64, text: str) {
+    if text.is_empty() { say(mut s, tr(s.lang, .NotPasted), false); return }
+    let .Some(i) = s.session(no) else { return }
+    let acts: Vec<ui.terminal.PaneAction> = []
+    s.sessions[i].pane.handle_input(.Paste(text.clone()), s.pane.now, mut acts)
+    s.answer_pane(i, move acts, true)
 }
 /// The answer to that.
 pub fn State.pasted(mut s: State, yes: bool) {

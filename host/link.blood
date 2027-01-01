@@ -67,6 +67,8 @@ fn State.send_link(mut s: State, i: u64, line: [u8]) {
     s.links[i].out.push_bytes(line)
     s.links[i].out.push_byte('\n')
 }
+/// Whether as much as that can still wait for it.
+fn State.has_room(s: State, i: u64, more: u64) -> bool { !s.links[i].hung && s.links[i].out.len() + more <= MESSAGE_MOST }
 /// People did something it was told of, just now.
 pub fn State.was_asked(s: State, i: u64) -> bool { if s.links[i].asked is .Some(at) { s.pane.now - std.num.min<u64>(at, s.pane.now) <= ASKED_NS } else { false } }
 
@@ -85,6 +87,7 @@ pub fn State.link_fell(mut s: State, no: u64) {
     let _ = try s.links.remove(i)
     s.asides.retain { a => a.plugin != id }
     s.wishes.retain { w => w.plugin != id }
+    s.plug_menus.retain { m => m.plugin != id }
     s.drop_pages(id)
     s.drop_changes(id)
     s.falls.push(Fall { id: id.clone(), at: s.pane.now })

@@ -100,16 +100,15 @@ test "only text is read, and a letter in two parts at the cut is left out" {
         defer std.r#test.TempDir.close_quiet(move dir)
         let at = std.path.join(dir.path(), "a.txt")
         std.sys.write_text(at, "é\r\nb")?
-        assert read_text(at) == .Some(("é\nb", false))
+        assert (read_file(at) ?? File {}).text == "é\nb"
         std.sys.Fs.write(at, [1, 0, 2])?
-        assert read_text(at).is_none()
-        assert read_text(dir.path()).is_none() && read_text(std.path.join(dir.path(), "none")).is_none()
+        assert read_file(at).is_none()
+        assert read_file(dir.path()).is_none() && read_file(std.path.join(dir.path(), "none")).is_none()
         let raw: Vec<u8> = ['a']
         for _ in 0..MOST / 2 + 3 { raw.push(195); raw.push(169) }
         std.sys.Fs.write(at, raw)?
-        let got = read_text(at)
-        assert got is .Some(_)
-        if got is .Some((text, cut)) { assert cut && text.len() == MOST - 1 }
+        let f = read_file(at) ?? File {}
+        assert f.cut && f.text.len() == MOST - 1 && !f.can_edit()
     }
 }
 
@@ -124,4 +123,62 @@ test "the map is there unless people hide it, also with a choice that nobody kno
     assert wants_map(Options {}) && wants_map(Options { options: [Chosen { id: "map", to: "shown" }] }) && wants_map(Options { options: [Chosen { id: "open", to: "hidden" }] })
     assert !wants_map(Options { options: [Chosen { id: "open", to: "always" }, Chosen { id: "map", to: "hidden" }] })
     assert shown("/w/a.ts", "a", .None, true, false, true).map && !shown("/w/a.ts", "a", .None, true, false).map
+}
+
+test "what is saved keeps the line ends and the mark that the file had" {
+    let win = file_of("a\r\nb\r\n")
+    assert win.text == "a\nb\n" && win.crlf && win.can_edit() && win.written("a\nc\n") == "a\r\nc\r\n"
+    let plain = file_of("a\nb")
+    assert !plain.crlf && plain.can_edit() && plain.written(plain.text) == "a\nb"
+    let marked = file_of("\u{feff}a\r\n")
+    assert marked.text == "a\n" && marked.written(marked.text) == "\u{feff}a\r\n"
+    // Nobody could say how to write these, so they are only read.
+    for odd in ["a\r\nb\n", "a\rb", "a\n\0"] { assert !file_of(odd).can_edit() }
+    assert file_of("").can_edit() && File {}.written("a\n") == "a\n"
+}
+
+priv fn opened_at(path: str) -> Sheet needs { std.sys.Fs } { Sheet { path: path.clone(), file: read_file(path) ?? File {} } }
+priv fn told(path: str, text: str, stamp: str, over: bool = false) -> Save { Save { id: path.clone(), path: path.clone(), text: text.clone(), stamp: stamp.clone(), over } }
+
+test "saving writes into the same file: a link stays a link, and who may read it stays" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("strays-code")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let (real, link) = (std.path.join(dir.path(), "real.sh"), std.path.join(dir.path(), "link.sh"))
+        std.sys.write_text(real, "one\r\n")?
+        for args in [["/bin/chmod", "-v", "750", real.clone()], ["/bin/ln", "-s", real.clone(), link.clone()]] {
+            let c = std.sys.command(args[0])
+            for a in args[1..] { c.args.push(a.clone()) }
+            let _ = std.sys.Process.run(c)?
+        }
+        let (mode, inode) = (std.sys.Fs.stat(real)?.mode, std.sys.Fs.stat(real)?.inode)
+        let s = opened_at(link)
+        let done = save(mut s, told(link, "one\ntwo\n", stamp_of("one\n")))
+        assert done.wrong == "" && !done.moved && done.stamp == stamp_of("one\ntwo\n")
+        assert std.sys.Fs.read_text(real)? == "one\r\ntwo\r\n" && std.sys.Fs.lstat(link)?.kind is .Symlink
+        assert std.sys.Fs.stat(real)?.mode == mode && std.sys.Fs.stat(real)?.inode == inode
+        // The next one goes on from there.
+        assert save(mut s, told(link, "three\n", done.stamp)).wrong == "" && std.sys.Fs.read_text(real)? == "three\r\n"
+    }
+}
+
+test "what something else wrote meanwhile is not lost without a question" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("strays-code")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let at = std.path.join(dir.path(), "a.ts")
+        std.sys.write_text(at, "one\n")?
+        let s = opened_at(at)
+        std.sys.write_text(at, "other\n")?
+        assert save(mut s, told(at, "mine\n", stamp_of("one\n"))).moved && std.sys.Fs.read_text(at)? == "other\n"
+        // That text goes to Strays, for whoever wants it instead.
+        assert s.file.text == "other\n"
+        assert !save(mut s, told(at, "mine\n", stamp_of("one\n"), true)).moved && std.sys.Fs.read_text(at)? == "mine\n"
+        std.sys.Fs.remove(at)?
+        assert save(mut s, told(at, "again\n", stamp_of("mine\n"))).moved && s.gone && !std.sys.Fs.exists(at)?
+        assert save(mut s, told(at, "again\n", "", true)).wrong == "" && !s.gone && std.sys.Fs.read_text(at)? == "again\n"
+        // What is no longer text is left alone, whatever they said.
+        std.sys.Fs.write(at, [1, 0, 2])?
+        assert save(mut s, told(at, "x", "", true)).wrong != "" && std.sys.Fs.read(at)? == [1, 0, 2]
+    }
 }

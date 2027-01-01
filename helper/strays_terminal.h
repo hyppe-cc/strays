@@ -10,6 +10,9 @@
 - (void)openIn:(NSString *)dir run:(NSString *)run more:(NSDictionary<NSString *, NSString *> *)more rows:(uint16_t)rows cols:(uint16_t)cols
          reply:(void (^)(NSFileHandle *tty, int32_t pid, NSString *why))reply;
 - (void)end:(int32_t)pid;
+// Writes a copied picture where any program in a terminal can read it, and answers its path, or "". What is in the folder of
+// Strays itself macOS keeps from others.
+- (void)keepPicture:(NSData *)png reply:(void (^)(NSString *path))reply;
 // Asks where a shell is now. The owner hears of it only when it went somewhere else.
 - (void)look:(int32_t)pid;
 // Starts the program of a plugin, `program` inside its folder. Answers the line to it, which is its input and its output.

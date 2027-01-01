@@ -4,6 +4,8 @@
 
 void strays_dev_press(uint64_t host, float x, float y, float to_x, float to_y, uint32_t mods);
 void strays_dev_side(uint64_t host, uint32_t forward, float x);  // a side button of the mouse
+// Files as from another app, held over (x, y) or dropped there with `go`. `mask` as in NSDragOperation.
+void strays_dev_drop(uint64_t host, float x, float y, uint32_t mask, uint32_t go, const uint8_t *paths, uint64_t len);
 void strays_dev_hover(uint64_t host, float x, float y);
 void strays_dev_key(uint64_t host, const uint8_t *chars, uint64_t len, uint32_t code, uint32_t mods);
 void strays_dev_compose(uint64_t host, const uint8_t *chars, uint64_t len);

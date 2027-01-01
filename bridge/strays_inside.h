@@ -20,6 +20,7 @@ void strays_cover_view(NSView *v);
 BOOL strays_covered(NSView *v, NSPoint p);  // p as in hitTest:
 // Markdown as the reader shows it. `inks` as in `strays_reader_text`, `path` is the file, for its pictures, and `room` how wide those may be.
 NSAttributedString *strays_marked(NSString *text, NSString *path, const uint32_t *inks, double room);
+void strays_drop_front(void);  // what takes files lies over every native view, or those would take them
 void strays_open_link(id link);  // in the browser or in Mail, and nothing else
 void strays_code_cover(void);
 void strays_reader_cover(void);
@@ -58,4 +59,5 @@ void strays_popover_keys(NSPopover *pop);  // while it shows, what is typed goes
 void strays_bar_tone(void);  // after the look of the window changed
 void strays_pdf_tone(void);  // of the theme on the shell, or nil without one
 void strays_post(uint32_t kind, uint64_t a, uint64_t b, NSData *payload);  // from any thread
-BOOL strays_tty_leave(void);  // before quitting: nothing runs in a terminal, or the person said that it may end
+BOOL strays_tty_leave(void);
+uint32_t strays_code_waiting(void);  // how many pages have something that is not saved  // before quitting: nothing runs in a terminal, or the person said that it may end

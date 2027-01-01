@@ -32,7 +32,7 @@ moving a file between folders changes no code. A new domain gets its own folder.
 | | `sheet.blood` | What the reader shows of a text file: its first part, and where each colour goes |
 | | `look.blood` | What the preview walks through for the files and folders someone opened |
 | | `settings.blood` | Spaces with their Media Only, pinned folders and guards, saved as `settings.json` |
-| `actions/` | `errands.blood` | Move, group in a new folder, Trash, delete, undo, and naming an app in `.strays` |
+| `actions/` | `errands.blood` | Move, copy, group in a new folder, a new file, Trash, delete, undo, and naming an app in `.strays` |
 | `host/` | `plugin.blood` | What a `plugin.json` says, and which of two with the same name counts |
 | | `link.blood`, `api.blood` | The line to a plugin that is a program; what it can ask and what it is told |
 | | `roster.blood` | Which plugins may run: what people agreed to, turned on and put in order |
@@ -50,6 +50,8 @@ moving a file between folders changes no code. A new domain gets its own folder.
 | | `pane.blood` | The terminals in the panels: sessions, keys, paste and links |
 | | `runs.blood` | What plugins keep open as rows of the sidebar: names, pins, and what a press does |
 | | `pages.blood`, `view_page.blood` | Pages of plugins: who opens a file, tabs, thin files; drawing them |
+| | `edits.blood` | Writing in code: what is not saved, telling the plugin, saving, and the questions before something typed could go |
+| | `actions.blood` | Actions in the sidebar: one list for its menu, the pin and plugins; new files |
 | | `compose.blood` | What can be done on a page with a list, the text over it, and asking the plugin to do it |
 | | `fields.blood`, `view_fields.blood` | Pages of names and values: the form, what is typed, and asking the plugin to save; drawing them |
 | | `views.blood` | The switch over the files, what plugins show in their place or put in the bar, and the options people chose |
@@ -59,7 +61,7 @@ moving a file between folders changes no code. A new domain gets its own folder.
 | | `style.blood` | Every size of text, ground, corner and highlight. Views take them from here |
 | | `motion.blood` | How long things move, and how the viewer comes and goes |
 | | `side.blood` | The sidebar: one list of rows, whatever they are, their groups, and where a dragged one lands |
-| | `haul.blood` | Whole folders: which may go, what is dropped on the sidebar, and how the sidebar follows them |
+| | `haul.blood` | Whole folders: which may go, what is dropped on the sidebar, a folder, the files or the code, and how the sidebar follows them |
 | | `spaces.blood` | Spaces: the one on screen, the ones put away, and what looks at all of them |
 | | `plate.blood` | The grounds that lie on the shell, and what stands in for them where the bridge cannot paint them |
 | | `faces.blood` | The emoji of spaces and groups, as pictures that keep their colours on the shell |
@@ -72,7 +74,7 @@ moving a file between folders changes no code. A new domain gets its own folder.
 | `bridge/` | `bridge.blood`, `strays_bridge.{h,m}` | Native bridge |
 | | `strays_native.m` | Native views over the canvas: the bar and the PDF view |
 | | `strays_reader.m` | The text and Markdown of the reader, in AppKit |
-| | `strays_code.m` | Code on a page, in AppKit: line numbers, colours, grounds for what changed, the map, search |
+| | `strays_code.m` | Code on a page, in AppKit: line numbers, colours, grounds for what changed, the map, search, and what people type, with undo |
 | | `strays_intro.m` | The welcome, in Core Animation |
 | | `strays_fog.m` | The fog behind the welcome, in Metal |
 | | `strays_shelf.m` | The live panel, in AppKit |

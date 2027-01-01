@@ -11,13 +11,16 @@ namespace strays_code
 @derive(std.Json) priv struct Paths { paths: Vec<str> = [] }
 @derive(std.Json) priv struct PathRef { path: str }
 @derive(std.Json) priv struct Before { changed: bool = false, text: Option<str> = .None }
-@derive(std.Json) priv struct PageSet { id: str, code: Shown }
+@derive(std.Json) priv struct PageSet { id: str, code: Shown, rev: u64 = 0 }
+/// What people typed, and the same when they save it. `stamp` is that of the text they began with, and `over` says that
+/// whatever is in the file now can go.
+@derive(std.Json) priv struct Edited { id: str, path: str, text: str, rev: u64 }
+@derive(std.Json) struct Save { id: str, path: str, text: str, stamp: str = "", over: bool = false }
+@derive(std.Json) struct Saved { wrong: str = "", moved: bool = false, stamp: str = "" }
 
-/// An open file. `before` is there when it changed, and `ask` while someone looks that up.
-struct Sheet { path: str, text: str = "", cut: bool = false, before: Option<str> = .None, shows: bool = true, ask: i64 = 0 }
-
-/// More than anyone reads, and more than goes over the line at once with its colours.
-priv const MOST: u64 = 2 * 1024 * 1024
+/// An open file. `before` is there when it changed, and `ask` while someone looks that up. `draft` is what people typed and did
+/// not save, and `rev` how Strays counts it. One that is `gone` shows as people saw it last.
+struct Sheet { path: str, file: File, before: Option<str> = .None, shows: bool = true, ask: i64 = 0, draft: Option<str> = .None, rev: u64 = 0, gone: bool = false }
 
 pub fn main() fails { std.sys.IoError, jsonrpc.Error } {
     provide { std.sys.Host } {
@@ -44,15 +47,33 @@ priv fn hear(mut strays: strays_kit.Strays, mut sheets: Vec<Sheet>, said: strays
     if said.what == "file.open" {
         let read = try said.read<Open>()
         let .Ok(o) = read else { strays.answer(said, false)?; return }
-        let got = read_text(o.path)
-        let .Some((text, cut)) = got else { strays.answer(said, false)?; return }
+        let got = read_file(o.path)
+        let .Some(file) = got else { strays.answer(said, false)?; return }
         strays.answer(said, true)?
         strays.tell("page.open", PageOpen { id: o.path.clone(), title: std.path.file_name(o.path) ?? o.path.clone(), path: o.path.clone(), glance: o.glance, line: o.line })?
+        let (draft, rev): (Option<str>, u64) = (.None, 0)
+        for s in sheets { if s.path == o.path { draft = s.draft.clone(); rev = s.rev } }
         sheets.retain { s => s.path != o.path }
-        sheets.push(Sheet { path: o.path.clone(), text, cut })
+        sheets.push(Sheet { path: o.path.clone(), file, draft, rev })
         let i = sheets.len() - 1
         show(strays, sheets[i], map)?
         ask(mut strays, mut sheets[i])?
+    } else if said.what == "page.edited" {
+        let read = try said.read<Edited>()
+        let .Ok(e) = read else { return }
+        let i = sheet_of(mut sheets, e.path)
+        sheets[i].rev = e.rev
+        sheets[i].draft = if e.text == sheets[i].file.text { .None } else { .Some(e.text.clone()) }
+        show(strays, sheets[i], map)?
+    } else if said.what == "page.save" {
+        let read = try said.read<Save>()
+        let .Ok(w) = read else { strays.answer(said, Saved { wrong: "?" })?; return }
+        let i = sheet_of(mut sheets, w.path)
+        let done = save(mut sheets[i], w)
+        // When something else wrote in it, Strays needs that text before it asks people.
+        if done.moved && !sheets[i].gone { tell_file(strays, sheets[i], map)? }
+        strays.answer(said, done)?
+        if !done.moved && done.wrong.is_empty() { show(strays, sheets[i], map)? }
     } else if said.what == "page.closed" {
         let read = try said.read<PageRef>()
         if read is .Ok(p) { sheets.retain { s => s.path != p.id } }
@@ -61,13 +82,16 @@ priv fn hear(mut strays: strays_kit.Strays, mut sheets: Vec<Sheet>, said: strays
         let .Ok(p) = read else { return }
         for i in 0..sheets.len() {
             if !p.paths.is_empty() && !p.paths.contains(sheets[i].path) { continue }
-            // One that is gone stays as people saw it last.
-            let got = read_text(sheets[i].path)
-            let .Some((text, cut)) = got else { continue }
-            if text == sheets[i].text { continue }
-            sheets[i].text = text
-            sheets[i].cut = cut
-            show(strays, sheets[i], map)?
+            let got = read_file(sheets[i].path)
+            let .Some(file) = got else {
+                let there = (try std.sys.Fs.exists(sheets[i].path)).ok() ?? true
+                if !there && !sheets[i].gone { sheets[i].gone = true; show(strays, sheets[i], map)? }
+                continue
+            }
+            if file == sheets[i].file && !sheets[i].gone { continue }
+            sheets[i].gone = false
+            sheets[i].file = file
+            tell_file(strays, sheets[i], map)?
             ask(mut strays, mut sheets[i])?
         }
     } else if said.what == "changes.changed" {
@@ -90,29 +114,26 @@ priv fn hear(mut strays: strays_kit.Strays, mut sheets: Vec<Sheet>, said: strays
 }
 
 priv fn ask(mut strays: strays_kit.Strays, mut s: Sheet) needs { std.sys.Stdio } fails { std.sys.IoError, jsonrpc.Error } { s.ask = strays.ask("changes.of", PathRef { path: s.path.clone() })? }
+/// What people look at: what they typed, or else the file.
 priv fn show(strays: strays_kit.Strays, s: Sheet, map: bool) needs { std.sys.Stdio } fails { std.sys.IoError, jsonrpc.Error } {
-    strays.tell("page.set", PageSet { id: s.path.clone(), code: shown(s.path, s.text, s.before, s.shows, s.cut, map) })?
+    let .Some(draft) = s.draft else { tell_file(strays, s, map)?; return }
+    let code = shown(s.path, draft, s.before, s.shows, false, map)
+    // Strays has the text, and only wants to know what is in it.
+    code.text = ""
+    code.edits = true
+    strays.tell("page.set", PageSet { id: s.path.clone(), code, rev: s.rev })?
 }
-
-/// The start of a file, when it holds text, and whether there is more.
-priv fn read_text(path: str) -> Option<(str, bool)> needs { std.sys.Fs } {
-    let st = try std.sys.Fs.stat(path)
-    let .Ok(info) = st else { return .None }
-    if !(info.kind is .File) { return .None }
-    let size = std.num.min<u64>(info.len, MOST)
-    if size == 0 { return .Some(("", false)) }
-    let opened = try std.sys.Fs.open(path, .Read)
-    let .Ok(fd) = move opened else { return .None }
-    let got = try std.sys.Fs.read_exact_at(fd, 0, size)
-    let _ = try std.sys.Fs.close(move fd)
-    let .Ok(raw) = got else { return .None }
-    for i in 0..std.num.min<u64>(raw.len(), 8192) { if raw[i] == 0 { return .None } }
-    // A cut may have split the last letter.
-    let end = raw.len()
-    for _ in 0..if info.len > MOST { 4u64 } else { 1u64 } {
-        if (try std.text.from_utf8_slice(raw.slice(0, end))).ok() is .Some(text) { return .Some((text.replace("\r\n", "\n"), info.len > MOST)) }
-        if end == 0 { break }
-        end -= 1
-    }
-    .None
+/// The file as it is, also while people have typed something else.
+priv fn tell_file(strays: strays_kit.Strays, s: Sheet, map: bool) needs { std.sys.Stdio } fails { std.sys.IoError, jsonrpc.Error } {
+    let code = shown(s.path, s.file.text, s.before, s.shows, s.file.cut, map)
+    code.edits = s.file.can_edit() && !s.gone
+    code.stamp = stamp_of(s.file.text)
+    strays.tell("page.set", PageSet { id: s.path.clone(), code })?
+}
+/// The sheet of a file. After a new start of this plugin there is none, while Strays still has what people typed.
+priv fn sheet_of(mut sheets: Vec<Sheet>, path: str) -> u64 needs { std.sys.Fs } {
+    for i in 0..sheets.len() { if sheets[i].path == path { return i } }
+    let got = read_file(path)
+    sheets.push(if got is .Some(file) { Sheet { path: path.clone(), file: file.clone() } } else { Sheet { path: path.clone(), file: File {}, gone: true } })
+    sheets.len() - 1
 }

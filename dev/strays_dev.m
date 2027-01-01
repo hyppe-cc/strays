@@ -13,6 +13,7 @@
 void strays_dev_press(uint64_t host, float x, float y, float to_x, float to_y, uint32_t mods) {}
 void strays_dev_side(uint64_t host, uint32_t forward, float x) {}
 void strays_dev_hover(uint64_t host, float x, float y) {}
+void strays_dev_drop(uint64_t host, float x, float y, uint32_t mask, uint32_t go, const uint8_t *paths, uint64_t len) {}
 void strays_dev_key(uint64_t host, const uint8_t *chars, uint64_t len, uint32_t code, uint32_t mods) {}
 void strays_dev_compose(uint64_t host, const uint8_t *chars, uint64_t len) {}
 void strays_dev_aside(uint64_t host) {}
@@ -90,6 +91,41 @@ void strays_dev_side(uint64_t host, uint32_t forward, float x) {
 void strays_dev_hover(uint64_t host, float x, float y) {
     NSWindow *win = dev_window(host);
     if (win) dev_mouse(win, NSEventTypeMouseMoved, NSMakePoint(x, win.contentView.bounds.size.height - y), 0, 0);
+}
+
+// What a view asks of a drag. macOS makes these only for the real mouse.
+@interface StraysDevDrag : NSObject
+@property NSPoint draggingLocation;
+@property NSDragOperation draggingSourceOperationMask;
+@property NSPasteboard *draggingPasteboard;
+@property id draggingSource;
+@end
+@implementation StraysDevDrag
+@end
+// The view in front there that takes files, as macOS looks for it.
+static NSView *dev_taker(NSView *v, NSPoint p) {
+    if (v.hidden || !NSPointInRect([v convertPoint:p fromView:nil], v.bounds)) return nil;
+    for (NSView *in in v.subviews.reverseObjectEnumerator) { NSView *found = dev_taker(in, p); if (found) return found; }
+    return [v.registeredDraggedTypes containsObject:NSPasteboardTypeFileURL] ? v : nil;
+}
+void strays_dev_drop(uint64_t host, float x, float y, uint32_t mask, uint32_t go, const uint8_t *paths, uint64_t len) {
+    NSWindow *win = dev_window(host);
+    if (!win) return;
+    StraysDevDrag *d = [StraysDevDrag new];
+    d.draggingLocation = NSMakePoint(x, win.contentView.bounds.size.height - y);
+    d.draggingSourceOperationMask = mask;
+    d.draggingPasteboard = [NSPasteboard pasteboardWithUniqueName];
+    NSMutableArray *urls = [NSMutableArray array];
+    for (NSString *p in strays_list(paths, len)) [urls addObject:[NSURL fileURLWithPath:p]];
+    [d.draggingPasteboard writeObjects:urls];
+    NSView *to = dev_taker(win.contentView, d.draggingLocation);
+    id<NSDraggingInfo> info = (id<NSDraggingInfo>)d;
+    NSDragOperation op = [to draggingEntered:info];
+    fprintf(stderr, "over %s: %lu\n", to ? object_getClassName(to) : "nothing", (unsigned long)op);
+    if (!go) return;
+    if (op != NSDragOperationNone) [to performDragOperation:info];
+    if ([to respondsToSelector:@selector(draggingEnded:)]) [to draggingEnded:info];
+    [d.draggingPasteboard releaseGlobally];
 }
 
 void strays_dev_key(uint64_t host, const uint8_t *chars, uint64_t len, uint32_t code, uint32_t mods) {

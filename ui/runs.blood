@@ -42,7 +42,6 @@ pub struct Aside { pub plugin: str, pub id: str, pub title: str, pub icon: str =
 }
 /// Whether the space with this number has it.
 pub fn RunRow.lies_in(r: RunRow, space: u64) -> bool { r.space == 0 || r.space == space }
-pub fn RunRow.full(r: RunRow) -> str { if r.name == r.kind || !r.own.is_empty() { r.name.clone() } else { "${r.kind} · ${r.name}" } }
 
 /// How many rows one plugin can add.
 pub const ASIDES_MOST: u64 = 20

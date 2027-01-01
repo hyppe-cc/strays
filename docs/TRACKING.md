@@ -152,6 +152,16 @@ The owner's changes after using the app. In the order they are built:
 | 87 | Emoji and labels on the shell in their right colours | R-169 | `ui/faces.blood`, `ui/plate.blood`, `bridge/strays_theme.m`, `bridge/strays_plate.m` | done, reported by the owner. Seen in pictures, light and dark, not yet by them |
 | 88 | Changes in Source Control: message, commit, amend, undo, stage, revert, delete | R-170, R-171, R-149 | `plugins/source/act.blood`, `ui/compose.blood`, `ui/view_page.blood`, `host/page.blood` | done, asked for by the owner with a picture of VS Code. Tried in temporary repositories, not yet by them. Signing with a passphrase, LFS and submodules are not tried |
 | 89 | A map of the file beside the code | R-172 | `bridge/strays_code.m`, `plugins/code/` | done, asked for by the owner with a picture of VS Code. Seen in pictures, dark and light, not yet by them |
+| 90 | The folder people are in stays in sight under a folded group or folder, also one level further in | R-101, R-131 | `ui/side.blood`, `ui/view_main.blood` | done, asked for by the owner. Not yet seen by them, not in a release |
+| 91 | Folders inside folders of the sidebar unfold too | R-131, R-101 | `ui/side.blood`, `ui/view_main.blood`, `library/index.blood`, `library/settings.blood` | done, asked for by the owner. Not yet seen by them, not in a release |
+| 92 | Source Control without ignored files, and with small headings | R-179 | `plugins/source/` | done, asked for by the owner. Not yet seen by them, not in a release |
+| 93 | Labels beside their button and never over others | R-90 | `ui/view_main.blood`, `ui/view_viewer.blood`, `ui/view_page.blood` | done, asked for by the owner. Not yet seen by them, not in a release |
+| 94 | A click replaces the open file, Shift-click opens one more, and tabs scroll | R-173, R-174 | `ui/pages.blood`, `ui/panels.blood`, `ui/view_panel.blood` | done, asked for by the owner. Not yet seen by them, not in a release. Left: the wheel with a real trackpad |
+| 95 | Actions in the sidebar, with a pin, and the same for plugins | R-175, R-177 | `ui/actions.blood`, `host/api.blood`, `host/plugin.blood` | done, asked for by the owner. Not yet seen by them, not in a release |
+| 96 | New files and folders, and files dropped on folders, the tree, the files and the code | R-176 | `actions/errands.blood`, `ui/haul.blood`, `bridge/strays_bridge.m` | done, asked for by the owner. Not yet seen by them, not in a release. Left: a drag from Finder by hand, tried only with made-up ones |
+| 97 | Writing in the code | R-178 | `bridge/strays_code.m`, `ui/edits.blood`, `plugins/code/` | done, asked for by the owner. Not yet seen by them, not in a release. Left: accents of two keys, and a file near 2 MB |
+| 98 | Terminals in the sidebar by their folder only | R-131 | `ui/runs.blood`, `ui/view_main.blood` | done, asked for by the owner. Not yet seen by them, not in a release |
+| 99 | Pictures and files pasted in a terminal | R-180 | `bridge/strays_tty.m`, `helper/strays_terminal.m`, `ui/pane.blood` | done, asked for by the owner. Not yet seen by them, not in a release |
 
 ## Stage 5: release
 

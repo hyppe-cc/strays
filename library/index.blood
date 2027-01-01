@@ -250,22 +250,27 @@ pub fn Library.select(l: Library, q: Query) -> Vec<u32> {
 /// how many documents, and when the last one changed.
 pub struct Sub { pub path: str, pub count: u64 = 0, pub media: u64 = 0, pub docs: u64 = 0, pub newest: i64 = 0 }
 
+/// A folder inside another, and whether there are more in it.
+@derive(Eq, Show) pub struct Inner { pub path: str, pub more: bool = false }
+
 /// The folders right inside each of `dirs` that hold files at any depth, by name, with Media Only or not. For the sidebar.
-pub fn Library.steps(l: Library, dirs: Vec<str>, hidden: Vec<str>) -> Vec<Vec<str>> {
+pub fn Library.steps(l: Library, dirs: Vec<str>, hidden: Vec<str>) -> Vec<Vec<Inner>> {
     let held: Vec<bool> = [false for _d in l.dirs]
     for f in l.files { if !f.aside { held[f.dir.to_u64()] = true } }
-    let all: Vec<Vec<str>> = []
+    let all: Vec<Vec<Inner>> = []
     for base in dirs {
         let shut = shut_in(Query { folder: base.clone(), hidden: hidden.clone() })
-        let seen: Set<str> = Set.new()
+        let seen: Map<str, bool> = Map.new()
         for d in 0..l.dirs.len() {
             if !held[d] || l.dirs[d].len() <= base.len() || !is_under(l.dirs[d], base) || any_over(shut, l.dirs[d]) { continue }
             let end = base.len() + 1
             while end < l.dirs[d].len() && l.dirs[d].byte(end) != '/' { end += 1 }
-            let _ = seen.insert(l.dirs[d][..end].clone())
+            let path: str = l.dirs[d][..end].clone()
+            let more = end < l.dirs[d].len() || (seen.lookup(path) ?? false)
+            seen.insert(move path, more)
         }
-        let out: Vec<str> = [p.clone() for p in seen.items_view()]
-        out.sort_by { a, b => natural(std.text.lower(std.path.file_name(a) ?? ""), std.text.lower(std.path.file_name(b) ?? "")) }
+        let out: Vec<Inner> = [Inner { path: p.clone(), more: seen.lookup(p) ?? false } for p in seen.keys_view()]
+        out.sort_by { a, b => natural(std.text.lower(std.path.file_name(a.path) ?? ""), std.text.lower(std.path.file_name(b.path) ?? "")) }
         all.push(move out)
     }
     all

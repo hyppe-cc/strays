@@ -29,6 +29,7 @@ pub extern service Native {
     fn bar_parts(views: [u8], items: [u8]) = "strays_bar_parts"
     fn cover(to: f32) = "strays_cover"
     fn drop_rows(host: u64, spans: [f32], plain: u64) = "strays_drop_rows"
+    fn drop_places(host: u64, spans: [f32], folders: [u8]) = "strays_drop_places"
     fn bar_make(host: u64, labels: [u8], left: f32, right: f32, mid: f32) = "strays_bar_make"
     fn bar_set(has: u32, view: u32, selecting: u32, media: u32, size: f32, sort: u32, text: [u8]) = "strays_bar_set"
     fn bar_focus() = "strays_bar_focus"
@@ -40,7 +41,9 @@ pub extern service Native {
     fn reader_place(host: u64, x: f32, y: f32, w: f32, h: f32) = "strays_reader_place"
     fn reader_hide(softly: u32) = "strays_reader_hide"
     fn reader_state(mut scroll: f32) -> u64 = "strays_reader_state"
-    fn code_text(which: u32, page: u64, path: [u8], text: [u8], runs: [u32], lines: [u32], inks: [u32], note: [u8], look: u32) = "strays_code_text"
+    fn code_text(which: u32, page: u64, path: [u8], text: [u8], runs: [u32], lines: [u32], inks: [u32], note: [u8], look: u32, seen: u64) = "strays_code_text"
+    fn code_unsaved(n: u32) = "strays_code_unsaved"
+    fn choose_one(title: [u8], info: [u8], names: [u8]) -> i32 = "strays_choose"
     fn code_line(which: u32, line: u32) = "strays_code_line"
     fn code_place(which: u32, host: u64, x: f32, y: f32, w: f32, h: f32, softly: u32) = "strays_code_place"
     fn code_hide(which: u32, softly: u32) = "strays_code_hide"
@@ -102,6 +105,7 @@ pub extern service Native {
     fn tty_open(no: u64, dir: [u8], run: [u8], env: [u8], rows: u32, cols: u32) = "strays_tty_open"
     fn link_open(no: u64, id: [u8], program: [u8], own: u32, print: [u8]) = "strays_link_open"
     fn tty_read(fd: i32, mut out: [u8]) -> i64 = "strays_tty_read"
+    fn tty_paste(no: u64, scripted: u32) -> u32 = "strays_tty_paste"
     fn tty_write(fd: i32, bytes: [u8]) -> i64 = "strays_tty_write"
     fn tty_size(fd: i32, rows: u32, cols: u32, width: u32, height: u32) = "strays_tty_size"
     fn tty_busy(fd: i32) -> u32 = "strays_tty_busy"
@@ -122,7 +126,9 @@ pub shareable extern service Waker {
 /// Bridge calls that change files. Safe from any thread, and they never write over another file.
 pub shareable extern service Mover {
     fn move_to(from: [u8], to: [u8]) -> i32 = "strays_move"
+    fn copy_to(from: [u8], to: [u8]) -> i32 = "strays_copy"
     fn make_folder(path: [u8]) -> i32 = "strays_make_folder"
+    fn make_file(path: [u8]) -> i32 = "strays_make_file"
     fn drop_folder(path: [u8]) -> i32 = "strays_drop_folder"
     fn erase(path: [u8], folders: u32) -> i32 = "strays_erase"
     fn trash(path: [u8], mut out: [u8]) -> u64 = "strays_trash"
@@ -155,7 +161,14 @@ pub enum NativeEvent {
     Drag { host: u64, x: f32, y: f32 }
     /// Files were dropped on a sidebar folder.
     /// `dirs`: there are folders among them.
-    Drop { row: u64, paths: Vec<str>, dirs: bool }
+    Drop { row: u64, paths: Vec<str>, dirs: bool, copy: bool }
+    /// On one of the places of `drop_places`.
+    /// In code: all of the text after the `nth` change, and Command-S.
+    Typed { page: u64, nth: u64, text: str }
+    KeepPage { page: u64 }
+    /// Copied files or a picture, as paths for the terminal that asked. "" when it failed.
+    Pasted { no: u64, text: str }
+    DropIn { to: str, paths: Vec<str>, copy: bool, opens: bool }
     /// The controls of the bar.
     Search { text: str }
     /// A part of the switch, and a button of a plugin.
@@ -240,8 +253,15 @@ pub fn next_event() -> Option<NativeEvent> needs { Native } {
         if kind == 8 { return .Some(.Drag { host: a, x: (b >> 32).to_f32() / 64.0, y: (b & 0xffff_ffff).to_f32() / 64.0 }) }
         if kind == 9 {
             let all = payload_text(len) ?? ""
-            if !all.is_empty() { return .Some(.Drop { row: a, paths: all.split("\0"), dirs: b == 1 }) }
+            if !all.is_empty() { return .Some(.Drop { row: a, paths: all.split("\0"), dirs: b & 1 != 0, copy: b & 2 != 0 }) }
         }
+        if kind == 31 {
+            let all = (payload_text(len) ?? "").split("\0")
+            if all.len() > 1 { return .Some(.DropIn { to: all[0].clone(), paths: all.slice(1, all.len()), copy: a & 2 != 0, opens: a & 4 != 0 }) }
+        }
+        if kind == 32 { let read = try payload_text(len); if read is .Ok(text) { return .Some(.Typed { page: a, nth: b, text }) } }
+        if kind == 34 { return .Some(.Pasted { no: a, text: if len == 0 { "" } else { payload_text(len) ?? "" } }) }
+        if kind == 33 { return .Some(.KeepPage { page: a }) }
         if kind == 10 {
             if a == 1 { return .Some(.Search { text: payload_text(len) ?? "" }) }
             if a == 2 { return .Some(.View { at: b }) }

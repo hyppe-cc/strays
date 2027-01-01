@@ -29,6 +29,10 @@ pub enum ScriptStep {
     /// A real press at one point, let go at another. `mods`: 1 = Command, 2 = Shift, 4 = twice, 8 = slowly, 32 = without letting go, 64 = only that.
     Press { x: f32, y: f32, to_x: f32, to_y: f32, mods: u32 }
     Hover { x: f32, y: f32 }
+    /// Files from another app, held there or dropped. `mask` is what that app allows, as in NSDragOperation.
+    TypeCode { which: u32, text: str }
+    Copied { paths: Vec<str>, picture: bool }
+    DropFiles { x: f32, y: f32, mask: u32, go: bool, paths: Vec<str> }
     /// A side button of the mouse, that far from the left: over the sidebar unless it says so.
     Side { forward: bool, x: f32 }
     /// The emoji picker: a picture of it, a real press on it, text for its search, or a key.
@@ -65,6 +69,9 @@ pub extern service Dev {
     fn press(host: u64, x: f32, y: f32, to_x: f32, to_y: f32, mods: u32) = "strays_dev_press"
     fn hover(host: u64, x: f32, y: f32) = "strays_dev_hover"
     fn side(host: u64, forward: u32, x: f32) = "strays_dev_side"
+    fn drop(host: u64, x: f32, y: f32, mask: u32, go: u32, paths: [u8]) = "strays_dev_drop"
+    fn copied(paths: [u8], picture: u32) = "strays_tty_copied"
+    fn type_code(which: u32, text: [u8]) = "strays_code_type"
     fn key(host: u64, chars: [u8], code: u32, mods: u32) = "strays_dev_key"
     fn compose(host: u64, chars: [u8]) = "strays_dev_compose"
     fn aside(host: u64) = "strays_dev_aside"
@@ -124,6 +131,15 @@ pub fn script_step(s: State, text: str) -> ScriptStep {
     if word == "hold" || word == "cmdhold" { let n = numbers(rest); return .Press { x: n[0], y: n[1], to_x: n[2], to_y: n[3], mods: if word == "hold" { 40 } else { 41 } } }
     if word == "lift" { let n = numbers(rest); return .Press { x: n[0], y: n[1], to_x: n[0], to_y: n[1], mods: 64 } }
     if word == "slowdrag" { let n = numbers(rest); return .Press { x: n[0], y: n[1], to_x: n[2], to_y: n[3], mods: 8 } }
+    // copyfiles:PATH+PATH and copypicture:PATH, on a clipboard of their own, for Command-V in a terminal.
+    if word == "copyfiles" || word == "copypicture" { return .Copied { paths: rest.split("+"), picture: word == "copypicture" } }
+    // typecode:TEXT in the code at the right, and typecode2 in the one below; <undo>, <enter>, <save> and the like do that.
+    if word == "typecode" || word == "typecode2" { return .TypeCode { which: if word == "typecode" { 0 } else { 1 }, text: rest } }
+    if word == "dropfiles" || word == "holdfiles" {
+        let at = rest.find(">") ?? 0
+        let n = numbers(rest[..at])
+        return .DropFiles { x: n[0], y: n[1], mask: n[2].to_u32(), go: word == "dropfiles", paths: rest[at + 1..].clone().split("+") }
+    }
     if word == "hover" { let n = numbers(rest); return .Hover { x: n[0], y: n[1] } }
     if word == "back" || word == "forward" { return .Side { forward: word == "forward", x: if rest.is_empty() { 100.0 } else { numbers(rest)[0] } } }
     if word == "emojishot" { return .ShotEmoji { path: rest } }
@@ -204,7 +220,7 @@ pub fn script_step(s: State, text: str) -> ScriptStep {
     } else if word == "moreof" {
         .MoreOf { at: number.to_u64() }
     } else if word == "steps" {
-        .FoldFolder { path: rest }
+        if s.stands_at(rest) is .Some(of) { .FoldStep { of, path: rest } } else { .FoldFolder { path: rest } }
     } else if word == "media" {
         .MediaOnly { id: s.spaces[s.space].id, on: rest != "off" }
     } else if word == "theme" {
@@ -282,6 +298,9 @@ pub fn script_step(s: State, text: str) -> ScriptStep {
         .Guard { path: rest, what: .Hide }
     } else if word == "ask" {
         .Guard { path: rest, what: .Ask }
+    } else if word == "slidetabs" {
+        // The wheel over the tabs at the right, in points.
+        .SlideTabs { side: .Right, by: number.to_f32() }
     } else if word == "scroll" {
         .Scroll { dy: number.to_f32() }
     } else if word == "zoom" {

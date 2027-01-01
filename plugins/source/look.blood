@@ -18,6 +18,17 @@ priv const COUNTED: u64 = 200
 /// Everything that changed in the repository around `project`. None when there is none, or it cannot be read.
 fn look(project: str) -> Option<Look> needs { std.sys.Fs } { let l: Option<Look> = try read_repo(project); move l }
 
+/// The same without new files that git ignores. The package knows the `.gitignore` files, but not the one that people have for
+/// all their repositories, and git refuses to stage what that names. So the real one is asked, when there is one.
+fn look_with(t: Option<Tools>, project: str) -> Option<Look> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Some(l) = look(project) else { return .None }
+    let .Some(tools) = t else { return .Some(l) }
+    if count_of(l, .New) == 0 { return .Some(l) }
+    let .Some(names) = tools.untracked(l.root) else { return .Some(l) }
+    l.items.retain { i => !(i.part is .New) || names.contains(i.name) }
+    .Some(l)
+}
+
 priv fn read_repo(project: str) -> Look needs { std.sys.Fs } fails { git.Error, git.index.Error, std.sys.IoError } {
     let repo = git.open(project)?
     let out = Look { root: root_of(project, repo.prefix), branch: branch_of(repo), merging: std.sys.Fs.exists(std.path.join(repo.git_dir, "MERGE_HEAD")) ?? false }

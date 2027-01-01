@@ -15,14 +15,15 @@ Keeps the translucent shell and the viewer of 1.3 (screenshots in [`ref/`](../re
 - A floating one is a card over the panels, `SIDE_AROUND` from the edges of the window, with a shadow and the corners of the window (`ROUND_SHELL`). It has the colours of the space from top to bottom, solid
   (`State.solid_shell`), as the shell cannot show through panels. It slides in from the left edge in 0.25 s, and the panels stay where they are. With Reduce Motion it is there at once.
 - The translucent material covers the whole window. The files lie on a rounded panel on top of it.
-- All Files; then pinned folders and groups, in the order people give them; a divider; Open folder, with the ones open for now; at the bottom one row
+- All Files; then pinned folders and groups, in the order people give them; a divider; Actions, with the folders open for now; at the bottom one row
   with the Trash, the spaces and the `+`.
   Cleanup joins in phase 2.
 - The first group has the name of this Mac ("Karen" for "Karen's MacBook Pro") and holds the system folders. A click on its name shows the
   home folder, and its arrow folds it.
 - A click on any other group shows it in the main area, as All Files with only its folders: those on top, then all their files. One that was folded unfolds.
   Once it is there, a click folds it; the arrow always does. It is a step of the path (`All Files › Work › Clients`), and Back, Forward and the space remember it.
-- The folder on screen stays in sight when its group folds, and folds too once another one is on screen.
+- The folder on screen stays in sight when its group folds, and folds too once another one is on screen. Inside a folder of the group, the one people are in stays instead,
+  right under the group: in Dev › Blood › strays a folded Dev shows only strays, also from further in. It is always one row, without an arrow. Unfolded, all is back in its place.
 - Right-click anywhere in the sidebar makes a group: its row comes with the name selected, ready to type over. A double press on a group, or Rename Group, does the same.
   Return or a press anywhere else keeps the name, and Escape goes back, or takes the new row away. When a group is removed its folders stay.
 - Dropping a row on the middle of another, which lights up, makes a group of both in its place, with its name ready to type over. It is the same for folders and terminals, over and under the divider.
@@ -34,16 +35,18 @@ Keeps the translucent shell and the viewer of 1.3 (screenshots in [`ref/`](../re
   take it lights up. Escape lets go. Over the divider a folder open for now is pinned; under it a pinned one is let go, but never one that
   is guarded or live. The right-click menu does the same.
 - A folder open for now shows a pin and a cross under the pointer. Clear, on the divider, closes them all.
-- A folder that holds others has an arrow, which shows the folders right inside it, never files, and only that one level. One of them shows its files with a click, takes what is dropped on it,
-  and has the menu of a folder. The one on screen is lit instead of the folder around it. What is unfolded is saved with the space.
-- Each terminal, and what else plugins keep open, has a row under Open folder, in the order they were opened, or as people drag them. It has the icon and name of its plugin and the
-  name of its folder: "Claude · shop". Several in one folder have a number from the second on, the same as on their tabs: "Terminal 2", "Terminal · shop 2". The one with the keyboard stays when its group folds.
+- A folder that holds others has an arrow, which shows the folders right inside it, never files. Those have an arrow too when they hold others, at any depth; from the fourth level on they are drawn no further in, so names keep their room. One of them shows its files with a click, takes what is dropped on it,
+  and has the menu of a folder. The one on screen, or around it, is lit instead of the folder around it, and stays in sight when that folds, as one row right under what is folded. What was unfolded inside a folded one is so again when it unfolds. What is unfolded is saved with the space.
+- Each terminal, and what else plugins keep open, has a row under Actions, in the order they were opened, or as people drag them. It has the icon of its plugin and the
+  name of its folder, and not the name of the plugin too: the icon says that. Several in one folder have a number from the second on, the same as on their tabs: "Terminal 2" there, "shop 2" here. The one with the keyboard stays when its group folds.
   A terminal is only in the space it was opened in, there and in the panels: the same folder in another space has its own. When a space is removed, its terminals go to the one before it. Rows of plugins are in every space until they are pinned.
 - A press goes to its space and its folder and brings it to the front with the keyboard. It is lit while it has that, and its folder is not then. A green dot says that something is at work: a command in a shell, or Claude and the like while they go on writing by themselves. Waiting for people shows none.
 - Under the pointer it shows the pin and the cross of a folder open for now. The cross ends it, and asks when something runs. Clear closes only folders.
 - Pinned, by the button, the menu or by dragging it over the divider, it lies among the pinned folders. When nothing runs it is dimmed, and a press starts it again.
 - Counts show on hover. A lock marks guarded folders and a green dot marks live ones.
-- Open folder adds one for now. Dropping files on a folder moves them there. Right-click sets its guards, makes it live, adds it to another space, or unpins it.
+- Actions has a `+` at its right end, which always opens its menu. With one pinned the row has the icon and the name of that, such as Terminal, and a press on it does it. Without one, or when it cannot be done here, the row opens the menu too.
+  In the menu: what Strays does, a line and what plugins add, and after another line Pin as Default, with a check at the one that is pinned.
+- Open Folder adds one for now. Dropping files on a folder moves them there. Right-click sets its guards, makes it live, adds it to another space, or unpins it.
 
 ### Spaces
 
@@ -111,6 +114,7 @@ Keeps the translucent shell and the viewer of 1.3 (screenshots in [`ref/`](../re
 - Select, at the right of the bar, turns blue and reads Done. Every file gets a ring, and a blue check once picked.
 - A click picks a file or lets it go. Dragging draws a rectangle that adds to the selection. From a picked file, dragging carries them all.
 - Files are dragged out to other apps from the grid, the tree of a project, the rows of Source Control and the viewer. Tabs only move between the panels.
+- Files that come from elsewhere light up the folder they would go to in `BLUE`: the card, the row of the sidebar, or in the tree the folder with all that shows of it, as a file stands for its folder. Over the files and the code it is a line around them. With Option, or from an app that only gives copies, the pointer has the `+` of macOS.
 - Arrows walk without changing the selection, Space picks, Escape ends. Another order keeps the selection; another folder ends it.
 - The bar at the bottom: how many and how large, then Select All, Move to, Group, New Folder, Copy, AirDrop and Trash.
   In the Trash only Select All, Move to, Delete and, in red, Empty Trash. There the bar shows without selecting too,
@@ -146,6 +150,7 @@ Keeps the translucent shell and the viewer of 1.3 (screenshots in [`ref/`](../re
 
 - The files are one panel, with the bar over them and the path under them. A right and a bottom one can lie around it. Each has the corners of a Mac window, 16 points with the same curve (`ROUND_SHELL`), and between them 4 points of the shell show, with nothing in them.
 - They lie on the shell: a thin rim, and only an accent of depth. A narrow, faint shadow, never on one another, a line of light inside the top, and a trace of shade inside the other edges. The viewer and the floating sidebar are the same. The bridge paints it all (`ui/plate.blood`, `bridge/strays_plate.m`).
+- A label never lies on a button, its own or another: over the row of actions in the viewer and the preview window, inside the window, and beside the buttons, over the name, in a row.
 - Labels, messages and a row in the hand lie on plates too. Dark ones have the thin rim; pale ones have a see-through hairline and a small shadow instead, since a grey rim looks like dirt on a coloured shell.
 - The shell has its own along the edge of the window: a faint light on the line itself, most above, and a trace of shade inside it. Over a whole screen it has none.
 - A panel starts at 40 % of the room. Files keep 400 by 160 points, the right one 240, the bottom one 120. When the window shrinks the panels give way, and get their size back with the room.
@@ -174,8 +179,10 @@ Keeps the translucent shell and the viewer of 1.3 (screenshots in [`ref/`](../re
 
 ## Code
 
-- A tab for each file, with the icon of its plugin. One that people only pass by with the arrow keys has its name in medium, not semibold, and the next takes its place.
-- With no room, tabs lose width first, then the last ones go into a `…` menu. The wheel over the row moves it.
+- A tab for each file, with the icon of its plugin. One that nobody kept has its name in medium, not semibold, and the next file takes its place. A double press keeps it, and so does writing in it. Shift-click on a file opens one more.
+- Names of tabs stay whole. With no room the row scrolls with the wheel, cut off at both ends, and a `…` menu has them all. The one in front comes into sight.
+- A file that is not saved has a dot in the place of the X of its tab, and the X under the pointer. Without an X the dot lies at the end of the name. Save is in the menu of the tab too.
+- A press in the code puts the keyboard there, and Escape gives it back to the files. While it is there every key writes, but for those with Command that the code does not know and Control with a digit. Under the last line there is room to press.
 - On top the path from the project on, a switch with `+12 −3`, and Open in the app of the project. The switch is lit while the changes show.
 - Code 12 medium in the mono of macOS. Numbers in 11, dimmed, at the right of their column. The file is shown as it is now. A new line has a green ground over the whole width and a `+` beside its number, for people who do not see the colours. Lines that are gone are not written out: where nothing took their place a short red tick lies between two numbers, and the switch says how many. A deleted file has a page that only says so.
 - The line that was asked for stands a third of the way down, and is picked.
@@ -185,7 +192,7 @@ Keeps the translucent shell and the viewer of 1.3 (screenshots in [`ref/`](../re
 
 ## Source Control
 
-- The branch, and under it how many files changed. Groups Conflicts, Staged, Changed and New, each with its number. A row has icon, name, folder dimmed, `+` and `−`, and the letter.
+- The branch, and under it how many files changed. Groups Conflicts, Staged, Changed and New, each with its number. In each, regular files come first, then Tests and Hidden files under smaller headings, one step in. A row has icon, name, folder dimmed, `+` and `−`, and the letter.
 - At the right of the branch Undo Last Commit… and Refresh. Under it the message, 34 points with a blue rim while it is typed in, and the button, 30 points: blue when it can commit, else a card with dimmed words. A `⌄` at its end opens the other ways. What went wrong is in red under it, two lines at most.
 - Under the pointer a row shows its first two buttons in the place of the numbers; the letter stays. The name of a group has them always, dimmed. All that can be done is in the menu of a right-click.
 

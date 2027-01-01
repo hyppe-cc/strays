@@ -393,7 +393,7 @@ test "a press anywhere else is done with the name, and a new row is in sight" {
     assert typed_group(s) == 0 && s.groups[1].name == "Jobs"
 }
 
-test "a folder of the sidebar unfolds to the folders right inside it, and only those" {
+test "a folder of the sidebar unfolds to the folders right inside it, and no files" {
     let s = State.new([Folder { path: "/u/Downloads", name: "Downloads", icon: "folder" }, Folder { path: "/u/p", name: "p", icon: "folder", pinned: true }], .En)
     for path in ["Downloads/a.png", "Downloads/Trip/Day 2/b.png", "Downloads/Bills/c.pdf", "Downloads/site/index.js", "p/d.png"] {
         let _ = s.lib.put(Found { path: "/u/$path", kind: kind_of(path) ?? .Other, size: 5, modified: 1, project: path.contains("site") })
@@ -403,23 +403,129 @@ test "a folder of the sidebar unfolds to the folders right inside it, and only t
     let at = 0
     for i in 0..s.folders.len() { if s.folders[i].path == "/u/Downloads" { at = i } }
     // Documents and projects count with Media Only too.
-    assert s.folders[at].steps == ["/u/Downloads/Bills", "/u/Downloads/site", "/u/Downloads/Trip"] && s.folders[1 - at].steps.is_empty()
+    assert [t.path.clone() for t in s.folders[at].steps] == ["/u/Downloads/Bills", "/u/Downloads/site", "/u/Downloads/Trip"] && s.folders[1 - at].steps.is_empty()
     let before = s.side().len()
     send(mut s, .FoldFolder { path: "/u/Downloads" })
     let rows = s.side()
     assert rows.len() == before + 3
     // Files dropped on one go there, and a click finds it.
     let takes: Vec<SideRow> = [r for r in rows if r.takes]
-    for n in 0..takes.len() { if takes[n].what is .Step { at: k, step } { assert s.drop_folder(n) == .Some(s.folders[k].steps[step].clone()); assert side_at(rows, 60.0, SIDE_TOP + takes[n].y + 5.0, s.win_h, 0.0) == .Some(takes[n].what) } }
-    // The one on screen is lit, also from further in, until it is folded.
+    for n in 0..takes.len() { if takes[n].what is .Step { at: k, step } { assert s.drop_folder(n) == .Some(s.folders[k].steps[step].path.clone()); assert side_at(rows, 60.0, SIDE_TOP + takes[n].y + 5.0, s.win_h, 0.0) == .Some(takes[n].what) } }
+    // The one on screen is lit, also under one that is folded, and one row is all that stays when its folder folds.
     send(mut s, .Go { folder: "/u/Downloads/Trip/Day 2" })
-    assert s.on_step(at) == .Some(2) && s.stand() == "/u/Downloads"
+    assert s.on_step(at) == .Some(3) && inside_names(s) == ["Bills", "site", "Trip", "Day 2"] && s.stand() == "/u/Downloads"
     // It is still so after a relaunch.
     let again = State.new([Folder { path: "/u/Downloads", name: "Downloads", icon: "folder" }], .En)
     assert restore_settings(encode_settings(s), mut again)
     for f in again.folders { assert f.open == (f.path == "/u/Downloads") }
     send(mut s, .FoldFolder { path: "/u/Downloads" })
+    assert s.side().len() == before + 1 && s.on_step(at) == .Some(2) && inside_names(s) == ["Trip"]
+    send(mut s, .Go { folder: "/u/Downloads" })
     assert s.side().len() == before && s.on_step(at) is .None
+}
+
+/// The folders inside folders that have a row.
+priv fn inside_names(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in s.side() { if r.what is .Step { at, step } { out.push(s.place_name(s.folders[at].steps[step].path)) } }
+    out
+}
+
+test "a folded group shows only the folder people are in, however it is unfolded" {
+    let s = State.new([], .En)
+    for path in ["Blood/strays/ui/a.png", "Blood/bloodshot/b.png", "Flock/c.png"] { let _ = s.lib.put(Found { path: "/u/$path", kind: .Photo, size: 5, modified: 1 }) }
+    for path in ["/u/Blood", "/u/Flock"] { send(mut s, .Pin { path: path.clone() }) }
+    add_group(mut s, "Dev", "/u/Blood", "", "")
+    let id = 2
+    s.join_group("/u/Flock", id)
+    send(mut s, .FoldFolder { path: "/u/Blood" })
+    send(mut s, .Go { folder: "/u/Blood/strays/ui" })
+    assert side_names(s).contains("Flock") && inside_names(s) == ["bloodshot", "strays", "ui"]
+    // Dev, and strays right under it: neither Blood nor what lies beside.
+    send(mut s, .Fold { id })
+    assert inside_names(s) == ["strays"] && !side_names(s).contains("Blood") && !side_names(s).contains("Flock")
+    let r = rig(s)
+    let row = r.scene.rect_of(s.page_id().child("rows").child("in /u/Blood:/u/Blood/strays").child("row")) ?? NOWHERE
+    assert row.h == SIDE_ROW && row.y == group_rect(r, s, id).y + SIDE_STEP
+    // It takes files, and a click goes to it.
+    let takes: Vec<SideRow> = [r for r in s.side() if r.takes]
+    assert takes.len() == 1 && s.drop_folder(0) == .Some("/u/Blood/strays")
+    click(mut r, mut s, row.x + 60.0, row.y + row.h / 2.0)
+    assert s.query.folder == "/u/Blood/strays" && inside_names(s) == ["strays"]
+    // In Blood itself that is the one, without what is inside it.
+    send(mut s, .Go { folder: "/u/Blood" })
+    assert inside_names(s).is_empty() && side_names(s).contains("Blood")
+    send(mut s, .Go { folder: "" })
+    assert inside_names(s).is_empty() && !side_names(s).contains("Blood")
+    // Unfolded, all is where it was, and with Blood folded strays stays under it.
+    send(mut s, .Go { folder: "/u/Blood/strays" })
+    send(mut s, .Fold { id })
+    assert inside_names(s) == ["bloodshot", "strays"] && side_names(s).contains("Blood") && side_names(s).contains("Flock")
+    send(mut s, .FoldFolder { path: "/u/Blood" })
+    assert inside_names(s) == ["strays"] && side_names(s).contains("Blood")
+}
+
+/// The lit one inside the first folder.
+priv fn lit_step(s: State) -> str { if s.on_step(0) is .Some(n) { s.place_name(s.folders[0].steps[n].path) } else { "" } }
+
+test "folders inside folders unfold too, at any depth, and it is so after a relaunch" {
+    let s = State.new([Folder { path: "/u/Blood", name: "Blood", icon: "folder" }], .En)
+    for path in ["strays/ui/icons/a.png", "strays/ui/b.png", "strays/docs/c.png", "bloodshot/d.png"] { let _ = s.lib.put(Found { path: "/u/Blood/$path", kind: .Photo, size: 5, modified: 1 }) }
+    s.arrange()
+    s.refresh(true)
+    send(mut s, .FoldFolder { path: "/u/Blood" })
+    assert inside_names(s) == ["bloodshot", "strays"]
+    // The arrow is at the end of its row, and only where there is something in it.
+    let r = rig(s)
+    let rows_at = s.page_id().child("rows")
+    assert r.scene.rect_of(rows_at.child("in /u/Blood:/u/Blood/bloodshot").child("row").child("fold")) is .None
+    let arrow = r.scene.rect_of(rows_at.child("in /u/Blood:/u/Blood/strays").child("row").child("fold")) ?? NOWHERE
+    click(mut r, mut s, arrow.x + 11.0, arrow.y + 11.0)
+    assert inside_names(s) == ["bloodshot", "strays", "docs", "ui"] && s.query.folder.is_empty()
+    send(mut s, .FoldStep { of: "/u/Blood", path: "/u/Blood/strays/ui" })
+    assert inside_names(s) == ["bloodshot", "strays", "docs", "ui", "icons"]
+    // Each takes files, and a click finds it.
+    let rows = s.side()
+    let takes: Vec<SideRow> = [r for r in rows if r.takes]
+    for n in 0..takes.len() { if takes[n].what is .Step { at, step } { assert s.drop_folder(n) == .Some(s.folders[at].steps[step].path.clone()); assert side_at(rows, 60.0, SIDE_TOP + takes[n].y + 5.0, s.win_h, 0.0) == .Some(takes[n].what) } }
+    let again = State.new([Folder { path: "/u/Blood", name: "Blood", icon: "folder" }], .En)
+    assert restore_settings(encode_settings(s), mut again)
+    again.lib = s.lib.clone()
+    again.refresh(true)
+    assert inside_names(again) == inside_names(s)
+    // The one furthest in is lit. Folding what it lies in leaves one row, right under that.
+    send(mut s, .Go { folder: "/u/Blood/strays/ui/icons" })
+    assert lit_step(s) == "icons"
+    send(mut s, .FoldStep { of: "/u/Blood", path: "/u/Blood/strays" })
+    assert inside_names(s) == ["bloodshot", "strays", "ui"] && lit_step(s) == "ui"
+    send(mut s, .FoldFolder { path: "/u/Blood" })
+    assert inside_names(s) == ["strays"] && lit_step(s) == "strays"
+    // Elsewhere, nothing of it stays, and unfolded all is as it was.
+    send(mut s, .Go { folder: "" })
+    assert inside_names(s).is_empty()
+    send(mut s, .FoldFolder { path: "/u/Blood" })
+    assert inside_names(s) == ["bloodshot", "strays"]
+    send(mut s, .FoldStep { of: "/u/Blood", path: "/u/Blood/strays" })
+    assert inside_names(s) == ["bloodshot", "strays", "docs", "ui", "icons"]
+}
+
+test "a group with a folder of its own shows the one inside it that people are in" {
+    let s = State.new([], .En)
+    for path in ["Dev/strays/a.png", "Dev/other/b.png"] { let _ = s.lib.put(Found { path: "/u/$path", kind: .Photo, size: 5, modified: 1 }) }
+    send(mut s, .Pin { path: "/u/Dev" })
+    send(mut s, .NewGroup { key: "" })
+    let id = typed_group(s)
+    send(mut s, .NameDone { what: .Group { id }, keep: true })
+    assert s.back_group(id, "/u/Dev")
+    s.arrange()
+    s.refresh(true)
+    for _i in 0..2 {
+        send(mut s, .Go { folder: "/u/Dev/strays" })
+        assert inside_names(s) == ["strays"]
+        send(mut s, .Go { folder: "/u/Dev" })
+        assert inside_names(s).is_empty()
+        send(mut s, .Fold { id })
+    }
 }
 
 test "a press on a group shows its folders and their files, and once there it folds" {

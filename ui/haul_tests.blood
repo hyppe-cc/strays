@@ -125,3 +125,62 @@ test "a whole folder moves with what is in it, never into itself, and undo takes
         assert std.sys.Fs.exists(std.path.join(trip, "in/a.txt"))?
     }
 }
+
+/// Where something dropped at a point goes, as the bridge looks for it.
+priv fn goes_to(s: State, x: f32, y: f32) -> str {
+    for p in s.drop_places() { if x >= p.at.x && x < p.at.x + p.at.w && y >= p.at.y && y < p.at.y + p.at.h { return p.to.clone() } }
+    ""
+}
+
+test "files dropped among the files go to the folder under them, or to the one on screen" {
+    let s = bench()
+    // All files are no folder.
+    assert goes_to(s, 800.0, 650.0) == ""
+    send(mut s, .Go { folder: "/u/Work" })
+    assert goes_to(s, 800.0, 650.0) == "/u/Work"
+    assert s.subs.len() == 2
+    let b = s.grid().fold_more(1, 0.0)
+    assert goes_to(s, b.x, b.y) == s.subs[1].path
+    // The room around the files is not for what already lies there.
+    for p in s.drop_places() { assert p.out == (p.to == "/u/Work") && p.line == p.out && !p.opens }
+    send(mut s, .Go { folder: "" })
+    for p in s.drop_places() { assert !p.out }
+    s.viewing = true
+    assert s.drop_places().is_empty()
+}
+
+test "in a tree a file stands for its folder, and the whole folder lights up" {
+    let s = studio()
+    if !s.tree.unfolded.contains("$DEMO/src") { send(mut s, .Unfold { path: "$DEMO/src" }) }
+    s.grow(DEMO, [Branch { dir: DEMO.clone(), twigs: [Twig { path: "$DEMO/src", folder: true, kind: .Other, size: 0, modified: 1 }, Twig { path: "$DEMO/README.md", folder: false, kind: .Other, size: 1, modified: 1 }] }, Branch { dir: "$DEMO/src", twigs: [Twig { path: "$DEMO/src/a.js", folder: false, kind: .Other, size: 1, modified: 1 }] }])
+    assert s.tree.rows.len() == 3
+    let g = s.grid()
+    let y = g.top - g.head + TREE_ROW / 2.0
+    assert goes_to(s, g.left + 5.0, y) == "$DEMO/src" && goes_to(s, g.left + 5.0, y + TREE_ROW) == "$DEMO/src"
+    assert goes_to(s, g.left + 5.0, y + 2.0 * TREE_ROW) == DEMO
+    assert s.drop_places()[0].lit.h == 2.0 * TREE_ROW && s.drop_places()[1].lit == s.drop_places()[0].lit
+}
+
+test "dropped on an open file it goes beside that and opens, and with Option it is a copy" {
+    let s = studio()
+    clicked(mut s, "src/a.js", .Pressed)
+    let at = s.page_in(.Right)
+    assert goes_to(s, at.x + 50.0, at.y + 100.0) == "$DEMO/src"
+    s.todo.clear()
+    send(mut s, .DroppedIn { to: "$DEMO/src", paths: ["/u/Desktop/new.ts"], copy: false, opens: true })
+    assert s.todo.len() == 1 && s.todo[0] is .Run { errand: .Move { .. }, ask: .None }
+    s.asked_files.clear()
+    s.finished(Outcome { deed: .Moved, trips: [Trip { from: "/u/Desktop/new.ts", to: "$DEMO/src/new.ts" }] })
+    assert s.asked_files.len() == 1 && s.asked_files[0].path == "$DEMO/src/new.ts" && s.asked_files[0].how == .Kept
+    // On a folder it only goes there.
+    s.todo.clear()
+    s.asked_files.clear()
+    send(mut s, .DroppedIn { to: "$DEMO/src", paths: ["/u/Desktop/b.ts"], copy: true, opens: false })
+    assert s.todo[0] is .Run { errand: .Copy { .. }, ask: .None }
+    s.finished(Outcome { deed: .Copied, trips: [Trip { from: "/u/Desktop/b.ts", to: "$DEMO/src/b.ts" }] })
+    assert s.asked_files.is_empty()
+    // A folder is not copied into itself.
+    s.todo.clear()
+    send(mut s, .CopyInto { paths: ["$DEMO"], to: "$DEMO/src" })
+    assert s.todo.is_empty()
+}

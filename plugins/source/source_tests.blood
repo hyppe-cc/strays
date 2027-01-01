@@ -156,6 +156,45 @@ test "the rows say what is staged, changed and new, and numbers stand once for e
     }
 }
 
+test "what git ignores for all repositories is not there, and staging all new files works" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("strays-source")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let (dir, tools) = (repo_in(t.path())?, tools_in(t.path())?)
+        start(dir)?
+        // The setting of a person, kept in the repository so the test does not touch theirs.
+        put(t.path(), "ignore", "**/.claude/settings.local.json\n*.mine\n")?
+        let _ = git_in(dir, "config core.excludesFile ${std.path.join(t.path(), "ignore")}")?
+        put(dir, ".claude/settings.local.json", "{}\n")?
+        put(dir, "x.mine", "1\n")?
+        put(dir, "new ñ.txt", "1\n")?
+        let l = look_with(.Some(tools.clone()), dir) ?? Look {}
+        assert [i.name.clone() for i in l.items] == ["new ñ.txt"] && state_of(dir)? == ["?? new ñ.txt"]
+        act(tools, dir, "new", "stage", false)?
+        assert state_of(dir)? == ["A  new ñ.txt"]
+        assert why_of(try act(tools, dir, "new:$dir/x.mine", "stage", false)) == "This changed meanwhile"
+        // Looking starts nothing that the repository names.
+        put(dir, "watch.sh", "#!/bin/sh\ntouch '${t.path()}/ran'\n")?
+        let c = std.sys.command("/bin/chmod")
+        c.args = ["755", std.path.join(dir, "watch.sh")]
+        let _ = std.sys.Process.run(c)?
+        let _ = git_in(dir, "config core.fsmonitor ${std.path.join(dir, "watch.sh")}")?
+        let _ = look_with(.Some(tools.clone()), dir)
+        assert !std.sys.Fs.exists(std.path.join(t.path(), "ran"))?
+    }
+}
+
+test "work comes first, then tests, then what starts with a dot" {
+    let names: Vec<str> = [".env.example", ".github/tests/x.yml", "a.test.ts", "app/User.php", "tests/Feature/Login.php", "tests/UserTest.php", "ui/side_tests.blood", "z.ts"]
+    let l = Look { branch: "main", items: [Item { path: "/p/$n", name: n.clone(), part: .Changed, mark: "M", tone: "changed" } for n in names] }
+    let kinds = tree_of(.Some(l.clone()), false, true)
+    assert [r.title.clone() for r in kinds.rows] == ["Changed", "User.php", "z.ts", "Tests", "a.test.ts", "Login.php", "UserTest.php", "side_tests.blood", "Hidden files", ".env.example", "x.yml"]
+    assert kinds.rows[3].head && kinds.rows[3].note == "4" && kinds.rows[3].depth == 1 && kinds.rows[4].depth == 1 && kinds.rows[1].depth == 0
+    assert [r.title.clone() for r in tree_of(.Some(l.clone()), false, true, "", "folder").rows if r.head] == ["Changed", ".github/tests", "app", "tests/Feature", "tests", "ui"]
+    assert tree_of(.Some(l.clone()), false, true, "", "none").rows.len() == 9
+    assert kind_of("latest.ts") is .Plain && kind_of("contest/a.ts") is .Plain && kind_of("src/a.spec.js") is .Test
+}
+
 test "without a repository there is nothing to say" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("strays-source")?

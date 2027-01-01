@@ -15,7 +15,8 @@ enum {
     STRAYS_EV_PLAY_ENDED = 6,
     STRAYS_EV_REOPEN = 7,        // the Dock icon was clicked
     STRAYS_EV_DRAG = 8,          // a drag began: a = host, b = where the button went down, as in RIGHT_CLICK
-    STRAYS_EV_DROP = 9,          // files were dropped on a row: a = row, payload = paths
+    STRAYS_EV_DROP = 9,          // files were dropped on a row: a = row, b = STRAYS_DROP_*, payload = paths
+    STRAYS_EV_DROP_IN = 31,      // on one of strays_drop_places: a = STRAYS_DROP_*, payload = its folder and the paths
     STRAYS_EV_BAR = 10,          // a control of the bar changed: a = STRAYS_BAR_*, b = its value, payload = the search
     STRAYS_EV_OPEN = 11,         // files or folders were opened from Finder or by `stray`: a = 1 for the main window, payload = paths
     STRAYS_EV_PINCH = 12,        // a = window, b = where, as in RIGHT_CLICK, payload = scale * 65536 as text
@@ -37,7 +38,16 @@ enum {
     STRAYS_EV_ASKED = 29,        // `stray` in a terminal: a = the number for the answer, b = process, payload = word, path and line, separated by NUL
     STRAYS_EV_NEAR = 30,         // a file in the hand: a = 1 at the left edge or over the sidebar, 0 away from it
     STRAYS_EV_SETTINGS = 28,     // chosen in the app menu
+    STRAYS_EV_TYPED = 32,        // in code: a = page, b = the how manieth change, payload = all of the text
+    STRAYS_EV_PASTED = 34,       // for strays_tty_paste: a = its number, payload = one or more paths as a shell reads them, or nothing when it failed
+    STRAYS_EV_KEEP = 33,         // Command-S in code: a = page
     STRAYS_EV_THEME = 18,        // changed in strays_theme_edit: payload = the theme as text, or nothing for none
+};
+
+enum {
+    STRAYS_DROP_DIRS = 1,   // there are folders among them
+    STRAYS_DROP_COPY = 2,   // they stay where they are, and a copy comes
+    STRAYS_DROP_OPENS = 4,  // on an open file: it opens there
 };
 
 // The live panel. Where an event or a call names a window, 0 is this one.
@@ -111,6 +121,9 @@ void     strays_pages_dim(uint32_t on);  // the text and the PDF let through wha
 int32_t  strays_drag(uint64_t host, const uint8_t *paths, uint64_t len);
 // Places of the window that accept files: left, top, width and height of each. `len` counts numbers.
 void     strays_drop_rows(uint64_t host, const float *spans, uint64_t len, uint64_t plain);  // the rows after the first `plain` only take folders
+// The rest of the window: nine numbers for each place, its rectangle, the one that lights up, and then 1 for only a line around it, 2 when it
+// takes nothing that is dragged from Strays, 4 when what is dropped opens. `folders` has where they go. The first one under the pointer counts.
+void     strays_drop_places(uint64_t host, const float *spans, uint64_t len, const uint8_t *folders, uint64_t folders_len);
 
 // The bar: search, grid or list, size and sort. `labels`: search, grid, list, size, "sort by", "select", "done", "media only" and what that does, then the name of each order.
 // `media`: 0 = all files, 1 = only photos, video and sound, 2 = greyed.
@@ -136,9 +149,12 @@ void     strays_reader_place(uint64_t host, float x, float y, float w, float h);
 void     strays_reader_hide(uint32_t softly);
 // The code that plugins show, at the right (0) or at the bottom (1), and which page it is of, so each keeps its place. `lines`: from
 // which line, how many, and 1 = new or 2 = gone. `inks`: words, numbers, the grounds and the signs of new lines and of those that are gone, lines, boxes, links.
-// `look` as in the reader: formatted there are no numbers, and `path` says where its pictures lie. 4 puts the map of the file at the right.
+// `look` as in the reader: formatted there are no numbers, and `path` says where its pictures lie. 4 puts the map of the file at the right, and with 8 people can write in it:
+// each change comes as STRAYS_EV_TYPED, and `seen` is the last of those that Strays knows. An older text never takes the place of what was typed.
 void     strays_code_text(uint32_t which, uint64_t page, const uint8_t *path, uint64_t path_len, const uint8_t *text, uint64_t len, const uint32_t *runs, uint64_t n, const uint32_t *lines, uint64_t line_n,
-                          const uint32_t *inks, uint64_t ink_count, const uint8_t *note, uint64_t note_len, uint32_t look);
+                          const uint32_t *inks, uint64_t ink_count, const uint8_t *note, uint64_t note_len, uint32_t look, uint64_t seen);
+void     strays_code_unsaved(uint32_t n);  // so many pages have something that is not saved: quitting asks first
+void     strays_code_type(uint32_t which, const uint8_t *text, uint64_t len);  // for test runs, see strays_code.m
 void     strays_code_line(uint32_t which, uint32_t line);  // by its number, from 1
 void     strays_code_place(uint32_t which, uint64_t host, float x, float y, float w, float h, uint32_t softly);  // shows it
 void     strays_code_hide(uint32_t which, uint32_t softly);
@@ -148,6 +164,8 @@ void     strays_bar_thin(uint32_t on, float x, float top, float w);  // over thi
 uint64_t strays_reader_state(float *scroll);  // for test runs: how much text shows, and how far it was scrolled
 
 // 1 = the person chose `ok`.
+// The same with up to three buttons, their names separated by NUL, the last one for Escape. Answers which, from 1.
+int32_t  strays_choose(const uint8_t *title, uint64_t title_len, const uint8_t *info, uint64_t info_len, const uint8_t *names, uint64_t names_len);
 int32_t  strays_confirm(const uint8_t *title, uint64_t title_len, const uint8_t *info, uint64_t info_len,
                         const uint8_t *ok, uint64_t ok_len, const uint8_t *cancel, uint64_t cancel_len);
 
@@ -208,6 +226,8 @@ int32_t  strays_airdrop(const uint8_t *paths, uint64_t len);
 
 // Any thread. Neither ever writes over another file.
 int32_t  strays_move(const uint8_t *from, uint64_t from_len, const uint8_t *to, uint64_t to_len);  // 0 = done, 1 = name taken, -1 = failed
+int32_t  strays_copy(const uint8_t *from, uint64_t from_len, const uint8_t *to, uint64_t to_len);  // the same, and nothing half copied stays
+int32_t  strays_make_file(const uint8_t *path, uint64_t len);  // an empty one: 0 = done, 1 = name taken, -1 = failed
 int32_t  strays_make_folder(const uint8_t *path, uint64_t len);  // 0 = done, 1 = name taken, -1 = failed
 int32_t  strays_drop_folder(const uint8_t *path, uint64_t len);  // 0 = removed; only ever an empty one
 int32_t  strays_erase(const uint8_t *path, uint64_t len, uint32_t folders);  // for good. A folder only when `folders` is 1. 0 = gone
@@ -250,6 +270,9 @@ int64_t  strays_tty_read(int32_t fd, uint8_t *out, uint64_t cap);  // how many b
 int64_t  strays_tty_write(int32_t fd, const uint8_t *bytes, uint64_t len);  // how many went, -1 = it is over
 void     strays_tty_size(int32_t fd, uint32_t rows, uint32_t cols, uint32_t width, uint32_t height);
 uint32_t strays_tty_busy(int32_t fd);  // 1 = a program runs in it. A shell that waits for a command is none
+// Files and pictures that were copied, for the terminal with this number: 1 = they come as paths with STRAYS_EV_PASTED, 0 = there is only text.
+uint32_t strays_tty_paste(uint64_t no, uint32_t scripted);
+void     strays_tty_copied(const uint8_t *paths, uint64_t len, uint32_t picture);  // for test runs: copies these files, or what the pictures in them show
 void     strays_tty_answer(uint64_t no, uint32_t fine, const uint8_t *text, uint64_t len);  // to STRAYS_EV_ASKED
 void     strays_tty_look(int32_t pid);  // asks where its shell is. STRAYS_EV_TTY_DIR comes only if it moved
 void     strays_tty_end(int32_t pid);  // hangs up

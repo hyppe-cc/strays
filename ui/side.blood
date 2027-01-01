@@ -136,17 +136,28 @@ pub fn State.group_in(s: State, key: str) -> u64 { for r in s.rows { if r.key ==
 pub fn State.shows_group(s: State, id: u64) -> bool { let any = false; for r in s.laid() { if r.group == id { any = true; if r.what is .Folder { .. } { return true } } }; !any }
 
 /// The rows as they are once nothing moves: a folded group hides what is in it, except what is on screen.
-pub fn State.side(s: State) -> Vec<SideRow> { let all = s.laid(); s.side_rows(all, [if g.shut { 0.0 } else { 1.0 } for g in s.groups], s.kept(all), [if f.open { 1.0 } else { 0.0 } for f in s.folders]) }
-/// The folder on screen, or the one of the sidebar around it, stays when its group folds, and so does the terminal with the keyboard.
+pub fn State.side(s: State) -> Vec<SideRow> { let all = s.laid(); s.side_rows(all, [if g.shut { 0.0 } else { 1.0 } for g in s.groups], s.kept(all), [if f.open { 1.0 } else { 0.0 } for f in s.folders], s.widths(), s.stayed()) }
+/// The folder on screen stays when its group folds, and so does the terminal with the keyboard. With a folder inside it on
+/// screen, only that one does, see `stayed`.
 pub fn State.kept(s: State, all: Vec<Laid>) -> Vec<f32> {
     let here = s.stand()
     let runs = s.runs()
-    [if match r.what { .Folder { at } => s.folders[at].path == here, .Run { at } => runs[at].lit, _ => false } { 1.0 } else { 0.0 } for r in all]
+    [if match r.what { .Folder { at } => s.folders[at].path == here && s.on_step(at) is .None, .Run { at } => runs[at].lit, _ => false } { 1.0 } else { 0.0 } for r in all]
+}
+/// The same for the folders inside each folder: the one on screen, or around it, stays when what it lies in folds.
+pub fn State.stayed(s: State) -> Vec<Vec<f32>> {
+    let out: Vec<Vec<f32>> = []
+    for i in 0..s.folders.len() {
+        let on = s.on_step(i)
+        out.push([if on == .Some(n) { 1.0 } else { 0.0 } for n in 0..s.folders[i].steps.len()])
+    }
+    out
 }
 
 /// The rows that scroll. `open` says how far each group is unfolded, from 0 to 1, `kept` how much each row shows even so,
-/// and `steps` how far each folder is unfolded.
-pub fn State.side_rows(s: State, all: Vec<Laid>, open: Vec<f32>, kept: Vec<f32>, steps: Vec<f32>) -> Vec<SideRow> {
+/// `steps` how far each folder is unfolded, `wide` the same for each folder inside it, and `stayed` how much each of those
+/// shows even so.
+pub fn State.side_rows(s: State, all: Vec<Laid>, open: Vec<f32>, kept: Vec<f32>, steps: Vec<f32>, wide: Vec<Vec<f32>>, stayed: Vec<Vec<f32>>) -> Vec<SideRow> {
     let out: Vec<SideRow> = []
     add_row(mut out, .All, SIDE_STEP)
     add_row(mut out, .Gap, 10.0)
@@ -154,12 +165,23 @@ pub fn State.side_rows(s: State, all: Vec<Laid>, open: Vec<f32>, kept: Vec<f32>,
         if low { add_row(mut out, .Line, 26.0); add_row(mut out, .Add, SIDE_STEP) }
         for i in 0..all.len() {
             if all[i].low != low { continue }
-            let part: f32 = 1.0
-            if s.group(all[i].group) is .Some(g) { part = std.num.max<f32>(open[g], kept[i]) }
+            let unfolded: f32 = 1.0
+            if s.group(all[i].group) is .Some(g) { unfolded = open[g] }
+            let part = std.num.max<f32>(unfolded, kept[i])
             match all[i].what {
                 .Group { at } => add_row(mut out, .Group { at }, SIDE_STEP, !s.groups[at].path.is_empty())
-                // The row of a group stands for its folder.
-                .Folder { at } => { if part > 0.0 && !s.stands_for(all[i]) { s.add_folder(mut out, at, part, steps[at]) } }
+                .Folder { at } => {
+                    // The row of a group stands for its folder, and has no arrow for what is inside that.
+                    let hers = s.stands_for(all[i])
+                    if part > 0.0 && !hers { add_row(mut out, .Folder { at }, SIDE_STEP * part, true) }
+                    // Each shows as far as all that it lies in is unfolded. What it lies in comes before it.
+                    let shown: Vec<f32> = []
+                    for n in 0..s.folders[at].steps.len() {
+                        shown.push(if hers { 0.0 } else if s.folders[at].steps[n].up is .Some(up) { std.num.min<f32>(shown[up], wide[at][up]) } else { std.num.min<f32>(unfolded, steps[at]) })
+                        let h = std.num.max<f32>(shown[n], stayed[at][n])
+                        if h > 0.0 { add_row(mut out, .Step { at, step: n }, SIDE_STEP * h, true) }
+                    }
+                }
                 _ => { if part > 0.0 { add_row(mut out, all[i].what, SIDE_STEP * part) } }
             }
         }
@@ -167,23 +189,104 @@ pub fn State.side_rows(s: State, all: Vec<Laid>, open: Vec<f32>, kept: Vec<f32>,
     out
 }
 priv fn State.stands_for(s: State, r: Laid) -> bool { if s.group(r.group) is .Some(g) { s.groups[g].path == r.key } else { false } }
-/// A folder, and the folders right inside it as far as it is unfolded.
-priv fn State.add_folder(s: State, mut out: Vec<SideRow>, k: u64, part: f32, open: f32) {
-    add_row(mut out, .Folder { at: k }, SIDE_STEP * part, true)
-    let part = std.num.min<f32>(part, open)
-    if part > 0.0 { for n in 0..s.folders[k].steps.len() { add_row(mut out, .Step { at: k, step: n }, SIDE_STEP * part, true) } }
+
+/// A folder somewhere inside a folder of the sidebar.
+pub struct Step {
+    pub path: str
+    /// The one it lies in, by its position in `Folder.steps`, or none right inside the folder, and how many that makes.
+    pub up: Option<u64> = .None
+    pub deep: u64 = 0
+    /// There are folders in it, and it is unfolded.
+    pub more: bool = false
+    pub open: bool = false
 }
-/// The step that is on screen, or that the folder on screen lies in, when its row is there.
+pub struct Wide { pub path: str, pub open: bool = true }
+priv fn Folder.widens(f: Folder, path: str) -> Option<bool> { for w in f.wide { if w.path == path { return .Some(w.open) } }; .None }
+
+/// Finds the folders inside those of the sidebar, each followed by what is in it. Only what people unfolded is looked
+/// into, and the way to the folder on screen. What they folded again is still there, so that it can go slowly.
+fn State.find_steps(mut s: State) {
+    let inside: Map<str, Vec<Inner>> = Map.new()
+    let next: Vec<str> = [f.path.clone() for f in s.folders]
+    while !next.is_empty() {
+        let found = s.lib.steps(next, s.query.hidden)
+        let more: Vec<str> = []
+        for i in 0..next.len() {
+            for one in found[i] {
+                if !one.more || inside.contains(one.path) || next.contains(one.path) || more.contains(one.path) { continue }
+                let wanted = is_under(s.query.folder, one.path) && s.query.folder != one.path
+                for f in s.folders { if f.widens(one.path).is_some() { wanted = true } }
+                if wanted { more.push(one.path.clone()) }
+            }
+            inside.insert(next[i].clone(), found[i].clone())
+        }
+        next = move more
+    }
+    for f in mut s.folders {
+        let out: Vec<Step> = []
+        add_steps(mut out, inside, f.wide, f.path, .None, 0)
+        f.steps = move out
+    }
+}
+priv fn add_steps(mut out: Vec<Step>, inside: Map<str, Vec<Inner>>, wide: Vec<Wide>, path: str, up: Option<u64>, deep: u64) {
+    for one in inside.lookup(path) ?? [] {
+        let open = false
+        for w in wide { if w.path == one.path { open = w.open } }
+        let at = out.len()
+        out.push(Step { path: one.path.clone(), up, deep, more: one.more, open: open && one.more })
+        if one.more { add_steps(mut out, inside, wide, one.path, .Some(at), deep + 1) }
+    }
+}
+/// Folds or unfolds `path` inside the folder `of`. What was unfolded in it is so again when it comes back.
+fn State.fold_step(mut s: State, of: str, path: str) {
+    for f in mut s.folders {
+        if f.path != of { continue }
+        let known = false
+        for w in mut f.wide { if w.path == path { w.open = !w.open; known = true } }
+        if !known { f.wide.push(Wide { path: path.clone() }) }
+    }
+    s.find_steps()
+}
+/// How far each folder inside each folder is unfolded, once nothing moves.
+pub fn State.widths(s: State) -> Vec<Vec<f32>> { [[if t.open { 1.0 } else { 0.0 } for t in f.steps] for f in s.folders] }
+/// The folder of the sidebar that has a row for `path` inside it, unless that has one of its own.
+pub fn State.stands_at(s: State, path: str) -> Option<str> {
+    for f in s.folders { if f.path == path { return .None } }
+    for f in s.folders { for t in f.steps { if t.path == path { return .Some(f.path.clone()) } } }
+    .None
+}
+/// Whether what lies right inside a folder is out of sight, but for the one that stays.
+pub fn State.folded(s: State, k: u64) -> bool {
+    if s.group(s.group_in(s.folders[k].path)) is .Some(g) { if s.groups[g].shut || s.groups[g].path == s.folders[k].path { return true } }
+    !s.folders[k].open
+}
+/// Whether a step has its row only because it stays. Then nothing in it shows.
+pub fn State.only_stays(s: State, k: u64, step: u64) -> bool {
+    let up = s.folders[k].steps[step].up
+    while up is .Some(n) { if !s.folders[k].steps[n].open { return true }; up = s.folders[k].steps[n].up }
+    s.folded(k)
+}
+
+/// The step that is on screen, or the nearest around it that has a row. Under what is folded that is one row, for the
+/// folder right inside.
 pub fn State.on_step(s: State, k: u64) -> Option<u64> {
     let f = s.folders[k]
-    if !f.open || s.stand() != f.path { return .None }
-    for n in 0..f.steps.len() { if is_under(s.query.folder, f.steps[n]) { return .Some(n) } }
-    .None
+    if s.stand() != f.path { return .None }
+    let best: Option<u64> = .None
+    let shut = s.folded(k)
+    // What is in a step comes after it.
+    for n in 0..f.steps.len() {
+        if f.steps[n].up != best || !is_under(s.query.folder, f.steps[n].path) { continue }
+        best = .Some(n)
+        if shut { break }
+        shut = !f.steps[n].open
+    }
+    best
 }
 
 /// A name for each row that stays with it when the order changes.
 pub fn State.side_key(s: State, what: SideWhat) -> str {
-    match what { .Run { at } => s.runs()[at].key.clone(), .All => "all", .Gap => "gap", .Line => "line", .Add => "add", .Trash => "trash", .NewSpace => "new space", .Space { at } => "space ${s.spaces[at].id}", .Group { at } => mark_of(s.groups[at].id), .Folder { at } => s.folders[at].path.clone(), .Step { at, step } => "in ${s.folders[at].steps[step]}" }
+    match what { .Run { at } => s.runs()[at].key.clone(), .All => "all", .Gap => "gap", .Line => "line", .Add => "add", .Trash => "trash", .NewSpace => "new space", .Space { at } => "space ${s.spaces[at].id}", .Group { at } => mark_of(s.groups[at].id), .Folder { at } => s.folders[at].path.clone(), .Step { at, step } => "in ${s.folders[at].path}:${s.folders[at].steps[step].path}" }
 }
 
 /// The folder that the row number `n` of those that take files stands for, see `drop_spans`.
@@ -194,7 +297,7 @@ pub fn State.drop_folder(s: State, n: u64) -> Option<str> {
     for r in s.side() {
         if !r.takes { continue }
         if left > 0 { left -= 1; continue }
-        return match r.what { .Folder { at } => .Some(s.folders[at].path.clone()), .Step { at, step } => .Some(s.folders[at].steps[step].clone()), .Group { at } => .Some(s.groups[at].path.clone()), _ => .None }
+        return match r.what { .Folder { at } => .Some(s.folders[at].path.clone()), .Step { at, step } => .Some(s.folders[at].steps[step].path.clone()), .Group { at } => .Some(s.groups[at].path.clone()), _ => .None }
     }
     .None
 }
@@ -304,7 +407,7 @@ fn State.keep_row(mut s: State, key: str, on: bool) -> str {
         return key.clone()
     }
     // What it did as a pinned folder ends where it is let go.
-    for f in mut s.folders { if f.path == key { if on { f.temp = false; f.pinned = true } else { f = Folder { temp: true, count: f.count, steps: f.steps.clone(), open: f.open, ..own_folder(key) } } } }
+    for f in mut s.folders { if f.path == key { if on { f.temp = false; f.pinned = true } else { f = Folder { temp: true, count: f.count, steps: f.steps.clone(), open: f.open, wide: f.wide.clone(), ..own_folder(key) } } } }
     if on { s.inherit(key) }
     // What All Files shows depends on it.
     s.todo.push(.Folders)

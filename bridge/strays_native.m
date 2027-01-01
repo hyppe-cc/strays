@@ -657,7 +657,7 @@ int32_t strays_pdf_show(uint64_t host, const uint8_t *path, uint64_t len, int64_
         }
         g_pdf.frame = NSMakeRect(x, root.bounds.size.height - y - h, w, h);
         strays_pdf_cover();
-        if (g_pdf.superview != root) [root addSubview:g_pdf];
+        if (g_pdf.superview != root) { [root addSubview:g_pdf]; strays_drop_front(); }
         // In the reader it ends at the round corners of its panel.
         g_pdf.layer.cornerRadius = keys ? 0 : SHELL_ROUND;
         g_pdf.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;

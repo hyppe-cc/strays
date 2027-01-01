@@ -1,0 +1,162 @@
+/// Writing in a page of code. macOS has the text under the hands, see `bridge/strays_code.m`, and each change comes here at
+/// once. The plugin hears of it a moment after the last key, for the colours, and it writes the file when people save.
+/// What was typed is only ever let go by people.
+namespace strays
+
+/// How long nobody types before the plugin hears of it.
+priv const HEAR_NS: u64 = 150_000_000
+
+@derive(std.Json) priv struct PageEdited { id: str, path: str, text: str, rev: u64 }
+@derive(std.Json) priv struct PageSave { id: str, path: str, text: str, stamp: str, over: bool }
+/// With `moved` the file is not as it was when people began. `stamp` says how it is now.
+@derive(std.Json) priv struct PageSaved { wrong: str = "", moved: bool = false, stamp: str = "" }
+
+/// Something there is not in the file.
+pub fn OpenPage.unsaved(p: OpenPage) -> bool { p.typed.differs }
+/// How many pages that is, for whoever quits.
+pub fn State.unsaved(s: State) -> u64 { let n: u64 = 0; for p in s.pages { if p.unsaved() { n += 1 } }; n }
+pub fn State.tab_unsaved(s: State, tab: Tab) -> bool { if tab is .Page { no } { if s.page_no(no) is .Some(i) { return s.pages[i].unsaved() } }; false }
+priv fn OpenPage.compare(mut p: OpenPage) { p.typed.differs = p.code.text != p.typed.base }
+
+/// What a plugin says of the text. With `rev` it is the colours and lines of what was typed up to then, else the file as it is now.
+/// `false` when those do not fit the text.
+fn State.set_code(mut s: State, i: u64, code: CodeSheet, rev: u64) -> bool {
+    let code = code.clone()
+    if rev > 0 {
+        // Something else was typed since: the next answer is on its way.
+        if rev != s.pages[i].typed.rev || !(s.pages[i].what is .Code) { return true }
+        code.text = s.pages[i].code.text.clone()
+        code.stamp = s.pages[i].code.stamp.clone()
+        if !code.is_whole() { return false }
+        code.edits = code.can_edit()
+        s.pages[i].code = move code
+        s.pages[i].rev += 1
+        return true
+    }
+    if !code.is_whole() { return false }
+    code.edits = code.can_edit()
+    if s.pages[i].unsaved() && code.text != s.pages[i].code.text {
+        // What was typed stays. That the file is another one now is asked about when it is saved.
+        if code.text != s.pages[i].typed.base { s.pages[i].typed.disk = .Some(move code) } else { s.pages[i].typed.disk = .None }
+        return true
+    }
+    if code.text != s.pages[i].code.text { s.pages[i].typed.rev += 1; s.pages[i].typed.told = s.pages[i].typed.rev }
+    s.pages[i].typed.base = code.text.clone()
+    s.pages[i].typed.disk = .None
+    s.pages[i].typed.differs = false
+    s.pages[i].code = move code
+    s.pages[i].what = .Code
+    s.pages[i].rev += 1
+    true
+}
+
+/// Someone typed. `nth` is how macOS counts it, and goes back with the next text it gets.
+pub fn State.typed_in(mut s: State, no: u64, nth: u64, move text: str) {
+    let .Some(i) = s.page_no(no) else { return }
+    if !(s.pages[i].what is .Code) { return }
+    s.pages[i].typed.seen = nth
+    if text == s.pages[i].code.text { return }
+    s.pages[i].code.text = move text
+    s.pages[i].typed.rev += 1
+    s.pages[i].typed.at = s.pane.now
+    s.pages[i].compare()
+    // Whoever writes in a file is not passing by.
+    s.pages[i].keep()
+}
+/// Tells the plugins what was typed, once nobody types.
+fn State.tend_typed(mut s: State) {
+    for i in 0..s.pages.len() {
+        if s.pages[i].typed.told == s.pages[i].typed.rev { continue }
+        let due = s.pages[i].typed.at + HEAR_NS
+        if s.pane.now < due { s.wake_at(due); continue }
+        s.pages[i].typed.told = s.pages[i].typed.rev
+        let plugin = s.pages[i].plugin.clone()
+        s.tell_plugin(plugin, "page.edited", std.json.encode(PageEdited { id: s.pages[i].id.clone(), path: s.pages[i].path.clone(), text: s.pages[i].code.text.clone(), rev: s.pages[i].typed.rev }), false)
+    }
+}
+
+/// Command-S. `over` when people said that what is in the file now can go.
+fn State.save_page(mut s: State, no: u64, over: bool = false) {
+    let .Some(i) = s.page_no(no) else { return }
+    if !s.pages[i].unsaved() { s.pages[i].typed.closes = false; return }
+    // Once is enough, but what was typed since then goes after it.
+    if s.pages[i].typed.asked != 0 { s.pages[i].typed.again = true; return }
+    if s.pages[i].typed.disk.is_some() && !over { s.todo.push(.AskMoved { no }); return }
+    let plugin = s.pages[i].plugin.clone()
+    let .Some(at) = s.wake_plugin(plugin) else { s.not_saved(i, ""); return }
+    s.asked_no += 1
+    let line = std.bytes.Bytes.new()
+    let ask = PageSave { id: s.pages[i].id.clone(), path: s.pages[i].path.clone(), text: s.pages[i].code.text.clone(), stamp: s.pages[i].code.stamp.clone(), over }
+    let made = try jsonrpc.encode_request_raw_into(.Int { value: s.asked_no }, "page.save", .Some(std.json.encode(ask)), mut line)
+    if made is .Err(_) || !s.has_room(at, line.len()) { s.not_saved(i, ""); return }
+    s.send_link(at, line.view_of())
+    s.pages[i].typed.asked = s.asked_no
+    s.pages[i].typed.sent = s.pages[i].code.text.clone()
+}
+fn State.not_saved(mut s: State, i: u64, why: str) {
+    s.pages[i].typed.asked = 0
+    s.pages[i].typed.again = false
+    s.pages[i].typed.closes = false
+    let why = plain(why, 400)
+    say(mut s, "${s.pages[i].title}: ${if why.is_empty() { tr(s.lang, .NotSaved) } else { why }}", false)
+}
+/// The plugin answered. `false` when it was about something else.
+fn State.page_saved(mut s: State, plugin: str, no: i64, raw: Option<str>) -> bool {
+    if no == 0 { return false }
+    for i in 0..s.pages.len() {
+        if s.pages[i].plugin != plugin || s.pages[i].typed.asked != no { continue }
+        let done = PageSaved { wrong: tr(s.lang, .NotSaved) }
+        if raw is .Some(text) { let read = try std.json.decode<PageSaved>(text); if read is .Ok(d) { done = d.clone() } }
+        let page = s.pages[i].no
+        if done.moved { s.pages[i].typed.asked = 0; s.pages[i].typed.again = false; s.todo.push(.AskMoved { no: page }); return true }
+        if !done.wrong.is_empty() { s.not_saved(i, done.wrong); return true }
+        let again = s.pages[i].typed.again
+        s.pages[i].typed.asked = 0
+        s.pages[i].typed.again = false
+        s.pages[i].typed.base = std.mem.take(mut s.pages[i].typed.sent)
+        s.pages[i].typed.disk = .None
+        s.pages[i].code.stamp = done.stamp.clone()
+        s.pages[i].compare()
+        if s.pages[i].unsaved() { if again || s.pages[i].typed.closes { s.save_page(page) } } else if s.pages[i].typed.closes { s.close_page(page, true) }
+        return true
+    }
+    false
+}
+
+/// What people can do about a page that is not saved, or whose file changed meanwhile.
+@derive(Copy, Eq, Show) pub enum PageChoice { Save, LetGo, Over, Reload, Stay }
+fn State.choose_page(mut s: State, no: u64, what: PageChoice) {
+    let .Some(i) = s.page_no(no) else { return }
+    match what {
+        .Save => { s.pages[i].typed.closes = true; s.save_page(no) }
+        .LetGo => s.close_page(no, true)
+        .Over => s.save_page(no, true)
+        .Reload => {
+            let closes = s.pages[i].typed.closes
+            s.pages[i].typed.closes = false
+            let .Some(disk) = std.mem.take(mut s.pages[i].typed.disk) else { return }
+            s.pages[i].typed.differs = false
+            let _ = s.set_code(i, disk, 0)
+            // It has to hear that what was typed is gone, or its next colours would be for that.
+            s.pages[i].typed.rev += 1
+            s.pages[i].typed.at = 0
+            if closes { s.close_page(no, true) }
+        }
+        .Stay => s.pages[i].typed.closes = false
+    }
+}
+/// People close a page. One with something that is not saved asks first.
+fn State.shut_page(mut s: State, no: u64) {
+    let .Some(i) = s.page_no(no) else { return }
+    if s.pages[i].unsaved() { s.todo.push(.AskSave { no }); return }
+    s.close_page(no, true)
+}
+/// The names of the buttons, and what each does. The last one changes nothing.
+pub fn State.save_choices(s: State) -> Vec<(str, PageChoice)> { [(tr(s.lang, .Save), PageChoice.Save), (tr(s.lang, .DontSave), PageChoice.LetGo), (tr(s.lang, .Cancel), PageChoice.Stay)] }
+pub fn State.moved_choices(s: State, i: u64) -> Vec<(str, PageChoice)> {
+    let out = [(tr(s.lang, .Overwrite), PageChoice.Over)]
+    // One that is gone has nothing to read.
+    if s.pages[i].typed.disk.is_some() { out.push((tr(s.lang, .Reload), PageChoice.Reload)) }
+    out.push((tr(s.lang, .Cancel), PageChoice.Stay))
+    out
+}

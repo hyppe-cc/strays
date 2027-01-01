@@ -321,12 +321,29 @@ Tests build with `PLUGINS_HOME=path ./tools/build-app.sh`: plugins are then read
 
 By hand it is left to try: an accent with two real keys, selecting with the mouse, Command-click on a link, the wheel, and Claude at work for a while.
 
+### Writing in code, and pasting in terminals, 2027-01-01
+
+All on sample files in a temporary folder, in the app, with real key events unless it says otherwise.
+
+| What | How it went |
+|---|---|
+| A letter, Return and words, then Command-S, in a link to a file with Windows line ends | The dot came and went, the file had the new lines with their line ends, and the link is still one |
+| Another program wrote in the file meanwhile, then Command-S | It asked. Cancel kept what was typed and the file, and Reload showed the file |
+| The X of the tab with something typed | It asked. Cancel kept the page, and Save wrote the file and closed it |
+| Quitting with something typed | It asked, and waited |
+| Undo after saving | The text went back, with the dot again |
+| A copied picture, and files with blanks and brackets in their names, pasted in a shell after `file` | Each was found and read |
+| The same in Claude Code, without sending it | `[Image #1] [Image #2]` |
+
+Files are never written by these runs outside that folder. Undo of a new file or a copy uses the real Trash of macOS, so scripts leave it out.
+
 ## Scripted runs
 
 `STRAYS_ROOTS` (folders separated by `:`), `STRAYS_HOME`, `STRAYS_TRASH` and `STRAYS_SUPPORT` point the app at temporary folders.
 `STRAYS_SCRIPT` runs one step per second and can save pictures of the window; see `dev/script.blood`.
 `film:PATH>COUNT/MS` takes COUNT pictures of what moves, one each MS, and names them after the real milliseconds; `introfilm`
-films the welcome and `panelfilm` the live panel. `panel:PATH` takes a picture of it, `paneltap:X/Y` presses on it and `panelmenu:X/Y` right-clicks it. Start it one step before what it should see. `slowdrag:X/Y/X/Y` drags for a second, `hold:X/Y/X/Y` does without letting go and `lift:X/Y` lets go (the real mouse is kept out from then on: without that it moved what was held), `righttap:X/Y` opens a menu. `welcome` opens the welcome,
+films the welcome and `panelfilm` the live panel. `panel:PATH` takes a picture of it, `paneltap:X/Y` presses on it and `panelmenu:X/Y` right-clicks it. Start it one step before what it should see. `slowdrag:X/Y/X/Y` drags for a second, `hold:X/Y/X/Y` does without letting go and `lift:X/Y` lets go (the real mouse is kept out from then on: without that it moved what was held), `righttap:X/Y` opens a menu. `dropfiles:X/Y/MASK>PATH+PATH` lets files go there as from another app, which allows copying with MASK 1 and also moving with 17, and `holdfiles:` holds them there. `slidetabs:N` scrolls the tabs at the right.
+`typecode:TEXT` writes in the code at the right, `typecode2:` in that of the panel below; `<enter>`, `<tab>`, `<out>`, `<back>`, `<end>`, `<all>`, `<undo>`, `<redo>` and `<save>` do that. `cmd:s` is the key. `copypicture:PATH` and `copyfiles:PATH+PATH` copy to a clipboard of the test, for `cmd:v` in a terminal. Before a question with several buttons, `name:` says which one to press. `welcome` opens the welcome,
 `welcomepress` presses its main button, `welcomeswitch:N` a switch and `welcomeskip` Skip. `STRAYS_CALM=1` behaves as Reduce Motion.
 `newspace` opens the form for a space, `type:TEXT` writes its name, and `createspace` or `cancelspace` end it. `space:N` goes to one counting from 0, `addto:PATH>ID` adds a folder to one, and `dropspace:ID` removes it. `namespace:ID` types the name of one, and `media` or `media:off` sets Media Only. `unfold:PATH` folds or unfolds a folder of a project, and `steps:PATH` one of the sidebar. Open in an app only prints what it would open.
 `cmdkey:126` is Command with the key of that code, here Up. `back` and `forward` press the side buttons over the sidebar, `back:600` that far from the left, and `ctrl:1` is Control-1. `spaceicon:ID` and `groupicon:ID` open the emoji picker; then `emojitype:TEXT`, `emojikey:CODE`,

@@ -158,8 +158,8 @@ fn rights_text(l: Lang, p: Plugin) -> Vec<str> {
     if out.is_empty() { out.push(tr(l, .RightNone)) }
     out
 }
-priv fn right_name(r: str) -> Text { if r == "navigate" { .RightNavigate } else if r == "pages" { .RightPages } else if r == "side" { .RightSide } else if r == "open" { .RightOpen } else if r == "changes.read" { .RightRead } else if r == "bar" { .RightBar } else { .RightWrite } }
-priv fn right_icon(r: str) -> str { if r == "navigate" { "folder" } else if r == "pages" { "macwindow" } else if r == "side" { "sidebar.left" } else if r == "open" { "doc" } else if r == "changes.read" { "plusminus" } else if r == "bar" { "menubar.rectangle" } else { "pencil.line" } }
+priv fn right_name(r: str) -> Text { if r == "navigate" { .RightNavigate } else if r == "pages" { .RightPages } else if r == "side" { .RightSide } else if r == "open" { .RightOpen } else if r == "changes.read" { .RightRead } else if r == "bar" { .RightBar } else if r == "actions" { .RightActions } else { .RightWrite } }
+priv fn right_icon(r: str) -> str { if r == "navigate" { "folder" } else if r == "pages" { "macwindow" } else if r == "side" { "sidebar.left" } else if r == "open" { "doc" } else if r == "changes.read" { "plusminus" } else if r == "bar" { "menubar.rectangle" } else if r == "actions" { "command" } else { "pencil.line" } }
 
 // ---- Under them ---------------------------------------------------------------------------
 

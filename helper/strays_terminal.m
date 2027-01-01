@@ -468,6 +468,26 @@ static void keep(Shell *s) {
     });
 }
 
+- (void)keepPicture:(NSData *)png reply:(void (^)(NSString *))reply {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *dir = [NSTemporaryDirectory().stringByStandardizingPath stringByAppendingPathComponent:@"strays-pictures"];
+    [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions: @0700} error:nil];
+    struct stat is;
+    // Only one that is ours: whatever else has that name could lead elsewhere.
+    if (lstat(dir.fileSystemRepresentation, &is) != 0 || !S_ISDIR(is.st_mode) || is.st_uid != getuid()) { reply(@""); return; }
+    // A program read it long ago, or nobody wants it any more.
+    for (NSString *name in [fm contentsOfDirectoryAtPath:dir error:nil]) {
+        NSString *old = [dir stringByAppendingPathComponent:name];
+        if ([name hasPrefix:@"picture-"] && [[fm attributesOfItemAtPath:old error:nil].fileModificationDate timeIntervalSinceNow] < -7 * 86400) [fm removeItemAtPath:old error:nil];
+    }
+    char path[PATH_MAX];
+    snprintf(path, sizeof path, "%s/picture-XXXXXX.png", dir.fileSystemRepresentation);
+    int fd = mkstemps(path, 4);
+    if (fd < 0) { reply(@""); return; }
+    NSFileHandle *to = [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES];
+    if (![to writeData:png error:nil]) { unlink(path); reply(@""); return; }
+    reply(@(path));
+}
 - (void)end:(int32_t)pid {
     dispatch_async(dispatch_get_main_queue(), ^{
         Shell *s = g_shells[@(pid)];

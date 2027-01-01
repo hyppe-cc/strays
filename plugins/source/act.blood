@@ -25,7 +25,7 @@ priv fn run(program: str, words: Vec<str>) -> str needs { std.sys.Env, std.sys.P
     let c = std.sys.command(program)
     c.args = words.clone()
     let env: Vec<str> = ["GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true"]
-    for name in ["HOME", "USER", "PATH", "TMPDIR", "LANG", "SSH_AUTH_SOCK", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"] { if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") } }
+    for name in ["HOME", "XDG_CONFIG_HOME", "USER", "PATH", "TMPDIR", "LANG", "SSH_AUTH_SOCK", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"] { if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") } }
     c.env = .Some(env)
     let done = try {
         let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true })?
@@ -48,6 +48,14 @@ priv fn Tools.run(t: Tools, root: str, words: Vec<str>) -> str needs { std.sys.E
     let all: Vec<str> = ["-C", root.clone(), "--literal-pathspecs"]
     for w in words { all.push(w.clone()) }
     run(t.git, all)?
+}
+/// The new files that git would take. Looking must run nothing that a repository brings, and its settings can name a program to watch files with.
+fn Tools.untracked(t: Tools, root: str) -> Option<Set<str>> needs { std.sys.Env, std.sys.Process } {
+    let said: Option<str> = try t.run(root, ["-c", "core.fsmonitor=false", "ls-files", "--others", "--exclude-standard", "-z"])
+    let .Some(text) = said else { return .None }
+    let out: Set<str> = Set.new()
+    for name in text.split("\0") { if !name.is_empty() { let _ = out.insert(name.clone()) } }
+    .Some(out)
 }
 /// The same for many files, some at a time.
 priv fn Tools.run_on(t: Tools, root: str, words: Vec<str>, names: Vec<str>) needs { std.sys.Env, std.sys.Process } fails { Refused } {
@@ -98,7 +106,7 @@ fn chosen(l: Look, row: str) -> Vec<Item> {
 
 /// Does what people chose for a row. It looks again first, so nothing happens to what is not as they saw it.
 fn act(t: Tools, project: str, row: str, what: str, spanish: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
-    let .Some(l) = look(project) else { fail Refused { why: say(spanish, "No repository here", "Aquí no hay un repositorio") } }
+    let .Some(l) = look_with(.Some(t.clone()), project) else { fail Refused { why: say(spanish, "No repository here", "Aquí no hay un repositorio") } }
     let items = chosen(l, row)
     if items.is_empty() { fail Refused { why: say(spanish, "This changed meanwhile", "Esto cambió mientras tanto") } }
     let part = items[0].part
@@ -126,7 +134,7 @@ fn act(t: Tools, project: str, row: str, what: str, spanish: bool) needs { std.s
 
 /// Makes a commit of what is staged, or of everything when nothing is. `amend` changes the last one instead.
 fn commit(t: Tools, project: str, text: str, amend: bool, spanish: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
-    let .Some(l) = look(project) else { fail Refused { why: say(spanish, "No repository here", "Aquí no hay un repositorio") } }
+    let .Some(l) = look_with(.Some(t.clone()), project) else { fail Refused { why: say(spanish, "No repository here", "Aquí no hay un repositorio") } }
     let staged = false
     for i in l.items {
         if i.part is .Clash { fail Refused { why: say(spanish, "Resolve the conflicts first", "Primero resuelve los conflictos") } }
@@ -153,7 +161,7 @@ fn commit(t: Tools, project: str, text: str, amend: bool, spanish: bool) needs {
 
 /// Takes the last commit back. What was in it stays, staged. Answers its message.
 fn uncommit(t: Tools, project: str, spanish: bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
-    let .Some(l) = look(project) else { fail Refused { why: say(spanish, "No repository here", "Aquí no hay un repositorio") } }
+    let .Some(l) = look_with(.Some(t.clone()), project) else { fail Refused { why: say(spanish, "No repository here", "Aquí no hay un repositorio") } }
     if !has_commit(t, l.root, "HEAD~1") { fail Refused { why: say(spanish, "There is no commit before this one", "No hay un commit antes de este") } }
     let text = t.run(l.root, ["log", "-1", "--format=%B"])?
     let _ = t.run(l.root, ["reset", "-q", "--soft", "HEAD~1"])?

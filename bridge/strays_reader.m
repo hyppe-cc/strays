@@ -367,7 +367,7 @@ void strays_reader_place(uint64_t host, float x, float y, float w, float h) {
         BOOL top = g_scroll.contentView.bounds.origin.y < 1;
         g_scroll.frame = NSMakeRect(x, root.bounds.size.height - y - h, w, h);
         strays_reader_cover();
-        if (g_scroll.superview != root) [root addSubview:g_scroll];
+        if (g_scroll.superview != root) { [root addSubview:g_scroll]; strays_drop_front(); }
         // Lines wrap again when the width changes, and the text keeps its place by moving. At the top it has to stay there.
         if (top) to_line(0);
         strays_fade(g_scroll, YES);

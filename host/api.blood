@@ -31,8 +31,11 @@ pub struct BarNow { pub view: str = "grid", pub sort: str = "newest", pub media:
 @derive(std.Json) priv struct BarChoose { view: str = "", sort: str = "", media: Option<bool> = .None }
 /// The shell in one of its terminals went to another folder, by what someone typed there.
 @derive(std.Json) pub struct Moved { pub page: str, pub folder: str, pub from: str }
-/// People chose one of its `actions` for a terminal. `pid` is the first process in that.
+/// People chose one of its `actions`. For a terminal `pid` is the first process in that, else it is 0 and there is no page.
 @derive(std.Json) pub struct Pressed { pub id: str, pub page: str, pub folder: str, pub pid: i64 }
+/// What it adds to the row Actions, and one of ours that it wants done.
+@derive(std.Json) priv struct ActionsSet { items: Vec<MenuEntry> }
+@derive(std.Json) priv struct ActionRun { id: str }
 @derive(std.Json) priv struct ShowText { text: str }
 /// `bring` is a page that comes along: it belongs to that folder from then on, and stays in front.
 @derive(std.Json) priv struct OpenFolder { path: str, bring: str = "" }
@@ -42,7 +45,7 @@ pub struct BarNow { pub view: str = "grid", pub sort: str = "newest", pub media:
 @derive(std.Json) priv struct AsidesIn { rows: Vec<AsideIn> }
 
 /// What is on a page: `code`, `tree` or `fields`, see `page.blood`.
-@derive(std.Json) priv struct PageSet { id: str, code: Option<CodeSheet> = .None, tree: Option<TreeSheet> = .None, fields: Option<FieldSheet> = .None }
+@derive(std.Json) priv struct PageSet { id: str, code: Option<CodeSheet> = .None, tree: Option<TreeSheet> = .None, fields: Option<FieldSheet> = .None, rev: u64 = 0 }
 @derive(std.Json) priv struct PageFill { id: str, rows: Vec<FieldRow> }
 @derive(std.Json) priv struct PageShow { id: str, line: u64 = 0 }
 @derive(std.Json) priv struct PageSize { id: str, size: f64 = 0.0, files: str = "" }
@@ -83,6 +86,7 @@ priv fn need_of(what: str) -> str {
     if what.starts_with("bar.") { return "bar" }
     if what.starts_with("page.") || what.starts_with("panel.") { return "pages" }
     if what.starts_with("files.") { return "open" }
+    if what.starts_with("actions.") || what.starts_with("action.") { return "actions" }
     if what == "changes.set" { return "changes.write" }
     if what.starts_with("changes.") { return "changes.read" }
     ""
@@ -94,7 +98,7 @@ priv const SAID_MOST: u64 = 160
 /// What the plugin of a terminal offers for it, as it is now: it may have changed since that was opened.
 pub fn State.actions_of(s: State, no: u64) -> Vec<PlugAction> {
     let .Some(i) = s.session(no) else { return [] }
-    if s.plugin(s.sessions[i].plugin.id) is .Some(p) { s.plugins[p].actions.clone() } else { [] }
+    if s.plugin(s.sessions[i].plugin.id) is .Some(p) { [a.clone() for a in s.plugins[p].actions if a.place != "menu"] } else { [] }
 }
 /// Tells the plugin that people chose one of them.
 fn State.act_on(mut s: State, no: u64, action: str) {
@@ -127,7 +131,7 @@ pub fn State.called(mut s: State, no: u64, line: [u8]) {
             let done = try s.call(i, notification.method, notification.params ?? "{}")
             if done is .Err(e) { jsonrpc.encode_error_into(.Null, e, mut out) }
         }
-        .Ok(.Response { response }) => { let id = s.links[i].id.clone(); if response.id.as_i64() is .Some(asked) { if !s.form_done(id, asked, if response.outcome is .Result { raw } { .Some(raw.clone()) } else { .None }) && !s.page_sent(id, asked, if response.outcome is .Result { raw } { .Some(raw.clone()) } else { .None }) && !s.told_before(id, asked, if response.outcome is .Result { raw } { .Some(raw.clone()) } else { .None }) { s.answered(id, asked, if response.outcome is .Result { raw } { raw.trim() == "true" } else { false }) } } }
+        .Ok(.Response { response }) => { let id = s.links[i].id.clone(); if response.id.as_i64() is .Some(asked) { if !s.form_done(id, asked, if response.outcome is .Result { raw } { .Some(raw.clone()) } else { .None }) && !s.page_sent(id, asked, if response.outcome is .Result { raw } { .Some(raw.clone()) } else { .None }) && !s.page_saved(id, asked, if response.outcome is .Result { raw } { .Some(raw.clone()) } else { .None }) && !s.told_before(id, asked, if response.outcome is .Result { raw } { .Some(raw.clone()) } else { .None }) { s.answered(id, asked, if response.outcome is .Result { raw } { raw.trim() == "true" } else { false }) } } }
     }
     if out.is_empty() { return }
     if s.link(no) is .Some(i) { s.send_link(i, out.view_of()) }
@@ -215,6 +219,33 @@ priv fn State.call(mut s: State, i: u64, what: str, raw: str) -> str fails { jso
         if to.media is .Some(on) { s.only_media(s.spaces[s.space].id, on) }
         return "null"
     }
+    if what == "actions.set" {
+        let to = params_of<ActionsSet>(raw)?
+        if to.items.len() > ENTRIES_MOST { fail refuse("more than $ENTRIES_MOST actions") }
+        let ids: Vec<str> = []
+        for e in to.items {
+            if e.id.is_empty() || plain(e.title).is_empty() { fail refuse("an action needs an id and a title") }
+            if ids.contains(e.id) { fail refuse("two actions are called \"${e.id}\"") }
+            ids.push(e.id.clone())
+        }
+        // All of them each time, in the place of what its file says.
+        s.plug_menus.retain { m => m.plugin != id }
+        s.plug_menus.push(PlugMenu { plugin: id.clone(), items: to.items.clone() })
+        return "null"
+    }
+    if what == "action.run" {
+        let to = params_of<ActionRun>(raw)?
+        if !s.was_asked(i) { fail refuse("nobody did anything that asks for it") }
+        for a in s.actions() {
+            if a.added || a.id != to.id { continue }
+            if !a.can { fail refuse("\"${to.id}\" cannot be done here") }
+            // Once for each thing that people did.
+            s.links[i].asked = .None
+            send(mut s, a.msg.clone())
+            return "null"
+        }
+        fail refuse("there is no action \"${to.id}\" of Strays")
+    }
     if what == "changes.set" {
         let done = try s.set_changes(id, raw)
         match done { .Ok(true) => {}, .Ok(false) => fail refuse("more than $CHANGES_MOST files"), .Err(e) => fail jsonrpc.RpcError.invalid_params(e.format()) }
@@ -238,9 +269,8 @@ priv fn State.call(mut s: State, i: u64, what: str, raw: str) -> str fails { jso
         let to = params_of<PageSet>(raw)?
         let .Some(at) = s.find_page(id, to.id) else { fail refuse("no such page") }
         if to.code is .Some(code) {
-            if !code.is_whole() { fail refuse("the colors or the lines do not fit the text") }
-            s.pages[at].code = code.clone()
-            s.pages[at].what = .Code
+            if !s.set_code(at, code, to.rev) { fail refuse("the colors or the lines do not fit the text") }
+            return "null"
         } else if to.tree is .Some(tree) {
             if tree.rows.len() > ROWS_MOST { fail refuse("more than $ROWS_MOST rows") }
             let tree = tree.clone()
@@ -277,6 +307,7 @@ priv fn State.call(mut s: State, i: u64, what: str, raw: str) -> str fails { jso
     if what == "page.close" {
         let to = params_of<PageShow>(raw)?
         let .Some(at) = s.find_page(id, to.id) else { fail refuse("no such page") }
+        if s.pages[at].unsaved() { fail refuse("people wrote something there that is not saved") }
         s.close_page(s.pages[at].no, false)
         return "null"
     }
@@ -296,7 +327,9 @@ priv fn State.call(mut s: State, i: u64, what: str, raw: str) -> str fails { jso
         let path = std.path.normalize(to.path)
         let folder = std.path.parent(path) ?? ""
         if !s.shows_folder(folder) { fail refuse("not a file of this space") }
-        s.open_file(path, to.line, false)
+        let how: Opening = if s.pane.now < s.apart_until { .Kept } else { .Pressed }
+        s.apart_until = 0
+        s.open_file(path, to.line, how)
         return "null"
     }
     fail jsonrpc.RpcError.method_not_found_name(what)
@@ -322,6 +355,6 @@ pub fn State.terminal_asked(mut s: State, pid: i32, word: str, to: str, line: u6
     let path = std.path.normalize(to)
     let folder = if word == "go" { path.clone() } else { std.path.parent(path) ?? "" }
     if !s.shows_folder(folder) { fail NotAllowed { why: "Strays does not show this folder. Open it there first" } }
-    if word == "go" { if s.query.folder != folder { enter_folder(mut s, folder) } } else { s.open_file(path, line, false) }
+    if word == "go" { if s.query.folder != folder { enter_folder(mut s, folder) } } else { s.open_file(path, line, .Pressed) }
     ""
 }

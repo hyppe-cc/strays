@@ -4,7 +4,7 @@ namespace strays_code
 
 /// As `page.set` takes it, see docs/PLUGINS.md.
 @derive(std.Json)
-struct Shown { text: str = "", colors: Vec<u32> = [], lines: Vec<u32> = [], plus: u64 = 0, minus: u64 = 0, shows: bool = true, wraps: bool = false, markdown: bool = false, map: bool = false, note: str = "" }
+struct Shown { text: str = "", colors: Vec<u32> = [], lines: Vec<u32> = [], plus: u64 = 0, minus: u64 = 0, shows: bool = true, wraps: bool = false, markdown: bool = false, map: bool = false, note: str = "", edits: bool = false, stamp: str = "" }
 
 priv const NEW: u32 = 1
 priv const GONE: u32 = 2

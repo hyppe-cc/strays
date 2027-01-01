@@ -1,0 +1,119 @@
+/// What people can do from the row Actions in the sidebar: what Strays offers, then what plugins add. One of them can be
+/// pinned, and then the row does that. The API uses the same names, see `docs/PLUGINS.md`.
+namespace strays
+
+pub struct Action {
+    /// `open-folder`, `new-file`, `new-folder`, the name of a plugin with terminals, or `PLUGIN/ID` for what one adds.
+    pub id: str
+    /// On the row, and in the menu.
+    pub label: str
+    pub name: str
+    pub icon: str
+    pub msg: Msg
+    /// It can be done where people are.
+    pub can: bool = true
+    pub on: bool = false
+    /// One that a plugin adds.
+    pub added: bool = false
+}
+
+/// What a plugin adds while it runs, in the place of what its file says.
+pub struct PlugMenu { pub plugin: str, pub items: Vec<MenuEntry> = [] }
+/// One of those. `off` greys it, and `on` checks it.
+@derive(std.Json) pub struct MenuEntry { pub id: str, pub title: str, pub es: str = "", pub icon: str = "", pub off: bool = false, pub on: bool = false }
+/// More would push the rest out of sight.
+pub const ENTRIES_MOST: u64 = 10
+
+/// All of them, in the order of the menu.
+pub fn State.actions(s: State) -> Vec<Action> {
+    let l = s.lang
+    let here = s.pane_dir()
+    let project = !s.project().is_empty()
+    let free = !s.in_trash() && !s.drafting()
+    let out: Vec<Action> = [own_action("open-folder", tr(l, .OpenFolderItem), "folder", .PickFolder, free)]
+    for p in s.plugins {
+        if !p.terms || s.is_among(p) { continue }
+        let can = !here.is_empty() && (project || !p.projects) && s.has_marks(here, p.marks)
+        out.push(Action { id: p.id.clone(), label: p.name.clone(), name: "${tr(l, .NewOne)} ${p.name}", icon: p.icon.clone(), msg: .RunMore { id: p.id.clone(), side: s.home_side(p) }, can })
+    }
+    out.push(own_action("new-file", tr(l, .NewFileItem), "doc.badge.plus", .NewFile, free))
+    out.push(own_action("new-folder", tr(l, .NewFolderItem), "folder.badge.plus", .NewFolder, free))
+    for p in s.plugins {
+        // Its file says so, and people read it before they agreed.
+        if !p.may.contains("actions") || p.program.is_empty() { continue }
+        let can = free && (project || !p.projects) && (p.marks.is_empty() || !here.is_empty() && s.has_marks(here, p.marks))
+        for e in s.entries_of(p) {
+            let name = plain(if l == .Es && !e.es.is_empty() { e.es } else { e.title })
+            out.push(Action { id: "${p.id}/${e.id}", label: short(name), name, icon: if plain(e.icon).is_empty() { p.icon.clone() } else { plain(e.icon) }, msg: .PressAction { plugin: p.id.clone(), id: e.id.clone() }, can: can && !e.off, on: e.on, added: true })
+        }
+    }
+    out
+}
+priv fn own_action(id: str, name: str, icon: str, move msg: Msg, can: bool) -> Action { Action { id: id.clone(), label: short(name), name: name.clone(), icon: icon.clone(), msg, can } }
+/// Without the dots that say that a question follows.
+priv fn short(name: str) -> str { if name.ends_with("…") { name[..name.len() - "…".len()].clone() } else { name.clone() } }
+
+priv fn State.entries_of(s: State, p: Plugin) -> Vec<MenuEntry> {
+    for m in s.plug_menus { if m.plugin == p.id { return m.items.clone() } }
+    [MenuEntry { id: a.id.clone(), title: a.title.clone(), es: a.es.clone(), icon: a.icon.clone() } for a in p.actions if a.place == "menu"]
+}
+
+/// The pinned one. None once its plugin is gone.
+pub fn State.pinned_action(s: State) -> Option<Action> {
+    if s.action.is_empty() { return .None }
+    for a in s.actions() { if a.id == s.action { return .Some(a.clone()) } }
+    .None
+}
+
+/// The row was pressed: it does what is pinned. Without that, or where that cannot be done, it opens the menu.
+fn State.press_actions(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.pinned_action() is .Some(a) { if a.can { on(mut s, a.msg.clone(), mut cmds); return } }
+    s.todo.push(.ActionsMenu)
+}
+/// People chose one that a plugin added.
+fn State.press_action(mut s: State, plugin: str, id: str) {
+    s.tell_plugin(plugin, "action.pressed", std.json.encode(Pressed { id: id.clone(), page: "", folder: s.pane_dir(), pid: 0 }), true)
+}
+
+/// The `+` of the row, in the window.
+pub fn State.actions_spot(s: State) -> ui.Rect {
+    for r in s.side() { if r.what is .Add { return ui.Rect { x: SIDE_W - SIDE_PAD - 26.0, y: SIDE_TOP + r.y - s.side_scroll + (SIDE_ROW - 22.0) / 2.0, w: 22.0, h: 22.0 } } }
+    ui.Rect { x: SIDE_PAD, y: SIDE_TOP, w: 0.0, h: 0.0 }
+}
+
+// ---- Files and folders --------------------------------------------------------------------
+
+/// Where something new goes: in a project beside what the cursor is on, or in the folder it is on. Else the folder on screen.
+pub fn State.make_dir(s: State) -> str {
+    if s.in_tree() {
+        if s.on_folder is .Some(i) { if i < s.subs.len() { return s.subs[i].path.clone() } }
+        if !s.cursor.is_empty() && is_under(s.cursor, s.query.folder) { return std.path.parent(s.cursor) ?? s.query.folder.clone() }
+    }
+    s.new_place([])
+}
+/// Asks for the name of a new file or folder in `dir`, or where people are with "".
+fn State.ask_new(mut s: State, dir: str, file: bool) {
+    if s.in_trash() || s.alone || s.drafting() { return }
+    let to = if dir.is_empty() { s.make_dir() } else { dir.clone() }
+    s.todo.push(if file { .NameFile { dir: to } } else { .NameFolder { paths: [], dir: to } })
+}
+
+/// A new file is there, or it is not.
+fn State.file_made(mut s: State, o: Outcome) {
+    if o.made.is_empty() { say(mut s, tr(s.lang, .NoNewFile), false); return }
+    // Its event may come later, and must not look like a file that arrived.
+    if s.lib.find(o.made) is .None { let _ = s.own.insert(o.made.clone()) }
+    say(mut s, "${std.path.file_name(o.made) ?? ""} ${tr(s.lang, .CreatedFile)}", true)
+    remember(mut s, Past { trips: [], extra: [o.made.clone()] })
+    if s.unfold_to(o.made) { s.open_file(o.made, 0, .Kept) }
+}
+/// Unfolds the tree of the project on screen as far as `path`, which is new. Answers whether it lies in there.
+fn State.unfold_to(mut s: State, path: str) -> bool {
+    let base = s.query.folder.clone()
+    if s.project().is_empty() || !is_under(path, base) { return false }
+    let at = std.path.parent(path) ?? base.clone()
+    while at.len() > base.len() { let _ = s.tree.unfolded.insert(at.clone()); at = std.path.parent(at) ?? base.clone() }
+    s.todo.push(.ListTree)
+    s.refresh(true)
+    true
+}

@@ -9,7 +9,7 @@ priv fn with_env() -> State {
     let s = studio()
     s.set_plugins(["code", OPENER.clone(), "env", KEEPER.clone()])
     for n in [".env", ".env.local", ".envrc"] { let _ = s.lib.put(Found { path: "$DEMO/$n", kind: .Other, size: 1, modified: 1, project: true }) }
-    s.open_file(ENV, 0, false)
+    s.open_file(ENV, 0, .Pressed)
     agrees(mut s, "env", true)
     assert calls_in(mut s, "env", "page.open", "{\"id\":\"$ENV\",\"title\":\".env\",\"path\":\"$ENV\"}").contains("\"result\":null")
     assert calls_in(mut s, "env", "page.set", "{\"id\":\"$ENV\",\"fields\":{\"title\":\".env\",\"add\":\"Add Variable\",\"paste\":\"Or paste\",\"rows\":[$ROWS]}}").contains("\"result\":null")

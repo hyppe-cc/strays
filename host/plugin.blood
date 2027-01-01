@@ -55,8 +55,9 @@ pub struct Plugin {
 /// One thing people can choose. `panel` and `open` say how Strays shows the plugin, any other is only for its program.
 @derive(Eq, Show, std.Json) pub struct PlugOption { pub id: str, pub title: str, pub es: str = "", pub choices: Vec<PlugChoice> }
 @derive(Eq, Show, std.Json) pub struct PlugChoice { pub id: str, pub title: str, pub es: str = "" }
-/// Something in the menu of a terminal. Its program hears when it is pressed, and does it.
-@derive(Eq, Show, std.Json) pub struct PlugAction { pub id: str, pub title: str, pub es: str = "", pub icon: str = "" }
+/// Something in the menu of a terminal, or with `menu` as its place in that of the row Actions in the sidebar. Its program
+/// hears when it is pressed, and does it.
+@derive(Eq, Show, std.Json) pub struct PlugAction { pub id: str, pub title: str, pub es: str = "", pub icon: str = "", @std.Json(rename: "for") pub place: str = "" }
 /// What people chose. Without that it is the first choice.
 @derive(Eq, Show, std.Json) pub struct Chosen { pub plugin: str, pub id: str, pub to: str }
 
@@ -146,7 +147,7 @@ pub fn read_plugins(texts: Vec<str>) -> Plugins {
         }
         let known = f.place.is_empty() || f.place == "projects" || f.place == "folders"
         let placed = (f.panel.is_empty() || one_of(PLACES, f.panel)) && (f.open.is_empty() || one_of(OPENINGS, f.open))
-        if !known || !placed || !can_choose(p.options) || !can_act(p.actions) || !(p.size >= 0.0 && p.size <= 4000.0) || f.api > API || !(p.terms || !p.program.is_empty()) || !stays_inside(p.program) || !is_open(p.run) { out.broken.push(id); continue }
+        if !known || !placed || !can_choose(p.options) || !can_act(p.actions, p.may) || !(p.size >= 0.0 && p.size <= 4000.0) || f.api > API || !(p.terms || !p.program.is_empty()) || !stays_inside(p.program) || !is_open(p.run) { out.broken.push(id); continue }
         if own { out.ours.push(p.clone()) }
         if at is .Some(n) { out.all[n] = move p } else { out.all.push(move p) }
     }
@@ -197,9 +198,15 @@ priv fn can_choose(options: [PlugOption]) -> bool {
 }
 
 /// Each has a name to show and one for its program.
-priv fn can_act(actions: [PlugAction]) -> bool {
-    if actions.len() > ACTIONS_MOST { return false }
-    for a in actions { if a.id.is_empty() || plain(a.title).is_empty() { return false } }
+priv fn can_act(actions: [PlugAction], may: [str]) -> bool {
+    let (terms, menu): (u64, u64) = (0, 0)
+    for a in actions {
+        if a.id.is_empty() || plain(a.title).is_empty() { return false }
+        if a.place == "menu" { menu += 1 } else if a.place.is_empty() || a.place == "terminal" { terms += 1 } else { return false }
+    }
+    // What goes in the sidebar is among what people agree to.
+    if menu > 0 && !one_of(may, "actions") { return false }
+    if terms > ACTIONS_MOST || menu > ENTRIES_MOST { return false }
     true
 }
 

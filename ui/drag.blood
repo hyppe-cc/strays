@@ -95,25 +95,17 @@ pub fn State.would(s: State, g: Grab) -> Put {
             let .Some(side) = s.landing_side(g) else { return .Nothing }
             // By the middle of what is in the hand, among those that are there.
             let at = s.lay().at(side)
-            let row = s.tab_row(side, at)
+            let row = s.tab_strip(side, at).tabs
             let own: f32 = 0.0
-            for t in s.tab_row(s.side_of(tab), s.lay().at(s.side_of(tab))) { if t.tab == tab { own = t.w } }
+            for t in s.tab_strip(s.side_of(tab), s.lay().at(s.side_of(tab))).tabs { if t.tab == tab { own = t.w } }
             let mid = g.now.x - g.off.x + own / 2.0
-            // Those before the first that shows count too.
-            let n: u64 = if row.is_empty() { 0 } else { s.before(side, row[0].tab, tab) }
+            let n: u64 = 0
             // Where each would be without the place that opened.
-            let x = at.x + HEAD_PAD
+            let x = if row.is_empty() { at.x + HEAD_PAD } else { row[0].x }
             for t in row { if t.tab == tab { continue }; if mid > x + t.w / 2.0 { n += 1 }; x += t.w + TAB_GAP }
             .Into { side, at: n }
         }
     }
-}
-
-/// How many tabs of a panel come before one, without the one in the hand.
-priv fn State.before(s: State, side: Side, first: Tab, held: Tab) -> u64 {
-    let n: u64 = 0
-    for t in s.tabs_in(side) { if t == first { break }; if t != held { n += 1 } }
-    if first == held { 0 } else { n }
 }
 
 /// The place that stands for a side while a tab is in the hand: its panel, or the edge of the files where it would come.
@@ -256,7 +248,7 @@ fn hold_input(move e: ui.InputEvent, what: Handle, holding: bool, over: bool) ->
     match e.kind {
         .Down { button, clicks } => {
             if !(button is .Left) { return .Pass }
-            if clicks == 2 { if what is .Gap { side } { return .Send(.FirstSize { side }) } }
+            if clicks == 2 { if what is .Gap { side } { return .Send(.FirstSize { side }) }; if what is .Tab { tab: .Page { no } } { return .Send(.KeepTab { tab: .Page { no } }) } }
             .Send(.TakeHold { what, at, off: Spot { x: e.x, y: e.y } })
         }
         .Move => if holding { .Send(.HoldTo { at, free: e.mods.cmd }) } else if tab || over { .Pass } else { .Send(.OverGap { what: .Some(what) }) }
@@ -278,7 +270,7 @@ pub fn State.own_places(s: State) -> Vec<ui.Rect> {
         if at.w <= 0.0 { continue }
         out.push(lay.grip(side))
         out.push(s.page_in(side))
-        for t in s.tab_row(side, at) { out.push(tab_rect(at, t)) }
+        for t in s.tab_row(side, at) { out.push(s.tab_seen(side, at, t)) }
     }
     out
 }

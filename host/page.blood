@@ -21,13 +21,15 @@ pub struct OpenPage {
     pub apart: bool = false
     /// The files get thin beside it.
     pub thin: bool = false
-    /// People only pass by, so the next one takes its place.
+    /// The next file takes its place, until people keep it. `passing` is one they only pass by with the arrow keys, which Escape closes.
     pub glance: bool = false
+    pub passing: bool = false
     pub used: u64 = 0
     /// When it was opened.
     pub born: u64 = 0
     pub what: OnPage = .Nothing
     pub code: CodeSheet = CodeSheet {}
+    pub typed: Typed = Typed {}
     pub tree: TreeSheet = TreeSheet {}
     pub fields: FieldSheet = FieldSheet {}
     /// What is being typed there, and what people look for, see `ui/fields.blood`.
@@ -47,6 +49,27 @@ pub struct OpenPage {
     pub scroll: f32 = 0.0
 }
 @derive(Copy, Eq, Show) pub enum OnPage { Nothing, Code, Tree, Fields }
+
+/// What people write in a page of code, whose text is in `code.text`. See `ui/edits.blood`.
+pub struct Typed {
+    /// The file as it was read or saved last, and whether the text is another.
+    pub base: str = ""
+    pub differs: bool = false
+    /// Goes up with each other text, when that was, and which of them the plugin knows.
+    pub rev: u64 = 0
+    pub at: u64 = 0
+    pub told: u64 = 0
+    /// How macOS counted the last change that came from it.
+    pub seen: u64 = 0
+    /// The question to save that has no answer yet, with the text in it. `again` when people asked once more since.
+    pub asked: i64 = 0
+    pub sent: str = ""
+    pub again: bool = false
+    /// It closes once it is saved.
+    pub closes: bool = false
+    /// The file, when something else wrote in it meanwhile.
+    pub disk: Option<CodeSheet> = .None
+}
 
 /// Text with colours, as code. What the plugin says of it is in bytes and lines, so it is small on the way.
 @derive(Eq, std.Json)
@@ -68,6 +91,17 @@ pub struct CodeSheet {
     pub map: bool = false
     /// Words under the last line, such as that there is more.
     pub note: str = ""
+    /// People can write in it: the text is the whole file, and the plugin answers `page.save`.
+    pub edits: bool = false
+    /// How the plugin knows the file again. It comes back with `page.save`.
+    pub stamp: str = ""
+}
+/// Lines that are no longer in the file, or words under it, would be saved with it.
+pub fn CodeSheet.can_edit(c: CodeSheet) -> bool {
+    if !c.edits || !c.note.is_empty() { return false }
+    let i: u64 = 0
+    while i < c.lines.len() { if c.lines[i + 2] == LINE_GONE && c.lines[i + 1] > 0 { return false }; i += 3 }
+    true
 }
 /// Rows with a name, one in the other, as the files of a project.
 @derive(Eq, std.Json)
@@ -185,13 +219,16 @@ priv fn CodeSheet.line_from(c: CodeSheet, line: u64, at: u64, to: u64) -> u64 {
     start
 }
 
+/// How people opened a file: with the arrow keys, with a click, or so that it stays in a tab of its own.
+@derive(Copy, Eq, Show) pub enum Opening { Passing, Pressed, Kept }
+
 /// A question to a plugin whether it opens a file. The others that could are asked after it, and Preview is last.
 pub struct Asked {
     pub no: i64
     pub plugin: str
     pub path: str
     pub line: u64
-    pub glance: bool
+    pub how: Opening
     pub rest: Vec<str>
     pub until: u64
 }

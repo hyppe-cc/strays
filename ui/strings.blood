@@ -26,9 +26,10 @@ namespace strays
     MediaOnly, MediaInfo, NoMedia, OnlyOthers, ShowAll
     Project, FolderMenu, OpenIn, OpenWith, NoApp, AppGone, NotWritten, StaysPut
     AtWork, AllTabs, KeepSide, FloatSide, SideTitle, SideWhy, SideStays, SideFloats, FilesView, PressFile, ShowChanges, HideChanges, ShowSource, AtIt
-    PluginOptions, RightBar
-    FieldName, FieldValue, FieldNote, ValueHint, NoteHint, AddAnother, EditIt, Save, RemoveSure, NotSaved, NoneRead, FindField, NoFields, NoFound
-    Plugins, ShowBottom, HideBottom, ShowRight, HideRight, Preview, MoveRight, MoveBottom, MorePlugins, NotStarted, PluginFell, BadPlugin, ItEnded, EndedHow, AskPaste, PasteWhy, Paste, AskEnd, EndWhy, AskQuit, QuitWhy, Quit
+    PluginOptions, RightBar, RightActions
+    Actions, MoreActions, PinAction, NoAction, NewOne, OpenFolderItem, NewFileItem, NewFolderItem, NewFile, NewFileInfo, NewFileName, NoNewFile, CreatedFile, CopiedTo
+    FieldName, FieldValue, FieldNote, ValueHint, NoteHint, AddAnother, EditIt, Save, DontSave, Overwrite, Reload, AskSave, AskSaveWhy, AskMoved, MovedWhy, GoneWhy, QuitUnsaved, RemoveSure, NotSaved, NoneRead, FindField, NoFields, NoFound
+    Plugins, ShowBottom, HideBottom, ShowRight, HideRight, Preview, KeepOpen, MoveRight, MoveBottom, MorePlugins, NotStarted, PluginFell, BadPlugin, ItEnded, EndedHow, AskPaste, PasteWhy, Paste, NotPasted, AskEnd, EndWhy, AskQuit, QuitWhy, Quit
     PluginNew, PluginChanged, SettingsItem, General, PanelsTitle, PanelsWhy, PanelsReset, PanelsAre, WelcomeTitle, WelcomeWhy, ShowIt
     WithStrays, FromFolder, ByYou, AddFromFolder, AddFromGit, AddIt, AddWhy, Address, NotAddress, Fetching, NotFetched, NoManifest, TooLargePlugin, FilesChanged, NoGit, NameTaken, UpToDate, CannotCheck
     Review, Trust, TrustIt, AskAdd, AskTrust, AskUpdate, UpdateIt, ProgramWhy, OverWhy, NewRight, OnOff, OrderWhy, PickPluginWhy
@@ -55,6 +56,21 @@ pub fn tr(l: Lang, t: Text) -> str {
         .PressFile => ("Press a file to open it here", "Pulsa un archivo para abrirlo aquí")
         .PluginOptions => ("Options", "Opciones")
         .RightBar => ("Change the bar over the files", "Cambiar la barra sobre los archivos")
+        .RightActions => ("Add to Actions in the sidebar, and use them", "Añadir a Acciones en la barra lateral y usarlas")
+        .Actions => ("Actions", "Acciones")
+        .MoreActions => ("All actions", "Todas las acciones")
+        .PinAction => ("Pin as Default", "Fijar como predeterminada")
+        .NoAction => ("None", "Ninguna")
+        .NewOne => ("New", "Abrir")
+        .OpenFolderItem => ("Open Folder…", "Abrir carpeta…")
+        .NewFileItem => ("New File…", "Nuevo archivo…")
+        .NewFolderItem => ("New Folder…", "Nueva carpeta…")
+        .NewFile => ("New File", "Nuevo archivo")
+        .NewFileInfo => ("An empty file in", "Un archivo vacío en")
+        .NewFileName => ("untitled.txt", "sin título.txt")
+        .NoNewFile => ("The file could not be created", "No se pudo crear el archivo")
+        .CreatedFile => ("created", "creado")
+        .CopiedTo => ("copied to", "copiado a")
         .ShowChanges => ("Show what changed", "Mostrar lo que cambió")
         .HideChanges => ("Hide what changed", "Ocultar lo que cambió")
         .ShowSource => ("Show the Markdown", "Mostrar el Markdown")
@@ -64,6 +80,7 @@ pub fn tr(l: Lang, t: Text) -> str {
         .ShowRight => ("Show the panel at the right", "Mostrar el panel de la derecha")
         .HideRight => ("Hide the panel at the right", "Ocultar el panel de la derecha")
         .Preview => ("Preview", "Vista previa")
+        .KeepOpen => ("Keep Open", "Dejar abierto")
         .MoveRight => ("Move to the Right", "Mover a la derecha")
         .MoveBottom => ("Move to the Bottom", "Mover abajo")
         .MorePlugins => ("Open another", "Abrir otro")
@@ -136,6 +153,7 @@ pub fn tr(l: Lang, t: Text) -> str {
         .Paste => ("Paste", "Pegar")
         .AskEnd => ("Close", "¿Cerrar")
         .EndWhy => ("It is still running, and closing ends it.", "Sigue en marcha, y al cerrar termina.")
+        .NotPasted => ("The picture could not be pasted", "No se pudo pegar la imagen")
         .AskQuit => ("Quit Strays?", "¿Salir de Strays?")
         .QuitWhy => ("Something still runs in a terminal. Quitting ends it.", "Algo sigue en marcha en una terminal. Al salir termina.")
         .Quit => ("Quit", "Salir")
@@ -307,6 +325,15 @@ pub fn tr(l: Lang, t: Text) -> str {
         .EditIt => ("Edit", "Editar")
         .Save => ("Save", "Guardar")
         .RemoveSure => ("Remove for Good", "Quitar para siempre")
+        .DontSave => ("Don't Save", "No guardar")
+        .Overwrite => ("Overwrite", "Sobrescribir")
+        .Reload => ("Reload", "Volver a leer")
+        .AskSave => ("Save the changes in", "¿Guardar los cambios de")
+        .AskSaveWhy => ("Without saving, what you wrote is lost.", "Si no los guardas, lo que escribiste se pierde.")
+        .AskMoved => ("changed on disk", "cambió en el disco")
+        .MovedWhy => ("Something else wrote in this file since you opened it. Overwrite keeps your text, and Reload takes that of the file.", "Algo más escribió en este archivo desde que lo abriste. Sobrescribir deja tu texto, y Volver a leer toma el del archivo.")
+        .GoneWhy => ("The file is not there any more. Overwrite writes it again with your text.", "El archivo ya no está. Sobrescribir lo escribe otra vez con tu texto.")
+        .QuitUnsaved => ("Some files have changes that are not saved. Quitting loses them.", "Hay archivos con cambios sin guardar. Al salir se pierden.")
         .NotSaved => ("It was not saved", "No se guardó")
         .NoneRead => ("There was nothing to add in it", "No había nada que agregar ahí")
         .FindField => ("Search", "Buscar")

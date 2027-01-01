@@ -66,11 +66,43 @@ test "grouping puts files in a new folder, and undo takes the folder away only w
     }
 }
 
+test "copying and creating never write over a file, and leave nothing half done" {
+    provide { std.sys.Host, Mover } {
+        let t = std.r#test.TempDir.with_prefix("strays")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let a = std.path.join(root, "in/a.txt")
+        let to = std.path.join(root, "to")
+        put(a)?
+        put(std.path.join(root, "in/deep/b.txt"))?
+        std.sys.Fs.make_dir_all(to)?
+        std.sys.write_text(std.path.join(to, "a.txt"), "older")?
+        let done = run_errand(.Copy { paths: [a.clone(), std.path.join(root, "in"), std.path.join(root, "none")], to: to.clone() })
+        assert done.deed == .Copied && done.failed == 1
+        assert [x.to.clone() for x in done.trips] == [std.path.join(to, "a 2.txt"), std.path.join(to, "in")]
+        assert std.sys.Fs.read_text(std.path.join(to, "a.txt"))? == "older" && std.sys.Fs.exists(a)?
+        assert std.sys.Fs.exists(std.path.join(to, "in/deep/b.txt"))?
+        // Nothing half copied lies around.
+        assert std.sys.Fs.list(to)?.len() == 3
+        assert run_errand(.Copy { paths: [root.clone()], to: to.clone() }).failed == 1
+        // In its own folder it gets a number.
+        assert run_errand(.Copy { paths: [a.clone()], to: std.path.join(root, "in") }).trips[0].to == std.path.join(root, "in/a 2.txt")
+        let new = run_errand(.NewFile { dir: to.clone(), name: "a.txt" })
+        assert new.deed == .Created && new.made == std.path.join(to, "a 3.txt") && std.sys.Fs.read_text(new.made)? == ""
+        assert run_errand(.NewFile { dir: std.path.join(root, "nowhere"), name: "x" }).failed == 1
+        // The Trash is a real one, so only what is not there is tried.
+        let back = run_errand(.Undo { trips: [], made: "", extra: [std.path.join(root, "none")] })
+        assert back.deed == .Undone && back.failed == 1 && back.trips.is_empty() && back.binned.is_empty()
+        assert std.sys.Fs.read_text(std.path.join(to, "a.txt"))? == "older"
+    }
+}
+
 test "what people type becomes a name the disk takes" {
     assert folder_name("  Beach  ") == "Beach"
     assert folder_name("2026/12") == "2026:12"
     assert folder_name("a:b") == "a-b"
     assert folder_name("..") == "" && folder_name(". hidden") == "hidden" && folder_name("  ") == ""
+    assert dotted_name(" .env ") == ".env" && dotted_name("..") == "" && dotted_name(".") == "" && dotted_name("a/b") == "a:b"
 }
 
 test "whole folders go for good only from inside the Trash, and a link never takes what it points to" {

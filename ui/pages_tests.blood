@@ -28,7 +28,7 @@ priv fn agrees(mut s: State, id: str, yes: bool) {
 /// A click on a file, the plugin that takes it, and its page.
 priv fn in_code(mut s: State, name: str) {
     let path = "$DEMO/$name"
-    s.open_file(path, 0, false)
+    s.open_file(path, 0, .Pressed)
     if s.asked_files.is_empty() { return }
     agrees(mut s, "code", true)
     assert calls_in(mut s, "code", "page.open", "{\"id\":\"$path\",\"title\":\"$name\",\"path\":\"$path\"}").contains("\"result\":null")
@@ -46,14 +46,14 @@ test "the plugin with the highest priority opens a file, and people's click show
     let who = s.openers("$DEMO/a.ts")
     assert who.len() == 3 && who[2] == "low" && !who.contains("none")
     // The first says no, so the next is asked, and at last Preview has it.
-    s.open_file("$DEMO/a.ts", 0, false)
+    s.open_file("$DEMO/a.ts", 0, .Pressed)
     for id in who { assert s.asked_files.len() == 1 && s.asked_files[0].plugin == id && !s.previews(); agrees(mut s, id, false) }
     assert s.asked_files.is_empty() && s.previews() && s.read == "$DEMO/a.ts"
 }
 
 test "one that says nothing is passed over, and one that is late changes nothing" {
     let s = studio()
-    s.open_file("$DEMO/a.ts", 0, false)
+    s.open_file("$DEMO/a.ts", 0, .Pressed)
     let no = s.asked_no
     let _ = s.tend_pane(s.pane.now + 100_000_000)
     assert !s.previews() && s.asked_files.len() == 1
@@ -86,17 +86,78 @@ test "a click on an open file goes to its tab, and the arrow keys use one tab fo
     in_code(mut s, "a.ts")
     in_code(mut s, "b.ts")
     let first = s.pages[0].no
-    s.open_file("$DEMO/a.ts", 7, false)
+    s.open_file("$DEMO/a.ts", 7, .Pressed)
     assert s.asked_files.is_empty() && s.pages.len() == 2 && s.front(.Right) == .Some(.Page { no: first }) && s.pages[0].line == 7
     for n in ["c.ts", "d.ts", "e.ts"] {
-        s.open_file("$DEMO/$n", 0, true)
+        s.open_file("$DEMO/$n", 0, .Passing)
         agrees(mut s, "code", true)
         let _ = calls_in(mut s, "code", "page.open", "{\"id\":\"$DEMO/$n\",\"path\":\"$DEMO/$n\",\"glance\":true}")
     }
     assert s.pages.len() == 3 && s.pages[2].id == "$DEMO/e.ts" && s.pages[2].glance
-    // A click on it makes it stay.
-    s.open_file("$DEMO/e.ts", 0, false)
-    assert !s.pages[2].glance
+    // After a click Escape leaves it, and the next file still takes its place.
+    assert s.passing() == .Some(s.pages[2].no)
+    s.open_file("$DEMO/e.ts", 0, .Pressed)
+    assert s.passing().is_none() && s.pages[2].glance
+}
+
+/// What a plugin is told and says back for a click: whether the page may be replaced is for Strays to say.
+priv fn clicked(mut s: State, name: str, how: Opening) {
+    let path = "$DEMO/$name"
+    s.open_file(path, 0, how)
+    if s.asked_files.is_empty() { return }
+    agrees(mut s, "code", true)
+    let _ = calls_in(mut s, "code", "page.open", "{\"id\":\"$path\",\"title\":\"$name\",\"path\":\"$path\",\"glance\":${how != .Kept}}")
+}
+
+test "a click takes the place of the open file, unless its tab was pressed twice, and Shift opens another" {
+    let s = studio()
+    clicked(mut s, "a.ts", .Pressed)
+    clicked(mut s, "b.ts", .Pressed)
+    assert [p.title.clone() for p in s.pages] == ["b.ts"] && s.only_passing(.Page { no: s.pages[0].no })
+    send(mut s, .KeepTab { tab: .Page { no: s.pages[0].no } })
+    clicked(mut s, "c.ts", .Pressed)
+    clicked(mut s, "d.ts", .Pressed)
+    assert [p.title.clone() for p in s.pages] == ["b.ts", "d.ts"]
+    clicked(mut s, "e.ts", .Kept)
+    clicked(mut s, "f.ts", .Pressed)
+    assert [p.title.clone() for p in s.pages] == ["b.ts", "f.ts", "e.ts"]
+    // One that is open only comes to the front, and with Shift it stays from then on.
+    clicked(mut s, "b.ts", .Pressed)
+    clicked(mut s, "f.ts", .Kept)
+    clicked(mut s, "g.ts", .Pressed)
+    assert [p.title.clone() for p in s.pages] == ["b.ts", "f.ts", "e.ts", "g.ts"]
+}
+
+test "two presses on its tab keep it, and Shift on a file in the project opens a tab of its own" {
+    let s = studio()
+    clicked(mut s, "a.ts", .Pressed)
+    at_rest(mut s)
+    let r = rig(s)
+    let at = s.lay().at(.Right)
+    let to = tab_rect(at, s.tab_row(.Right, at)[0])
+    press_twice(mut r, mut s, to.x + 20.0, to.y + 13.0)
+    assert !s.pages[0].glance && s.panels.held.is_none()
+    assert s.in_tree()
+    s.grow(DEMO.clone(), [Branch { dir: DEMO.clone(), twigs: [Twig { path: "$DEMO/$n", folder: false, faint: false, kind: .Other, size: 5, modified: 1 } for n in ["a.ts", "b.ts", "c.ts"]] }])
+    let i: u64 = 0
+    while s.shown.len() > i && !s.path_at(i).ends_with("c.ts") { i += 1 }
+    send(mut s, .Press { at: i, extend: true, toggle: false, again: false })
+    send(mut s, .Release { at: i })
+    assert !s.selecting && s.asked_files.len() == 1 && s.asked_files[0].how is .Kept && s.asked_files[0].path == "$DEMO/c.ts"
+    send(mut s, .Press { at: i, extend: false, toggle: true, again: false })
+    assert s.selecting
+}
+
+test "a page with rows says when a file opens in a tab of its own" {
+    let s = studio()
+    send(mut s, .RunPlugin { id: "source", dir: "" })
+    let _ = calls_in(mut s, "source", "page.open", "{\"id\":\"changes\",\"title\":\"Source\"}")
+    let _ = calls_in(mut s, "source", "page.set", "{\"id\":\"changes\",\"tree\":{\"rows\":[{\"id\":\"r\",\"title\":\"a.ts\",\"path\":\"$DEMO/a.ts\"}]}}")
+    for (apart, how) in [(true, Opening.Kept), (false, .Pressed)] {
+        send(mut s, .PressRow { no: s.pages[0].no, row: "r", apart })
+        assert calls_in(mut s, "source", "files.open", "{\"path\":\"$DEMO/a.ts\"}").contains("\"result\":null")
+        assert s.asked_files.len() == 1 && s.asked_files[0].how == how
+    }
 }
 
 test "pages belong to their project" {
@@ -152,7 +213,7 @@ test "going into a project and out of it glides, and what lies on the panels is 
 test "the file before stays until the next one is read, but not for long" {
     let s = studio()
     let path = "$DEMO/a.ts"
-    s.open_file(path, 0, false)
+    s.open_file(path, 0, .Pressed)
     agrees(mut s, "code", true)
     let _ = calls_in(mut s, "code", "page.open", "{\"id\":\"$path\",\"path\":\"$path\"}")
     assert s.is_awaited(0)
@@ -308,7 +369,7 @@ test "Markdown opens as code, and a button shows it formatted until a line is as
     assert s.is_formatted(0) && rig(s).scene.rect_of(head.child("changes")).is_none()
     // It stays so when the file changes.
     assert calls_in(mut s, "code", "page.set", set).contains("null") && s.is_formatted(0)
-    s.open_file(path, 2, false)
+    s.open_file(path, 2, .Pressed)
     assert !s.is_formatted(0) && s.pages[0].line == 2
 }
 

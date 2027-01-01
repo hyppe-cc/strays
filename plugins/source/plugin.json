@@ -11,6 +11,11 @@
     { "id": "panel", "title": "Where it shows", "es": "Dónde se ve", "choices": [
       { "id": "files", "title": "With the files", "es": "Con los archivos" },
       { "id": "right", "title": "In a panel", "es": "En un panel" }
+    ] },
+    { "id": "group", "title": "Groups of files", "es": "Grupos de archivos", "choices": [
+      { "id": "kind", "title": "By kind", "es": "Por tipo" },
+      { "id": "folder", "title": "By folder", "es": "Por carpeta" },
+      { "id": "none", "title": "None", "es": "Ninguno" }
     ] }
   ],
   "may": ["pages", "open", "changes.write"],

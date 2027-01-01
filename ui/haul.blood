@@ -1,4 +1,4 @@
-/// Folders that are moved or thrown away as a whole, and what is dropped on the sidebar.
+/// Folders that are moved or thrown away as a whole, and what is dropped on the window.
 namespace strays
 
 /// A folder of the sidebar that went to the Trash, and the space it was in: undo puts it back there.
@@ -45,8 +45,8 @@ fn State.trays(s: State) -> Vec<u64> {
 
 /// What was dropped on the sidebar: on the row number `row` of those that take files, then the Trash, then the groups
 /// without a folder, then anywhere else. The last two only take folders, and keep them in the sidebar.
-fn State.dropped(mut s: State, row: u64, move paths: Vec<str>, dirs: bool, mut cmds: ui.Cmds<Msg>) {
-    if s.drop_folder(row) is .Some(to) { on(mut s, .Into { paths, to }, mut cmds); return }
+fn State.dropped(mut s: State, row: u64, move paths: Vec<str>, dirs: bool, copy: bool, mut cmds: ui.Cmds<Msg>) {
+    if s.drop_folder(row) is .Some(to) { on(mut s, if copy { .CopyInto { paths, to } } else { .Into { paths, to } }, mut cmds); return }
     let takes = if s.in_trash() { 0 } else { [r.y for r in s.side() if r.takes].len() }
     if row <= takes { on(mut s, .Discard { paths, dirs }, mut cmds); return }
     if !dirs { return }
@@ -55,6 +55,94 @@ fn State.dropped(mut s: State, row: u64, move paths: Vec<str>, dirs: bool, mut c
     let id: u64 = if at < trays.len() { s.groups[trays[at]].id } else { 0 }
     for p in paths { s.keep_folder(p, id) }
     side_to(mut s, s.side_scroll)
+}
+
+/// A place beside the sidebar that takes files: where it is, what lights up, and the folder they go to.
+@derive(Eq) pub struct DropPlace {
+    pub at: ui.Rect
+    pub lit: ui.Rect
+    pub to: str
+    /// Only a line around it lights up: filled it would hide what it holds.
+    pub line: bool = false
+    /// It takes nothing of Strays itself: what lies among the files would not go anywhere from there.
+    pub out: bool = false
+    /// What was dropped opens there.
+    pub opens: bool = false
+}
+
+/// All of them, as they are now. Where two lie over each other the first one counts.
+pub fn State.drop_places(s: State) -> Vec<DropPlace> {
+    let out: Vec<DropPlace> = []
+    if s.viewing || s.alone || s.in_trash() || s.drafting() { return out }
+    let lay = s.lay()
+    let g = s.grid()
+    let left = std.num.max<f32>(lay.main.x, s.cover())
+    let here = ui.Rect { x: left, y: g.top - g.head, w: std.num.max<f32>(lay.main.x + lay.main.w - left, 0.0), h: g.view_h + g.head }
+    if s.viewed().is_none() && here.w > 0.0 {
+        if s.in_tree() {
+            let (first, end) = g.visible(s.scroll)
+            for i in first..std.num.min<u64>(end, s.tree.rows.len()) {
+                let .Some((to, from, past)) = s.tree_block(i) else { continue }
+                let y = here.y - s.scroll
+                let at = inside(ui.Rect { x: g.left, y: y + i.to_f32() * TREE_ROW, w: g.tile, h: TREE_ROW }, here)
+                out.push(DropPlace { at, lit: inside(ui.Rect { x: g.left, y: y + from.to_f32() * TREE_ROW, w: g.tile, h: (past - from).to_f32() * TREE_ROW }, here), to })
+            }
+        } else {
+            for i in 0..s.subs.len() {
+                let (col, row) = ((i % g.fold_cols).to_f32(), (i / g.fold_cols).to_f32())
+                let at = inside(ui.Rect { x: g.left + col * (g.fold_w + GAP), y: here.y + row * g.fold_step() - s.scroll, w: g.fold_w, h: g.fold_h }, here)
+                if at.h > 0.0 { out.push(DropPlace { at, lit: at, to: s.subs[i].path.clone() }) }
+            }
+        }
+        // All files are no folder.
+        if s.query.folder.starts_with("/") { out.push(DropPlace { at: here, lit: here, to: s.query.folder.clone(), line: true, out: true }) }
+    }
+    for side in [Side.Right, Side.Bottom] {
+        let at = s.page_in(side)
+        if at.w <= 0.0 || at.h <= 0.0 { continue }
+        let to: str = match s.front(side) {
+            .Some(.Page { no }) => if s.page_no(no) is .Some(i) { if s.pages[i].path.is_empty() { "" } else { std.path.parent(s.pages[i].path) ?? "" } } else { "" }
+            .Some(.Preview) => if s.project().is_empty() { "" } else { std.path.parent(s.read) ?? "" }
+            .Some(.Run { .. }) => ""
+            // It waits for a file.
+            .None => s.project()
+        }
+        if !to.is_empty() { out.push(DropPlace { at, lit: at, to, line: true, out: true, opens: true }) }
+    }
+    out
+}
+/// The folder that a row of the tree stands for, itself or the one it lies in, and its rows. None right in the folder on screen.
+priv fn State.tree_block(s: State, i: u64) -> Option<(str, u64, u64)> {
+    let rows = s.tree.rows
+    let from = i
+    if rows[i].folder.is_none() {
+        if rows[i].depth == 0 { return .None }
+        while from > 0 && !(rows[from].folder.is_some() && rows[from].depth < rows[i].depth) { from -= 1 }
+    }
+    let .Some(f) = rows[from].folder else { return .None }
+    let past = from + 1
+    while past < rows.len() && rows[past].depth > rows[from].depth { past += 1 }
+    .Some((s.subs[f].path.clone(), from, past))
+}
+/// The part of a rectangle that lies in another.
+priv fn inside(r: ui.Rect, of: ui.Rect) -> ui.Rect {
+    let (x, y) = (std.num.max<f32>(r.x, of.x), std.num.max<f32>(r.y, of.y))
+    ui.Rect { x, y, w: std.num.max<f32>(std.num.min<f32>(r.x + r.w, of.x + of.w) - x, 0.0), h: std.num.max<f32>(std.num.min<f32>(r.y + r.h, of.y + of.h) - y, 0.0) }
+}
+
+/// What was dropped on one of them.
+fn State.dropped_in(mut s: State, to: str, move paths: Vec<str>, copy: bool, opens: bool, mut cmds: ui.Cmds<Msg>) {
+    // Folders do not open as a file.
+    s.opens_in = if opens { to.clone() } else { "" }
+    on(mut s, if copy { .CopyInto { paths, to: to.clone() } } else { .Into { paths, to: to.clone() } }, mut cmds)
+}
+/// It is where it belongs, so it opens if it was dropped on a file that is open, and its folder unfolds.
+fn State.open_dropped(mut s: State, o: Outcome) {
+    if !(o.deed is .Moved | .Copied) || o.trips.is_empty() { return }
+    let to = o.trips[0].to.clone()
+    let wanted = !s.opens_in.is_empty() && (std.path.parent(to) ?? "") == s.opens_in
+    s.opens_in = ""
+    if wanted && s.unfold_to(to) { s.open_file(to, 0, .Kept) }
 }
 
 /// Pins a folder without going to it, in a group or on its own with 0. One that is there already only changes its group.

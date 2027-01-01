@@ -93,7 +93,7 @@ fn State.form_scrolled(mut s: State, no: u64, dy: f32) -> bool {
 fn State.open_form(mut s: State, no: u64, row: str) {
     let .Some(i) = s.page_no(no) else { return }
     // Whoever types here does not only pass by.
-    s.pages[i].glance = false
+    s.pages[i].keep()
     let line = FieldLine {}
     if row.is_empty() { if s.pages[i].fields.add.is_empty() { return } } else {
         let found = false

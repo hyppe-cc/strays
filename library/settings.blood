@@ -14,8 +14,9 @@ pub struct SavedFolder {
     /// The group it is in. `rows` says it since version 3, but an older Strays that opens this file knows only this one, and
     /// `tops`: without them it took every folder out of its group, and saved that.
     pub group: u64 = 0
-    /// Unfolded in the sidebar.
+    /// Unfolded in the sidebar, and the folders inside it that are.
     pub open: bool = false
+    pub wide: Vec<str> = []
 }
 
 @derive(std.Json)
@@ -76,12 +77,14 @@ pub struct Settings {
     pub switched: Vec<Switched> = []
     pub order: Vec<str> = []
     pub chosen: Vec<Chosen> = []
+    /// What the row Actions does by itself, see `actions.blood`.
+    pub action: str = ""
     /// The sidebar comes from the edge of the window, see `sidebar.blood`.
     pub floats: bool = false
 }
 
 priv fn save_folders(folders: Vec<Folder>, rows: Vec<Placed>) -> Vec<SavedFolder> {
-    [SavedFolder { group: group_at(rows, f.path), path: f.path.clone(), pinned: f.pinned, hide: f.hide, ask: f.ask, live: f.live, then: f.then, then_to: f.then_to.clone(), temp: f.temp, open: f.open } for f in folders]
+    [SavedFolder { group: group_at(rows, f.path), path: f.path.clone(), pinned: f.pinned, hide: f.hide, ask: f.ask, live: f.live, then: f.then, then_to: f.then_to.clone(), temp: f.temp, open: f.open, wide: [w.path.clone() for w in f.wide if w.open] } for f in folders]
 }
 priv fn save_groups(groups: Vec<SideGroup>) -> Vec<SavedGroup> {
     [SavedGroup { id: g.id, name: g.name.clone(), shut: g.shut, path: g.path.clone(), emoji: g.emoji.clone(), low: g.low } for g in groups]
@@ -127,7 +130,7 @@ pub fn encode_settings(s: State) -> str {
         pane: s.panels.bottom.to_u64(), right: s.panels.right.to_u64(), large: s.panels.large.to_u64(), wide: s.panels.wide, tabs: [o.clone() for o in s.panels.order if !o.contains("/") || o == PREVIEW]
         homes: [SavedHome { id: id.clone(), right: s.panels.homes.lookup(id) == .Some(.Right) } for id in s.panels.homes.keys_view()]
         pins: [SavedPin { id: p.id, plugin: p.plugin.clone(), dir: p.dir.clone(), space: p.space, own: p.own.clone(), title: p.title.clone(), icon: p.icon.clone() } for p in s.run_pins]
-        yeses: s.roster.yeses.clone(), switched: s.roster.switched.clone(), order: s.roster.order.clone(), chosen: s.roster.chosen.clone(), floats: s.sidebar.floats
+        yeses: s.roster.yeses.clone(), switched: s.roster.switched.clone(), order: s.roster.order.clone(), chosen: s.roster.chosen.clone(), floats: s.sidebar.floats, action: s.action.clone()
         folders: save_folders(if first { s.folders.clone() } else { s.spaces[0].folders.clone() }, rows)
         groups: save_groups(if first { s.groups.clone() } else { s.spaces[0].groups.clone() })
         rows: save_rows(rows), tops: save_tops(rows)
@@ -152,6 +155,7 @@ pub fn restore_settings(text: str, mut st: State) -> bool {
     st.roster.order = saved.order.clone()
     st.roster.chosen = saved.chosen.clone()
     st.sidebar.floats = saved.floats
+    st.action = saved.action.clone()
     for h in saved.homes { st.panels.homes.insert(h.id.clone(), if h.right { .Right } else { .Bottom }) }
     for p in saved.pins { st.run_pins.push(RunPin { id: p.id, plugin: p.plugin.clone(), dir: p.dir.clone(), space: p.space, own: p.own.clone(), title: p.title.clone(), icon: p.icon.clone() }) }
     let grouped = !saved.groups.is_empty()
@@ -172,6 +176,7 @@ pub fn restore_settings(text: str, mut st: State) -> bool {
             f.then = s.then
             f.then_to = s.then_to.clone()
             f.open = s.open
+            f.wide = [Wide { path: w.clone() } for w in s.wide]
         }
     }
     let all: Vec<Folder> = []
@@ -192,7 +197,7 @@ priv fn read_spaces(mut st: State, saved: Settings) {
             media: if i == 0 && saved.version < 2 { true } else { saved.spaces[i].media } }
         if i > 0 {
             for f in saved.spaces[i].folders {
-                p.folders.push(Folder { pinned: !f.temp, temp: f.temp, hide: f.hide, ask: f.ask, live: f.live, then: f.then, then_to: f.then_to.clone(), open: f.open, ..own_folder(f.path) })
+                p.folders.push(Folder { pinned: !f.temp, temp: f.temp, hide: f.hide, ask: f.ask, live: f.live, then: f.then, then_to: f.then_to.clone(), open: f.open, wide: [Wide { path: w.clone() } for w in f.wide], ..own_folder(f.path) })
                 // The folders of the system have names and icons of their own.
                 let last = p.folders.len() - 1
                 for g in st.folders { if g.path == f.path { p.folders[last].name = g.name.clone(); p.folders[last].icon = g.icon.clone() } }

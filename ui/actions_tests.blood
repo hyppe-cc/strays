@@ -1,0 +1,130 @@
+namespace strays
+
+priv const HELPER: str = "{\"name\":\"Helper\",\"program\":\"go\",\"may\":[\"actions\"],\"actions\":[{\"id\":\"stub\",\"title\":\"Make a Stub…\",\"es\":\"Crear un esbozo…\",\"icon\":\"hammer\",\"for\":\"menu\"}]}"
+
+/// A project on screen, with terminals and a plugin that adds an action.
+priv fn counter() -> State {
+    let s = bench()
+    s.set_plugins(with_ours(["helper", HELPER.clone()]))
+    send(mut s, .Go { folder: DEMO.clone() })
+    s.pane.now = 100_000_000_000
+    s
+}
+priv fn action(s: State, id: str) -> Option<Action> { for a in s.actions() { if a.id == id { return .Some(a.clone()) } }; .None }
+priv fn can_do(s: State, id: str) -> bool { if action(s, id) is .Some(a) { a.can } else { false } }
+
+test "the row Actions opens its menu until something is pinned, and then does that" {
+    let s = counter()
+    assert [a.id.clone() for a in s.actions()] == ["open-folder", "terminal", "claude", "new-file", "new-folder", "helper/stub"]
+    send(mut s, .PressActions)
+    assert s.todo.pop()? is .ActionsMenu
+    send(mut s, .PinAction { id: "terminal" })
+    assert (s.pinned_action() ?? s.actions()[0].clone()).label == "Terminal"
+    send(mut s, .PressActions)
+    send(mut s, .PressActions)
+    // A new one each time.
+    assert s.sessions.len() == 2 && s.sessions[1].plugin.id == "terminal"
+    // Where there is no folder it cannot run, so the menu opens.
+    send(mut s, .Go { folder: "" })
+    assert !can_do(s, "terminal") && can_do(s, "open-folder")
+    s.todo.clear()
+    send(mut s, .PressActions)
+    assert s.sessions.len() == 2 && s.todo.pop()? is .ActionsMenu
+    // It is kept.
+    let again = bench()
+    assert restore_settings(encode_settings(s), mut again) && again.action == "terminal"
+    // Once its plugin is gone, the row is as it was.
+    s.set_plugins([])
+    assert s.pinned_action().is_none()
+    send(mut s, .PressActions)
+    assert s.todo.pop()? is .ActionsMenu
+}
+
+test "the menu checks what is pinned, and greys what cannot be done" {
+    let s = counter()
+    send(mut s, .PinAction { id: "helper/stub" })
+    let texts = [m.text.clone() for m in actions_menu(s)]
+    assert texts.contains(".New Terminal") && texts.contains(".Make a Stub…") && texts.contains("+Make a Stub") && texts.contains(".None")
+    send(mut s, .Go { folder: "" })
+    assert [m.text.clone() for m in actions_menu(s)].contains("!New Terminal")
+    s.lang = .Es
+    assert [m.text.clone() for m in actions_menu(s)].contains(".Crear un esbozo…")
+}
+
+test "the plus of the row opens the menu, whatever is pinned" {
+    let s = counter()
+    send(mut s, .PinAction { id: "new-file" })
+    let r = rig(s)
+    let b = s.actions_spot()
+    s.todo.clear()
+    click(mut r, mut s, b.x + b.w / 2.0, b.y + b.h / 2.0)
+    assert s.todo.len() == 1 && s.todo[0] is .ActionsMenu
+    s.todo.clear()
+    click(mut r, mut s, 60.0, b.y + b.h / 2.0)
+    assert s.todo.len() == 1 && s.todo[0] is .NameFile { .. }
+}
+
+test "a plugin adds actions, hears when one is pressed, and can ask for ours" {
+    let s = counter()
+    send(mut s, .PressAction { plugin: "helper", id: "stub" })
+    let at = s.link_of("helper") ?? 99
+    let told = mail(mut s, at)
+    assert told.contains("action.pressed") && told.contains("\"id\":\"stub\"") && told.contains(DEMO) && told.contains("\"pid\":0")
+    // While it runs it says what there is.
+    assert calls_in(mut s, "helper", "actions.set", "{\"items\":[{\"id\":\"a\",\"title\":\"One\",\"on\":true},{\"id\":\"b\",\"title\":\"Two\",\"off\":true}]}").contains("null")
+    assert action(s, "helper/stub").is_none() && !can_do(s, "helper/b") && (action(s, "helper/a") ?? s.actions()[0].clone()).on
+    for bad in ["{\"items\":[{\"id\":\"\",\"title\":\"x\"}]}", "{\"items\":[{\"id\":\"a\",\"title\":\" \"}]}", "{\"items\":[{\"id\":\"a\",\"title\":\"x\"},{\"id\":\"a\",\"title\":\"y\"}]}"] { assert calls_in(mut s, "helper", "actions.set", bad).contains("error") }
+    assert action(s, "helper/a").is_some()
+    // One of ours, once after people did something.
+    send(mut s, .PressAction { plugin: "helper", id: "a" })
+    assert calls_in(mut s, "helper", "action.run", "{\"id\":\"helper/a\"}").contains("no action")
+    assert calls_in(mut s, "helper", "action.run", "{\"id\":\"terminal\"}").contains("null") && s.sessions.len() == 1
+    assert calls_in(mut s, "helper", "action.run", "{\"id\":\"terminal\"}").contains("nobody did") && s.sessions.len() == 1
+    // What its file says is back once it stopped.
+    s.link_fell(s.links[at].no)
+    assert action(s, "helper/a").is_none() && action(s, "helper/stub").is_some()
+}
+
+test "without actions in its may a plugin adds none" {
+    let s = counter()
+    s.set_plugins(["sly", HELPER.replace("\"may\":[\"actions\"],", ""), "shy", "{\"program\":\"shy\"}"])
+    assert s.plugin("sly").is_none() && s.plugin("shy").is_some()
+    assert calls_in(mut s, "shy", "actions.set", "{\"items\":[]}").contains("actions")
+    assert rights_of(read_one(HELPER, "helper") ?? Plugin { id: "", name: "", icon: "" }) == ["actions"]
+}
+
+test "a new file goes beside the cursor, opens in a tab that stays, and undo takes it back" {
+    let s = studio()
+    s.todo.clear()
+    send(mut s, .NewFile)
+    match s.todo.pop()? { .NameFile { dir } => { assert dir == DEMO }, _ => { assert false } }
+    send(mut s, .NewIn { dir: "$DEMO/src", file: true })
+    match s.todo.pop()? { .NameFile { dir } => { assert dir == "$DEMO/src" }, _ => { assert false } }
+    s.finished(Outcome { deed: .Created, made: "$DEMO/src/new.ts" })
+    assert s.tree.unfolded.contains("$DEMO/src") && s.toast.undo && s.toast.text == "new.ts created"
+    assert s.asked_files.len() == 1 && s.asked_files[0].path == "$DEMO/src/new.ts" && s.asked_files[0].how == .Kept
+    s.todo.clear()
+    send(mut s, .Undo)
+    match s.todo.pop()? { .Run { errand, .. } => match errand { .Undo { extra, trips, .. } => { assert extra == ["$DEMO/src/new.ts"] && trips.is_empty() }, _ => { assert false } }, _ => { assert false } }
+    s.finished(Outcome { deed: .Undone, binned: [Trip { from: "$DEMO/src/new.ts", to: "/u/.Trash/new.ts" }] })
+    assert s.toast.text == "new.ts → Trash" && s.undo.is_empty()
+    s.finished(Outcome { deed: .Created, failed: 1 })
+    assert !s.toast.undo && s.undo.is_empty()
+}
+
+test "a new folder of a project shows in its tree, not in the sidebar" {
+    let s = studio()
+    let n = s.folders.len()
+    s.finished(Outcome { deed: .Grouped, made: "$DEMO/src/deep" })
+    assert s.folders.len() == n && s.tree.unfolded.contains("$DEMO/src")
+    send(mut s, .Go { folder: PLAIN.clone() })
+    s.finished(Outcome { deed: .Grouped, made: "$PLAIN/new" })
+    assert s.folders.len() == n + 1
+}
+
+test "what was copied can be taken back, and the files it came from stay" {
+    let s = studio()
+    s.finished(Outcome { deed: .Copied, trips: [Trip { from: "/u/Desktop/a.ts", to: "$DEMO/a 2.ts" }] })
+    assert s.toast.text == "a.ts copied to demo" && s.toast.undo
+    assert s.undo.len() == 1 && s.undo[0].trips.is_empty() && s.undo[0].extra == ["$DEMO/a 2.ts"]
+}

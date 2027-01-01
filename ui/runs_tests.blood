@@ -1,5 +1,8 @@
 namespace strays
 
+/// With what it is, which on screen only the icon says.
+fn RunRow.full(r: RunRow) -> str { if r.name == r.kind || !r.own.is_empty() { r.name.clone() } else { "${r.kind} · ${r.name}" } }
+
 /// Three folders and two spaces, with the plugins of Strays.
 priv fn run_yard() -> State {
     let s = State.new([Folder { path: "/u/Work", name: "Work", icon: "folder" }], .En)
@@ -204,6 +207,8 @@ test "Clear closes folders and no terminal, and a space that goes leaves them ru
 test "files cannot be dropped on them, and what lies below still takes them" {
     let s = run_yard()
     send(mut s, .Peek { path: "/u/Work/strays" })
+    // Where the terminal opens, so the same folders are in sight before and after.
+    send(mut s, .Go { folder: "/u/Work/shop" })
     let n: u64 = 0
     for r in s.side() { if r.takes { n += 1 } }
     let last = s.drop_folder(n - 1)

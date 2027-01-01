@@ -1,0 +1,127 @@
+namespace strays
+
+priv const ONE: str = "$DEMO/one.ts"
+/// A file open in the code view that people can write in.
+priv fn desk_with() -> State {
+    let s = studio()
+    in_code(mut s, "one.ts")
+    assert code_says(mut s, "a\\n", "s1")
+    s.pages[0].glance = true
+    s
+}
+/// What the plugin says is in the file.
+priv fn code_says(mut s: State, text: str, stamp: str) -> bool { calls_in(mut s, "code", "page.set", "{\"id\":\"$ONE\",\"code\":{\"text\":\"$text\",\"edits\":true,\"stamp\":\"$stamp\"}}").contains("\"result\":null") }
+priv fn types(mut s: State, text: str) { s.typed_in(s.pages[0].no, s.pages[0].typed.seen + 1, text.clone()) }
+priv fn code_heard(mut s: State) -> str { let at = s.wake_plugin("code") ?? return "gone"; mail(mut s, at) }
+priv fn code_answers(mut s: State, raw: str) { let at = s.wake_plugin("code") ?? return; let _ = api_says(mut s, at, "{\"jsonrpc\":\"2.0\",\"id\":${s.pages[0].typed.asked},\"result\":$raw}") }
+/// Which question waits for people.
+priv fn question(mut s: State) -> str {
+    let out = ""
+    for t in s.todo { if t is .AskSave { .. } { out = "save" }; if t is .AskMoved { .. } { out = "moved" } }
+    s.todo.clear()
+    out
+}
+
+test "what is typed is not saved yet, keeps its tab, and goes to the plugin once nobody types" {
+    let s = desk_with()
+    assert !s.pages[0].unsaved() && s.pages[0].glance && s.pages[0].code.edits
+    let _ = code_heard(mut s)
+    let rev = s.pages[0].rev
+    types(mut s, "ab\n")
+    types(mut s, "abc\n")
+    // macOS has the text already: it is not given back to it.
+    assert s.pages[0].unsaved() && !s.pages[0].glance && s.pages[0].rev == rev && s.unsaved() == 1
+    let _ = s.tend_pane(s.pane.now + 50_000_000)
+    assert !code_heard(mut s).contains("page.edited")
+    let _ = s.tend_pane(s.pane.now + 200_000_000)
+    let told = code_heard(mut s)
+    assert told.contains("page.edited") && told.contains("\"text\":\"abc\\n\"") && told.split("page.edited").len() == 2
+    let _ = s.tend_pane(s.pane.now + 200_000_000)
+    assert !code_heard(mut s).contains("page.edited")
+    // Back to how it was, nothing has to be saved.
+    types(mut s, "a\n")
+    assert !s.pages[0].unsaved()
+}
+
+test "colours for an older text change nothing, and those for this one do" {
+    let s = desk_with()
+    types(mut s, "ab\n")
+    let old = s.pages[0].typed.rev
+    types(mut s, "abc\n")
+    assert calls_in(mut s, "code", "page.set", "{\"id\":\"$ONE\",\"rev\":$old,\"code\":{\"colors\":[2,1],\"edits\":true}}").contains("null")
+    assert s.pages[0].code.text == "abc\n" && s.pages[0].code.colors.is_empty()
+    assert calls_in(mut s, "code", "page.set", "{\"id\":\"$ONE\",\"rev\":${old + 1},\"code\":{\"colors\":[3,1],\"edits\":true}}").contains("null")
+    assert s.pages[0].code.text == "abc\n" && s.pages[0].code.colors == [3u32, 1] && s.pages[0].unsaved() && s.pages[0].code.stamp == "s1"
+    // More than the text has is refused.
+    assert calls_in(mut s, "code", "page.set", "{\"id\":\"$ONE\",\"rev\":${old + 1},\"code\":{\"colors\":[9,1]}}").contains("do not fit")
+}
+
+test "Command-S asks the plugin once, and what was typed meanwhile is still not saved" {
+    let s = desk_with()
+    let _ = code_heard(mut s)
+    send(mut s, .SavePage { no: s.pages[0].no })
+    assert !code_heard(mut s).contains("page.save")
+    types(mut s, "b\n")
+    send(mut s, .SaveFront)
+    types(mut s, "bc\n")
+    let told = code_heard(mut s)
+    assert told.contains("page.save") && told.contains("\"text\":\"b\\n\",\"stamp\":\"s1\",\"over\":false")
+    code_answers(mut s, "{\"stamp\":\"s2\"}")
+    assert s.pages[0].unsaved() && s.pages[0].typed.base == "b\n" && s.pages[0].code.stamp == "s2" && s.pages[0].code.text == "bc\n"
+    // The file as it was saved comes in, and does not take what was typed since.
+    assert code_says(mut s, "b\\n", "s2") && s.pages[0].code.text == "bc\n" && s.pages[0].typed.disk.is_none()
+    send(mut s, .SaveFront)
+    code_answers(mut s, "{\"wrong\":\"No room\"}")
+    assert s.pages[0].unsaved() && s.toast.text.contains("No room") && s.pages[0].typed.asked == 0
+}
+
+test "a file that something else wrote in is asked about, and nothing typed goes by itself" {
+    let s = desk_with()
+    types(mut s, "mine\n")
+    assert code_says(mut s, "theirs\\n", "s9")
+    assert s.pages[0].code.text == "mine\n" && s.pages[0].typed.disk.is_some()
+    let _ = question(mut s)
+    send(mut s, .SaveFront)
+    assert question(mut s) == "moved" && !code_heard(mut s).contains("page.save")
+    assert s.moved_choices(0).len() == 3
+    send(mut s, .ChoosePage { no: s.pages[0].no, what: .Over })
+    assert code_heard(mut s).contains("\"over\":true")
+    // The plugin can also find it first.
+    code_answers(mut s, "{\"moved\":true}")
+    assert question(mut s) == "moved" && s.pages[0].unsaved()
+    send(mut s, .ChoosePage { no: s.pages[0].no, what: .Stay })
+    assert s.pages[0].unsaved()
+    send(mut s, .ChoosePage { no: s.pages[0].no, what: .Reload })
+    assert !s.pages[0].unsaved() && s.pages[0].code.text == "theirs\n" && s.pages[0].code.stamp == "s9"
+    // Without anything typed, the file as it is now just shows.
+    assert code_says(mut s, "later\\n", "s10") && s.pages[0].code.text == "later\n" && !s.pages[0].unsaved()
+}
+
+test "closing asks, and a page with something typed is never closed by anything else" {
+    let s = desk_with()
+    let no = s.pages[0].no
+    types(mut s, "b\n")
+    send(mut s, .ClosePage { no })
+    assert question(mut s) == "save" && s.pages.len() == 1
+    assert calls_in(mut s, "code", "page.close", "{\"id\":\"$ONE\"}").contains("not saved") && s.pages.len() == 1
+    // Others come and go, also more than there is room for.
+    for n in 0u64..PAGES_MOST + 3 { s.open_page("code", PageAsk { id: "$DEMO/f$n.ts", path: "$DEMO/f$n.ts" }) }
+    assert s.page_no(no).is_some() && s.pages.len() == PAGES_MOST
+    // Its program ends, and starts again to save it.
+    s.drop_pages("code")
+    assert s.pages.len() == 1 && s.pages[0].unsaved()
+    send(mut s, .ChoosePage { no, what: .Stay })
+    assert s.pages.len() == 1
+    send(mut s, .ChoosePage { no, what: .Save })
+    assert s.pages.len() == 1
+    code_answers(mut s, "{\"wrong\":\"No room\"}")
+    assert s.pages.len() == 1 && !s.pages[0].typed.closes
+    send(mut s, .ChoosePage { no, what: .Save })
+    code_answers(mut s, "{\"stamp\":\"s2\"}")
+    assert s.pages.is_empty()
+}
+
+test "text with something under it, or with lines that are gone, is only read" {
+    assert CodeSheet { edits: true, lines: [0, 1, 1, 2, 0, 2] }.can_edit() && !CodeSheet {}.can_edit()
+    assert !CodeSheet { edits: true, note: "…" }.can_edit() && !CodeSheet { edits: true, lines: [0, 1, 2] }.can_edit()
+}

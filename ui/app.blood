@@ -49,6 +49,10 @@ pub enum Task {
     MoveMenu { paths: Vec<str>, win: Win, x: f32, y: f32, w: f32 }
     /// Ask for the name of a new folder in `dir`, for these files or for none.
     NameFolder { paths: Vec<str>, dir: str }
+    /// Asks for the name of a new file in `dir`.
+    NameFile { dir: str }
+    /// The menu of the row Actions in the sidebar.
+    ActionsMenu
     /// Ask for the name and the emoji of a space: the one with this number, or a new one with 0.
     /// The menu of the `+` in the row of spaces, and the editor of a theme.
     NewMenu
@@ -66,6 +70,9 @@ pub enum Task {
     /// Something to do on a page of a plugin, see `compose.blood`; the menu beside its button; and what was copied, for its field.
     AskAct { no: u64, row: str, act: str, sends: bool, ask: Question }
     SendMenu { no: u64 }
+    /// A page that is not saved closes, and one whose file is another by now is saved, see `edits.blood`.
+    AskSave { no: u64 }
+    AskMoved { no: u64 }
     PasteDraft { no: u64 }
     /// Offer emoji beside the row this is for.
     PickIcon { what: IconOf }
@@ -169,6 +176,14 @@ pub enum Msg {
     /// Put the selection in a new folder.
     Group
     NewFolder
+    NewFile
+    /// A new file or folder in this folder.
+    NewIn { dir: str, file: bool }
+    /// The row Actions in the sidebar, the `+` on it, what it does by itself from now on, or nothing with "", and one that a plugin added.
+    PressActions
+    ActionsMenu
+    PinAction { id: str }
+    PressAction { plugin: str, id: str }
     MoveSome { x: f32, y: f32, w: f32 }
     /// Look at the file here, whatever it is.
     View
@@ -219,7 +234,10 @@ pub enum Msg {
     /// To the Trash. `dirs` says that there are folders among them, which always asks.
     Discard { paths: Vec<str>, dirs: bool = false }
     /// Files or folders dropped on the sidebar, see `State.dropped`.
-    Dropped { row: u64, paths: Vec<str>, dirs: bool }
+    Dropped { row: u64, paths: Vec<str>, dirs: bool, copy: bool = false }
+    /// The same on a folder among the files, or on an open file.
+    DroppedIn { to: str, paths: Vec<str>, copy: bool, opens: bool }
+    CopyInto { paths: Vec<str>, to: str }
     FinderTrash
     AllowTrash
     Guard { path: str, what: GuardKind }
@@ -235,6 +253,8 @@ pub enum Msg {
     OpenGroup { id: u64 }
     /// Shows the folders inside one of the sidebar, or hides them.
     FoldFolder { path: str }
+    /// The same for `path`, somewhere inside the folder `of` of the sidebar.
+    FoldStep { of: str, path: str }
     /// A new group, for a folder or for none. Its row comes with the name ready to type over.
     NewGroup { key: str }
     /// The name of a group is typed in its row. `pressed` when a double press asked for it, whose first press already did what it does.
@@ -330,7 +350,11 @@ pub enum Msg {
     CloseTab { no: u64 }
     /// The same for the page of a plugin. A press on a row in it, and on the switch for what changed.
     ClosePage { no: u64 }
-    PressRow { no: u64, row: str }
+    /// Writes what people typed in it into its file, or that of the page in front.
+    SavePage { no: u64 }
+    SaveFront
+    ChoosePage { no: u64, what: PageChoice }
+    PressRow { no: u64, row: str, apart: bool = false }
     /// What a plugin offers for a row, or with "" for its page, and the same after the question. `sends` goes with the text over the rows.
     ActRow { no: u64, row: str, act: str, sends: bool }
     DoAct { no: u64, row: str, act: str, sends: bool }
@@ -367,7 +391,10 @@ pub enum Msg {
     FloatSide { on: bool }
     NearSide { on: bool }
     /// A row with too many tabs goes on, and the menu with all of them.
-    SlideTabs { side: Side, by: i64 }
+    /// The wheel over a row of tabs, in points.
+    SlideTabs { side: Side, by: f32 }
+    /// It stays, and the next file opens in another tab.
+    KeepTab { tab: Tab }
     TabsMenu { side: Side, x: f32, y: f32, w: f32, h: f32 }
     MoveTab { tab: Tab, side: Side }
     PaneMenu { side: Side, x: f32, y: f32, w: f32, h: f32 }
@@ -411,13 +438,16 @@ pub struct Folder {
     pub live: bool = false
     pub then: Then = .Show
     pub then_to: str = ""
-    /// The folders right inside it, and whether the sidebar shows them.
-    pub steps: Vec<str> = []
+    /// The folders inside it as the sidebar can show them, see `find_steps`, and whether it is unfolded.
+    pub steps: Vec<Step> = []
     pub open: bool = false
+    /// Those inside it that people unfolded, and folded again since the app started.
+    pub wide: Vec<Wide> = []
 }
 
 /// Something that can be taken back: where files went, and the folder made for them.
-pub struct Past { pub trips: Vec<Trip>, pub made: str = "" }
+/// `extra` is what was copied or created.
+pub struct Past { pub trips: Vec<Trip>, pub made: str = "", pub extra: Vec<str> = [] }
 
 /// A short word about what just happened.
 pub struct Toast { pub text: str = "", pub undo: bool = false, pub no: u64 = 0 }
@@ -534,10 +564,14 @@ pub struct State {
 
     /// The tile pressed inside a larger selection: it becomes the only one if no drag follows.
     pub held: Option<u64> = .None
+    /// It was pressed with Shift, to open in a tab of its own.
+    pub held_apart: bool = false
     /// What Command-Z takes back, latest last.
     pub undo: Vec<Past> = []
     /// Folders of the sidebar that are in the Trash.
     pub lost: Vec<Lost> = []
+    /// The folder of the open file that something was dropped on, until it is there.
+    pub opens_in: str = ""
     pub toast: Toast = Toast {}
     pub side_scroll: f32 = 0.0
     /// The menu that is open, and its number. The bridge says which of these was chosen.
@@ -597,6 +631,9 @@ pub struct State {
     /// What plugins show, the files they were asked to open, and the last one the arrow keys went to, see `pages.blood`.
     pub pages: Vec<OpenPage> = []
     pub asked_files: Vec<Asked> = []
+    /// The last file people asked for, and how. And until when what a plugin opens gets a tab of its own, as they pressed a row with Shift.
+    pub opened: Option<(str, Opening)> = .None
+    pub apart_until: u64 = 0
     pub asked_no: i64 = 0
     pub glimpse: str = ""
     /// What lies in the folder of the panels that plugins look for, and which folder that was, see `State.has_marks`.
@@ -622,6 +659,9 @@ pub struct State {
     pub asked_view: str = ""
     pub asked_changes: str = ""
     pub wishes: Vec<BarWish> = []
+    /// What plugins add to the row Actions while they run, and the action that is pinned there.
+    pub plug_menus: Vec<PlugMenu> = []
+    pub action: str = ""
     /// The rows as they were when the window was last drawn, and for the sidebar of a space that left.
     pub runs_seen: Vec<RunRow> = []
     pub pictured: Option<Vec<RunRow>> = .None
@@ -820,8 +860,7 @@ pub fn State.refresh(mut s: State, force: bool = false) {
     if s.on_folder.is_some() { s.came = "" }
     s.trail = s.find_trail()
     for f in mut s.folders { f.count = s.lib.count(Query { folder: f.path.clone(), hidden: hidden.clone(), media, whole: true }) }
-    let steps = s.lib.steps([f.path.clone() for f in s.folders], hidden)
-    for i in 0..s.folders.len() { s.folders[i].steps = steps[i].clone() }
+    s.find_steps()
     if !s.picked.is_empty() {
         let still: Set<str> = Set.new()
         for i in 0..s.shown.len() { let p = s.path_at(i); if s.picked.contains(p) { let _ = still.insert(p) } }
@@ -1012,7 +1051,7 @@ priv fn pan_to(mut s: State, x: f32, y: f32) {
 }
 
 /// Opens the file under the cursor as a click does.
-priv fn open_it(mut s: State) {
+priv fn open_it(mut s: State, how: Opening = .Pressed) {
     if s.cursor.is_empty() || s.cursor_at >= s.shown.len() { return }
     let kind = s.kind_at(s.cursor_at)
     if goes_big(s.cursor, kind) || (s.alone && opens_here(s.cursor, kind)) {
@@ -1025,7 +1064,7 @@ priv fn open_it(mut s: State) {
         open_away(mut s, path)
     } else {
         let path = s.cursor.clone()
-        s.open_file(path, 0, false)
+        s.open_file(path, 0, how)
     }
 }
 
@@ -1066,10 +1105,13 @@ pub fn State.finished(mut s: State, move o: Outcome) {
     if !s.quiet.is_empty() { let _ = s.quiet.remove(0) ?? [] }
     // Its event may come later, and must not look like a file that arrived.
     for t in o.trips { if s.home_of(t.to).is_some() && s.lib.find(t.to) is .None { let _ = s.own.insert(t.to.clone()) } }
+    if o.deed == .Created { s.file_made(o); return }
     if o.deed == .Grouped {
         if o.made.is_empty() && o.trips.is_empty() { say(mut s, tr(s.lang, .NoFolder), false); return }
         // The grid shows files, so the sidebar is where a new folder can be seen, and dropped on.
-        if o.group == 0 || !(s.back_group(o.group, o.made) || s.back_elsewhere(o.group, o.made)) { s.folders.push(Folder { temp: true, ..own_folder(o.made) }) }
+        // The tree of a project shows its folders itself.
+        if o.group == 0 && s.unfold_to(o.made) { s.came = o.made.clone() }
+        else if o.group == 0 || !(s.back_group(o.group, o.made) || s.back_elsewhere(o.group, o.made)) { s.folders.push(Folder { temp: true, ..own_folder(o.made) }) }
         s.arrange()
         s.todo.push(.Folders)
         s.refresh(true)
@@ -1083,7 +1125,10 @@ pub fn State.finished(mut s: State, move o: Outcome) {
     }
     if o.deed == .Undone && !o.made.is_empty() { s.unback(o.made); s.forget(o.made); close_folders(mut s) { f => f.path == o.made } }
     if o.deed == .Deleted { let_go(mut s, o.trips) }
+    for t in o.binned { for i in s.pages_here() { if i < s.pages.len() && s.pages[i].path == t.from && !s.pages[i].unsaved() { s.close_page(s.pages[i].no, true); break } } }
+    if !o.binned.is_empty() { say(mut s, "${s.what([t.from.clone() for t in o.binned])} → ${tr(s.lang, .TrashPlace)}", false) }
     s.follow_folders(o)
+    s.open_dropped(o)
     if o.trips.is_empty() && !o.made.is_empty() {
         let name = std.path.file_name(o.made) ?? ""
         say(mut s, "$name ${tr(s.lang, if o.deed == .Grouped { .Created } else { .Deleted })}", o.deed == .Grouped)
@@ -1094,16 +1139,17 @@ pub fn State.finished(mut s: State, move o: Outcome) {
         let where_to = std.path.file_name(std.path.parent(o.trips[0].to) ?? "") ?? ""
         for f in s.everywhere() { if (std.path.parent(o.trips[0].to) ?? "") == f.path { where_to = f.name.clone() } }
         s.shelf_follow(o, where_to)
-        let can_undo = o.deed is .Moved | .Grouped | .Trashed
+        let can_undo = o.deed is .Moved | .Copied | .Grouped | .Trashed
         let text = match o.deed {
             .Moved | .Grouped => "$what → $where_to"
+            .Copied => "$what ${tr(s.lang, .CopiedTo)} $where_to"
             .Trashed => "$what → ${tr(s.lang, .TrashPlace)}"
             .Deleted => "$what ${tr(s.lang, .Deleted)}"
-            .AppSet => ""
+            .AppSet | .Created => ""
             .Undone => "$what ${tr(s.lang, .PutBack)}"
         }
         say(mut s, text, can_undo)
-        if can_undo { remember(mut s, Past { trips: o.trips.clone(), made: o.made.clone() }) }
+        if o.deed == .Copied { remember(mut s, Past { trips: [], extra: [t.to.clone() for t in o.trips] }) } else if can_undo { remember(mut s, Past { trips: o.trips.clone(), made: o.made.clone() }) }
     }
     if o.failed > 0 {
         let undo = s.toast.undo && !o.trips.is_empty()
@@ -1119,12 +1165,13 @@ priv fn let_go(mut s: State, trips: Vec<Trip>) {
     let kept: Vec<Past> = []
     for past in s.undo {
         let left = [Trip { from: t.from.clone(), to: t.to.clone() } for t in past.trips if !gone.contains(t.to)]
-        if !left.is_empty() || (past.trips.is_empty() && !past.made.is_empty()) { kept.push(Past { trips: move left, made: past.made.clone() }) }
+        let extra = [p.clone() for p in past.extra if !gone.contains(p)]
+        if !left.is_empty() || !extra.is_empty() || (past.trips.is_empty() && !past.made.is_empty()) { kept.push(Past { trips: move left, made: past.made.clone(), extra: move extra }) }
     }
     s.undo = move kept
 }
 
-priv fn remember(mut s: State, move past: Past) {
+fn remember(mut s: State, move past: Past) {
     if s.undo.len() >= 50 { let _ = try s.undo.remove(0) }
     s.undo.push(past)
 }
@@ -1376,7 +1423,10 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Press { at, extend, toggle, again } => {
             s.held = .None
+            s.held_apart = false
             if again || at >= s.shown.len() { return }
+            // In a project Shift opens another tab. Once people select, it takes all up to there, as everywhere.
+            if extend && !toggle && !s.selecting && s.in_tree() { s.held = .Some(at); s.held_apart = true; s.select(at, false, false); return }
             if extend || toggle {
                 // More than one file is a selection, and what can be done with it shows below.
                 if !s.selecting { s.selecting = true; s.banding = false }
@@ -1392,7 +1442,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.held = .None
             if held != .Some(at) || at >= s.shown.len() { return }
             s.select(at, false, false)
-            open_it(mut s)
+            open_it(mut s, if s.held_apart { .Kept } else { .Pressed })
         }
         .Tap { at } => match s.file_at(at.x, at.y) {
             .Some(i) => { if s.selecting { s.select(i, false, true) } }
@@ -1456,7 +1506,13 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let dir = s.new_place(paths)
             s.todo.push(.NameFolder { paths, dir })
         }
-        .NewFolder => { if !s.in_trash() { let dir = s.new_place([]); s.todo.push(.NameFolder { paths: [], dir }) } }
+        .NewFolder => s.ask_new("", false)
+        .NewFile => s.ask_new("", true)
+        .NewIn { dir, file } => s.ask_new(dir, file)
+        .PressActions => s.press_actions(mut cmds)
+        .ActionsMenu => s.todo.push(.ActionsMenu)
+        .PinAction { id } => { s.action = id; s.todo.push(.Keep) }
+        .PressAction { plugin, id } => s.press_action(plugin, id)
         .MoveSome { x, y, w } => { let paths = s.targets(); if !paths.is_empty() { s.todo.push(.MoveMenu { paths, win: if s.alone { .Peek } else { .Main }, x, y, w }) } }
         .View => {
             if s.in_tree() { if s.on_folder is .Some(i) { let path = s.subs[i].path.clone(); s.unfold(path); return } }
@@ -1465,7 +1521,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.cursor.is_empty() && !to_reel(mut s) { s.select(0, false, false) }
             // Space opens a file and closes it again, in the reader as in the viewer.
             if s.previews() && s.read == s.cursor && !is_media(s.kind_at(s.cursor_at)) { close_reader(mut s); return }
-            if s.file_page() is .Some(i) { if s.pages[i].path == s.cursor { s.close_page(s.pages[i].no, true); return } }
+            if s.file_page() is .Some(i) { if s.pages[i].path == s.cursor { s.shut_page(s.pages[i].no); return } }
             open_it(mut s)
             s.fresh = false
         }
@@ -1556,7 +1612,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if !paths.is_empty() { s.todo.push(.Run { errand: .Move { paths, to }, ask: .None }) }
         }
         .Undo => {
-            if (try s.undo.pop()).ok() is .Some(past) { s.todo.push(.Run { errand: .Undo { trips: past.trips.clone(), made: past.made.clone() }, ask: .None }) }
+            if (try s.undo.pop()).ok() is .Some(past) { s.todo.push(.Run { errand: .Undo { trips: past.trips.clone(), made: past.made.clone(), extra: past.extra.clone() }, ask: .None }) }
         }
         .HideToast => {
             s.toast.text = ""
@@ -1615,7 +1671,12 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .CloseFolder { path } => close_folders(mut s) { f => f.path == path }
         .ClearFolders => close_folders(mut s) { _f => true }
         .Discard { paths, dirs } => { if !paths.is_empty() { throw_away(mut s, move paths, false, dirs) } }
-        .Dropped { row, paths, dirs } => s.dropped(row, move paths, dirs, mut cmds)
+        .Dropped { row, paths, dirs, copy } => s.dropped(row, move paths, dirs, copy, mut cmds)
+        .DroppedIn { to, paths, copy, opens } => s.dropped_in(to, move paths, copy, opens, mut cmds)
+        .CopyInto { paths, to } => {
+            let paths = [p.clone() for p in paths if !is_under(to, p)]
+            if !paths.is_empty() { s.todo.push(.Run { errand: .Copy { paths, to }, ask: .None }) }
+        }
         .FinderTrash => s.todo.push(.FinderTrash)
         .AllowTrash => {
             // The Trash has two locks: the sandbox, which the home folder opens, and Full Disk Access.
@@ -1678,6 +1739,11 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.todo.push(.Keep)
             side_to(mut s, s.side_scroll)
         }
+        .FoldStep { of, path } => {
+            s.fold_step(of, path)
+            s.todo.push(.Keep)
+            side_to(mut s, s.side_scroll)
+        }
         .NewGroup { key } => { if !s.alone && !s.welcoming && !s.drafting() && !s.in_trash() { s.group_rows(if key.is_empty() { [] } else { [key.clone()] }); show_naming(mut s) } }
         .NameGroup { id, pressed } => {
             if pressed && s.turned == id { if s.group(id) is .Some(i) { s.groups[i].shut = !s.groups[i].shut } }
@@ -1716,8 +1782,11 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .RunPlugin { id, dir } => s.run_plugin(id, dir)
         .TurnPanel { side, by_key } => { let side = side ?? s.key_side(); s.turn_panel(side, by_key); if s.front(side).is_none() { cmds.focus(ui.Id.none()) } }
         .ShowTab { tab } => { s.show_tab(tab); if tab is .Preview | .Page { .. } { s.pane.keys = .None; cmds.focus(ui.Id.none()) } }
-        .ClosePage { no } => { s.close_page(no, true); cmds.focus(ui.Id.none()) }
-        .PressRow { no, row } => s.press_row(no, row)
+        .ClosePage { no } => { s.shut_page(no); cmds.focus(ui.Id.none()) }
+        .SavePage { no } => s.save_page(no)
+        .SaveFront => if s.file_page() is .Some(i) { s.save_page(s.pages[i].no) }
+        .ChoosePage { no, what } => s.choose_page(no, what)
+        .PressRow { no, row, apart } => s.press_row(no, row, apart)
         .ActRow { no, row, act, sends } => s.act_row(no, row, act, sends)
         .DoAct { no, row, act, sends } => s.do_act(no, row, act, sends)
         .DraftTyped { no, change } => s.draft_typed(no, change)
@@ -1745,9 +1814,10 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             } }
         }
         .ScrollPage { no, dy } => { if s.form_scrolled(no, dy) {} else if s.page_no(no) is .Some(i) { s.pages[i].scroll = std.num.clamp<f32>(s.pages[i].scroll + dy, 0.0, s.page_most(i)) } }
-        .OpenWith { path, id } => { if id.is_empty() { s.read = path; open_read(mut s) } else { s.open_file(path, 0, false, id) } }
+        .OpenWith { path, id } => { if id.is_empty() { s.read = path; open_read(mut s) } else { s.open_file(path, 0, .Pressed, id) } }
         .OpenAway { path } => open_away(mut s, path)
         .SlideTabs { side, by } => s.slide_tabs(side, by)
+        .KeepTab { tab } => s.keep_tab(tab)
         .TabsMenu { side, x, y, w, h } => s.todo.push(.TabsMenu { side, x, y, w, h })
         .MoveTab { tab, side } => s.move_tab(tab, side, s.tabs_in(side).len())
         .RunAt { id, side } => { s.panels.homes.insert(id.clone(), side); s.run_plugin(id, ""); s.todo.push(.Keep) }

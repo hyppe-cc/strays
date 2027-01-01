@@ -1,0 +1,94 @@
+/// A file as it is read and written. What people see has plain line ends, and what is written has those the file had.
+namespace strays_code
+
+/// `crlf` when its lines end as on Windows, and `mixed` when they do not all end alike: then nobody could say how to write it.
+@derive(Eq)
+struct File { text: str = "", cut: bool = false, crlf: bool = false, mixed: bool = false, mark: bool = false }
+fn File.can_edit(f: File) -> bool { !f.cut && !f.mixed }
+
+/// More than anyone reads, and more than goes over the line at once with its colours.
+priv const MOST: u64 = 2 * 1024 * 1024
+/// Some programs for Windows begin a file with this. It is no letter, so nobody sees it, and it is written again.
+priv const MARK: str = "\u{feff}"
+
+/// What a text is known by.
+fn stamp_of(text: str) -> str {
+    let h = std.hash.Blake3.new()
+    h.update(std.bytes.of_str(text))
+    let sum = h.finish()
+    let out = ""
+    for i in 0u64..16 { std.text.push_u64(mut out, sum[i].to_u64()); out.push(".") }
+    out
+}
+
+/// The start of a file, when it holds text, and whether there is more.
+fn read_file(path: str) -> Option<File> needs { std.sys.Fs } {
+    // Asked of what was opened, so a link answers for the file it leads to. A pipe does not make it wait.
+    let opened = try std.sys.Fs.open(path, .ReadNonBlock)
+    let .Ok(fd) = move opened else { return .None }
+    let st = try std.sys.Fs.stat_fd(fd)
+    let info = st.ok()
+    let size: u64 = if info is .Some(i) { if i.kind is .File { std.num.min<u64>(i.len, MOST) } else { 0 } } else { 0 }
+    let got = try std.sys.Fs.read_exact_at(fd, 0, size)
+    let _ = try std.sys.Fs.close(move fd)
+    let .Some(info) = info else { return .None }
+    if !(info.kind is .File) { return .None }
+    if size == 0 { return .Some(File {}) }
+    let .Ok(raw) = got else { return .None }
+    for i in 0..std.num.min<u64>(raw.len(), 8192) { if raw[i] == 0 { return .None } }
+    // A cut may have split the last letter.
+    let end = raw.len()
+    for _ in 0..if info.len > MOST { 4u64 } else { 1u64 } {
+        if (try std.text.from_utf8_slice(raw.slice(0, end))).ok() is .Some(text) { return .Some(file_of(text, info.len > MOST)) }
+        if end == 0 { break }
+        end -= 1
+    }
+    .None
+}
+fn file_of(text: str, cut: bool = false) -> File {
+    let mark = text.starts_with(MARK)
+    let text: str = if mark { text[MARK.len()..].clone() } else { text.clone() }
+    let (ends, pairs, others): (u64, u64, u64) = (0, 0, 0)
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == '\n' { ends += 1; if i > 0 { if text.byte(i - 1) == '\r' { pairs += 1 } } }
+        // One alone, or a byte that is no text, would not come back as it was.
+        if b == '\r' { if i + 1 == text.len() || text.byte(i + 1) != '\n' { others += 1 } }
+        if b == 0 { others += 1 }
+    }
+    File { text: text.replace("\r\n", "\n"), cut, crlf: pairs > 0, mixed: others > 0 || (pairs > 0 && pairs != ends), mark }
+}
+/// What goes into the file.
+fn File.written(f: File, text: str) -> str { "${if f.mark { MARK } else { "" }}${if f.crlf { text.replace("\n", "\r\n") } else { text.clone() }}" }
+
+/// Writes what people typed, unless something else wrote in the file since they read it and they did not agree to that.
+fn save(mut s: Sheet, w: Save) -> Saved needs { std.sys.Fs } {
+    let got = read_file(s.path)
+    if got is .Some(file) {
+        s.gone = false
+        s.file = file.clone()
+        if stamp_of(file.text) != w.stamp && !w.over { return Saved { moved: true } }
+        if file.cut { return Saved { wrong: "The file is too large to be written" } }
+    } else {
+        // It is gone, or no longer text.
+        if (try std.sys.Fs.exists(s.path)).ok() ?? true { return Saved { wrong: "The file could not be read" } }
+        s.gone = true
+        if !w.over { return Saved { moved: true } }
+    }
+    if !write_into(s.path, std.bytes.of_str(s.file.written(w.text)), s.gone) { return Saved { wrong: "The file could not be written" } }
+    s.gone = false
+    s.file = File { text: w.text.clone(), crlf: s.file.crlf, mark: s.file.mark }
+    s.draft = .None
+    Saved { stamp: stamp_of(w.text) }
+}
+/// Into the same file, and not another one in its place as `write_text` does: a link stays a link, and who may read it, its tags
+/// and all else that macOS keeps with it stay too.
+priv fn write_into(path: str, bytes: [u8], new: bool) -> bool needs { std.sys.Fs } {
+    let opened = try std.sys.Fs.open(path, if new { .CreateNew } else { .ReadWrite })
+    let .Ok(fd) = move opened else { return false }
+    let wrote = try std.sys.Fs.write_at(fd, 0, bytes)
+    // What was longer is cut only once the new text is there.
+    let cut = if wrote is .Ok(_) { (try std.sys.Fs.truncate(fd, bytes.len())).is_ok() } else { false }
+    let _ = try std.sys.Fs.close(move fd)
+    cut
+}

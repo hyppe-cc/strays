@@ -49,7 +49,7 @@ pub fn State.file_page(s: State) -> Option<u64> {
 }
 
 /// The one in front that people only pass by, which Escape closes.
-fn State.passing(s: State) -> Option<u64> { if s.file_page() is .Some(i) { if s.pages[i].glance { return .Some(s.pages[i].no) } }; .None }
+fn State.passing(s: State) -> Option<u64> { if s.file_page() is .Some(i) { if s.pages[i].passing { return .Some(s.pages[i].no) } }; .None }
 
 /// Its tab is not as strong as the others: the next file takes its place.
 fn State.only_passing(s: State, tab: Tab) -> bool { if tab is .Page { no } { if s.page_no(no) is .Some(i) { return s.pages[i].glance } }; false }
@@ -90,7 +90,7 @@ pub struct PageAsk {
 fn State.open_page(mut s: State, plugin: str, to: PageAsk) {
     let from = s.lay()
     if s.find_page(plugin, to.id) is .Some(i) {
-        if !to.glance { s.pages[i].glance = false }
+        if !to.glance { s.pages[i].keep() }
         if !plain(to.title).is_empty() { s.pages[i].title = plain(to.title) }
         s.go_to_line(i, to.line)
         s.show_tab(.Page { no: s.pages[i].no })
@@ -101,7 +101,7 @@ fn State.open_page(mut s: State, plugin: str, to: PageAsk) {
     let project = if to.path.is_empty() { "" } else { s.lib.project_of(std.path.parent(to.path) ?? "") }
     s.pane.no += 1
     let page = OpenPage {
-        no: s.pane.no, plugin: plugin.clone(), id: to.id.clone(), path: to.path.clone(), glance: to.glance
+        no: s.pane.no, plugin: plugin.clone(), id: to.id.clone(), path: to.path.clone(), glance: to.glance, passing: to.glance && s.opened == .Some((to.path.clone(), Opening.Passing))
         title: if plain(to.title).is_empty() { s.plugins[p].name.clone() } else { plain(to.title) }
         icon: if plain(to.icon).is_empty() { s.plugins[p].icon.clone() } else { plain(to.icon) }
         dir: if project.is_empty() { s.pane_dir() } else { project }
@@ -113,16 +113,23 @@ fn State.open_page(mut s: State, plugin: str, to: PageAsk) {
         born: s.pane.now
     }
     let no = page.no
-    // One that people only passed by gives its place to the next.
+    // One that nobody kept gives its place to the next file, whichever plugin shows it.
     let at = s.pages.len()
-    if to.glance { for i in 0..s.pages.len() { if s.pages[i].glance && s.pages[i].plugin == plugin && s.pages[i].dir == page.dir { at = i } } }
-    if at < s.pages.len() { let old = s.pages[at].id.clone(); s.pages[at] = move page; s.tell_plugin(plugin, "page.closed", std.json.encode(PageRef { id: old }), false) } else { s.pages.push(move page) }
+    let side = s.panels.homes.lookup(plugin) ?? page.side
+    if to.glance && !to.path.is_empty() { for i in 0..s.pages.len() { if s.pages[i].glance && !s.pages[i].path.is_empty() && s.pages[i].dir == page.dir && s.page_side(i) == side { at = i } } }
+    if at < s.pages.len() {
+        let (whose, old, key) = (s.pages[at].plugin.clone(), s.pages[at].id.clone(), s.tab_id(.Page { no: s.pages[at].no }))
+        s.pages[at] = move page
+        let new = s.tab_id(.Page { no })
+        for i in 0..s.panels.order.len() { if s.panels.order[i] == key { s.panels.order[i] = new.clone() } }
+        s.tell_plugin(whose, "page.closed", std.json.encode(PageRef { id: old }), false)
+    } else { s.pages.push(move page) }
     s.show_tab(.Page { no })
     s.glide_from(from)
     if s.pages.len() > PAGES_MOST {
-        let oldest: u64 = 0
-        for i in 0..s.pages.len() { if s.pages[i].used < s.pages[oldest].used { oldest = i } }
-        s.close_page(s.pages[oldest].no, true)
+        let oldest: Option<u64> = .None
+        for i in 0..s.pages.len() { if !s.pages[i].unsaved() && s.pages[i].no != no { if oldest is .Some(o) { if s.pages[i].used < s.pages[o].used { oldest = .Some(i) } } else { oldest = .Some(i) } } }
+        if oldest is .Some(o) { s.close_page(s.pages[o].no, true) }
     }
 }
 /// How long the file before stays in sight while the next one is read.
@@ -148,13 +155,21 @@ fn State.close_page(mut s: State, no: u64, tell: bool) {
     if !any { s.panels.broad = 0.0 }
     s.glide_from(from)
 }
-/// All of one plugin, whose program ended or that is gone.
+/// All of one plugin, whose program ended or that is gone. What people wrote stays: its program starts again to save it.
 fn State.drop_pages(mut s: State, plugin: str) {
-    let gone: Vec<u64> = [p.no for p in s.pages if p.plugin == plugin]
+    for i in 0..s.pages.len() {
+        if s.pages[i].plugin != plugin || !s.pages[i].unsaved() { continue }
+        if s.pages[i].typed.asked != 0 { s.not_saved(i, "") }
+        // The next one does not know what was typed.
+        s.pages[i].typed.told = 0
+    }
+    let gone: Vec<u64> = [p.no for p in s.pages if p.plugin == plugin && !p.unsaved()]
     for no in gone { s.close_page(no, false) }
 }
 /// Someone pressed a row in the page of a plugin.
-fn State.press_row(mut s: State, no: u64, row: str) {
+fn State.press_row(mut s: State, no: u64, row: str, apart: bool = false) {
+    // The plugin opens the file, and only Strays knows that it was pressed with Shift.
+    s.apart_until = if apart { s.pane.now + 3_000_000_000 } else { 0 }
     let .Some(i) = s.page_no(no) else { return }
     let plugin = s.pages[i].plugin.clone()
     s.tell_plugin(plugin, "row.opened", std.json.encode(RowRef { page: s.pages[i].id.clone(), row: row.clone() }), true)
@@ -294,14 +309,18 @@ pub fn State.openers(s: State, path: str) -> Vec<str> {
     [f.1.clone() for f in out]
 }
 
-/// Opens a file as a click on it does. `glance` is for one that people only pass by. `only` is a plugin they chose.
-fn State.open_file(mut s: State, path: str, line: u64, glance: bool, only: str = "") {
+/// From now on it has its tab for itself.
+fn OpenPage.keep(mut p: OpenPage) { p.glance = false; p.passing = false }
+fn State.keep_tab(mut s: State, tab: Tab) { if tab is .Page { no } { if s.page_no(no) is .Some(i) { s.pages[i].keep() } } }
+
+/// Opens a file as a click on it does, in the place of the one that is open unless people kept that. `only` is a plugin they chose.
+fn State.open_file(mut s: State, path: str, line: u64, how: Opening, only: str = "") {
     let who: Vec<str> = if only.is_empty() { s.openers(path) } else { [only.clone()] }
     // One that has its page only comes to the front.
     for i in s.pages_here() {
         if s.pages[i].path != path || who.is_empty() || s.pages[i].plugin != who[0] { continue }
         let from = s.lay()
-        if !glance { s.pages[i].glance = false }
+        match how { .Kept => s.pages[i].keep(), .Pressed => s.pages[i].passing = false, .Passing => {} }
         s.go_to_line(i, line)
         s.asked_files.clear()
         s.show_tab(.Page { no: s.pages[i].no })
@@ -310,10 +329,11 @@ fn State.open_file(mut s: State, path: str, line: u64, glance: bool, only: str =
     }
     // Only the last thing people asked for counts.
     s.asked_files.clear()
-    s.ask_open(path, line, glance, who)
+    s.ask_open(path, line, how, who)
 }
 /// Asks the first of them. Preview is there for what nobody opens.
-priv fn State.ask_open(mut s: State, path: str, line: u64, glance: bool, who: Vec<str>) {
+priv fn State.ask_open(mut s: State, path: str, line: u64, how: Opening, who: Vec<str>) {
+    s.opened = .Some((path.clone(), how))
     let rest = who.clone()
     while !rest.is_empty() {
         let id = rest[0].clone()
@@ -323,15 +343,15 @@ priv fn State.ask_open(mut s: State, path: str, line: u64, glance: bool, who: Ve
         s.asked_no += 1
         s.links[i].asked = .Some(s.pane.now)
         let line_out = std.bytes.Bytes.new()
-        let made = try jsonrpc.encode_request_raw_into(.Int { value: s.asked_no }, "file.open", .Some(std.json.encode(FileOpen { path: path.clone(), project: s.lib.project_of(std.path.parent(path) ?? ""), line, glance })), mut line_out)
+        let made = try jsonrpc.encode_request_raw_into(.Int { value: s.asked_no }, "file.open", .Some(std.json.encode(FileOpen { path: path.clone(), project: s.lib.project_of(std.path.parent(path) ?? ""), line, glance: how != .Kept })), mut line_out)
         if made is .Err(_) { continue }
         s.send_link(i, line_out.view_of())
         let slow = fresh || s.links[i].fd < 0
-        s.asked_files.push(Asked { no: s.asked_no, plugin: id, path: path.clone(), line, glance, rest, until: s.pane.now + if slow { START_NS } else { ANSWER_NS } })
+        s.asked_files.push(Asked { no: s.asked_no, plugin: id, path: path.clone(), line, how, rest, until: s.pane.now + if slow { START_NS } else { ANSWER_NS } })
         return
     }
     // The cursor may have gone on meanwhile.
-    if glance && s.cursor != path { return }
+    if how is .Passing && s.cursor != path { return }
     s.read = path.clone()
     open_read(mut s)
 }
@@ -346,7 +366,7 @@ fn State.answered(mut s: State, plugin: str, no: i64, yes: bool) {
 priv fn State.pass_on(mut s: State, i: u64) {
     let gone = try s.asked_files.remove(i)
     let .Ok(a) = gone else { return }
-    s.ask_open(a.path, a.line, a.glance, a.rest)
+    s.ask_open(a.path, a.line, a.how, a.rest)
 }
 /// Whoever says nothing in time, or whose program ended, is passed over. Then comes the file the arrow keys went to.
 fn State.tend_files(mut s: State) {
@@ -357,7 +377,7 @@ fn State.tend_files(mut s: State) {
     }
     if s.glimpse.is_empty() || !s.asked_files.is_empty() { return }
     let path = std.mem.take(mut s.glimpse)
-    if path == s.cursor { s.open_file(path, 0, true) }
+    if path == s.cursor { s.open_file(path, 0, .Passing) }
 }
 /// The arrow keys went to another file. What is open beside the files goes along, as Preview does, in one tab.
 /// Held down they are faster than a plugin, which then gets only the last.

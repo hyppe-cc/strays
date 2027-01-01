@@ -33,7 +33,8 @@ pub fn file_menu(s: State) -> Vec<MenuItem> {
     item(mut m, ">${tr(l, .MoveTo)}", .Wake, "arrow.right.square")
     m.append_move(move_menu(s, s.targets()))
     item(mut m, "<", .Wake)
-    if !s.viewing { item(mut m, ".${tr(l, .GroupItem)}", .Group, "folder.badge.plus") }
+    if !s.viewing { item(mut m, ".${tr(l, .GroupItem)}", .Group, "rectangle.stack.badge.plus") }
+    if s.in_tree() && !s.viewing && !paths.is_empty() { item(mut m, "-", .Wake); make_items(s, mut m, std.path.parent(paths[0]) ?? "") }
     item(mut m, "-", .Wake)
     item(mut m, ".${tr(l, .Trash)}", .Do { act: .Trash }, "trash", "⌘⌫")
     m
@@ -75,6 +76,8 @@ pub fn folder_menu(s: State, i: u64) -> Vec<MenuItem> {
         group_items(s, mut m, path)
         space_items(s, mut m, i)
         item(mut m, "-", .Wake)
+        make_items(s, mut m, path)
+        item(mut m, "-", .Wake)
         app_items(s, mut m, path)
         item(mut m, ".${tr(l, .Reveal)}", .Show { path: path.clone() }, "magnifyingglass")
         trash_item(s, mut m, path)
@@ -96,6 +99,8 @@ pub fn folder_menu(s: State, i: u64) -> Vec<MenuItem> {
     item(mut m, "-", .Wake)
     group_items(s, mut m, path)
     space_items(s, mut m, i)
+    item(mut m, "-", .Wake)
+    make_items(s, mut m, path)
     item(mut m, "-", .Wake)
     app_items(s, mut m, path)
     item(mut m, ".${tr(l, .Reveal)}", .Show { path: path.clone() }, "magnifyingglass")
@@ -128,6 +133,9 @@ pub fn sub_menu(s: State, path: str) -> Vec<MenuItem> {
         m.append_move(folder_menu(s, i))
         return m
     }
+    item(mut m, "-", .Wake)
+    make_items(s, mut m, path)
+    item(mut m, "-", .Wake)
     app_items(s, mut m, path)
     item(mut m, ".${tr(s.lang, .Reveal)}", .Show { path: path.clone() }, "magnifyingglass")
     item(mut m, "-", .Wake)
@@ -175,6 +183,8 @@ priv fn action_items(s: State, mut m: Vec<MenuItem>, no: u64) {
 pub fn tab_menu(s: State, tab: Tab) -> Vec<MenuItem> {
     let m: Vec<MenuItem> = []
     if tab is .Run { no } { action_items(s, mut m, no); if !m.is_empty() { item(mut m, "-", .Wake) } }
+    if s.only_passing(tab) { item(mut m, ".${tr(s.lang, .KeepOpen)}", .KeepTab { tab }, "pin") }
+    if tab is .Page { no } { if s.page_no(no) is .Some(i) { if s.pages[i].unsaved() { item(mut m, ".${tr(s.lang, .Save)}", .SavePage { no }, "square.and.arrow.down", "⌘S") } } }
     let to = s.side_of(tab).other()
     item(mut m, ".${tr(s.lang, if to is .Right { .MoveRight } else { .MoveBottom })}", .MoveTab { tab, side: to }, if to is .Right { "sidebar.right" } else { "rectangle.bottomthird.inset.filled" })
     item(mut m, "-", .Wake)
@@ -306,6 +316,37 @@ pub fn group_menu(s: State, i: u64) -> Vec<MenuItem> {
     if real.is_empty() && !g.low && !dir.is_empty() { item(mut m, ".${tr(s.lang, .RealFolder)} ${s.place_name(dir)}", .BackGroup { id, dir }, "folder.badge.plus") }
     if !home { item(mut m, ".${tr(s.lang, .RemoveGroup)}", .DropGroup { id }, "minus.circle") }
     m
+}
+
+/// For the row Actions in the sidebar.
+pub fn actions_menu(s: State) -> Vec<MenuItem> {
+    let m: Vec<MenuItem> = []
+    let all = s.actions()
+    for i in 0..all.len() {
+        let a = all[i].clone()
+        // What plugins add comes after a line.
+        if a.added && !all[i - 1].added { item(mut m, "-", .Wake) }
+        item(mut m, "${if a.can { mark(a.on) } else { "!" }}${a.name}", a.msg.clone(), a.icon)
+    }
+    item(mut m, "-", .Wake)
+    let now: str = if s.pinned_action() is .Some(a) { a.id.clone() } else { "" }
+    item(mut m, ">${tr(s.lang, .PinAction)}", .Wake, "pin")
+    for a in all { item(mut m, "${mark(a.id == now)}${a.label}", .PinAction { id: a.id.clone() }, a.icon) }
+    item(mut m, "-", .Wake)
+    item(mut m, "${mark(now.is_empty())}${tr(s.lang, .NoAction)}", .PinAction { id: "" }, "minus")
+    item(mut m, "<", .Wake)
+    m
+}
+/// For the place between the files, and what every folder has: something new in `dir`.
+pub fn make_menu(s: State, dir: str) -> Vec<MenuItem> {
+    let m: Vec<MenuItem> = []
+    make_items(s, mut m, dir)
+    m
+}
+priv fn make_items(s: State, mut m: Vec<MenuItem>, dir: str) {
+    if s.in_trash() || s.alone || !dir.starts_with("/") { return }
+    item(mut m, ".${tr(s.lang, .NewFileItem)}", .NewIn { dir: dir.clone(), file: true }, "doc.badge.plus")
+    item(mut m, ".${tr(s.lang, .NewFolderItem)}", .NewIn { dir: dir.clone(), file: false }, "folder.badge.plus")
 }
 
 /// For the rest of the sidebar.

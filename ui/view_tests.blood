@@ -519,6 +519,22 @@ test "in a narrow window the actions are only icons, and all of them fit" {
     }
 }
 
+test "the name of a button at the bottom is over it, never on another button" {
+    let s = state(6)
+    s.win_w = 720.0
+    s.win_h = 480.0
+    send(mut s, .View)
+    let pill = ui.key("root").child("edge").child("body").child("viewer").child("face").child("acts").child("pill")
+    let r = landed(mut s)
+    for key in ["open", "reveal", "delete"] {
+        let at = r.scene.rect_of(pill.child(key)) ?? NOWHERE
+        input(mut r, mut s, .Move { x: at.x + at.w / 2.0, y: at.y + at.h / 2.0 })
+        settle(mut r, mut s)
+        let tip = r.scene.rect_of(pill.child(key).child("tip").child("label")) ?? NOWHERE
+        assert tip.w > 0.0 && tip.y + tip.h <= at.y && tip.y + tip.h > at.y - 12.0 && tip.x + tip.w <= s.win_w
+    }
+}
+
 test "on painted grounds everything lies where it did, and takes the same clicks" {
     let s = state(40)
     let files = ui.key("root").child("edge").child("body").child("main").child("files")

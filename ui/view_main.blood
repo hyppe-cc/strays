@@ -169,6 +169,8 @@ priv fn grid_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.End, none, .Scroll { dy: 1.0e9 })
     v.key(.Char { ch: 'a' }, cmd, .SelectAll)
     v.key(.Char { ch: 'n' }, ui.Mods { cmd: true, shift: true }, .NewFolder)
+    v.key(.Char { ch: 'n' }, cmd, .NewFile)
+    v.key(.Char { ch: 's' }, cmd, .SaveFront)
     v.key(.Char { ch: 'c' }, cmd, .Do { act: .Copy })
     v.key(.Char { ch: 'f' }, cmd, .FocusSearch)
     v.key(.Char { ch: 'o' }, cmd, .Do { act: .Open })
@@ -321,7 +323,16 @@ priv fn draw_rows(s: State, mut v: ui.View<Msg>, slot: Option<Slot>) {
     for i in 0..all.len() { kept.push(v.spring("kept ${all[i].key}", goals[i], ui.motion.SNAP)) }
     let steps: Vec<f32> = []
     for f in s.folders { steps.push(v.spring("steps ${f.path}", if f.open { 1.0 } else { 0.0 }, ui.motion.SNAP)) }
-    let rows = s.side_rows(all, open, kept, steps)
+    let wide = s.widths()
+    let stayed = s.stayed()
+    for i in 0..s.folders.len() {
+        for n in 0..s.folders[i].steps.len() {
+            let key = s.side_key(.Step { at: i, step: n })
+            if s.folders[i].steps[n].more { wide[i][n] = v.spring("wide $key", wide[i][n], ui.motion.SNAP) }
+            stayed[i][n] = v.spring("stayed $key", stayed[i][n], ui.motion.SNAP)
+        }
+    }
+    let rows = s.side_rows(all, open, kept, steps, wide, stayed)
     let room = side_room(s.win_h)
     let scroll = std.num.min<f32>(s.side_scroll, side_most(rows, s.win_h))
     let first: u64 = 0
@@ -373,7 +384,7 @@ priv fn draw_held(s: State, mut v: ui.View<Msg>, k: Tone, slot: Option<Slot>, sc
     let emoji = ""
     for f in s.folders { if f.path == s.held_row { name = f.name.clone(); icon = f.icon.clone() } }
     for i in 0..s.groups.len() { if s.side_key(.Group { at: i }) == s.held_row { name = s.group_name(i); icon = group_icon(s.groups[i]); emoji = s.groups[i].emoji.clone() } }
-    if s.run_row(s.held_row) is .Some(r) { name = r.full(); icon = r.icon.clone() }
+    if s.run_row(s.held_row) is .Some(r) { name = r.name.clone(); icon = r.icon.clone() }
     let y = std.num.clamp<f32>(s.drag_y - SIDE_ROW / 2.0, 0.0, s.win_h - SIDE_ROW)
     v.col("hand", ui.Box { h: .Fill, pad: ui.Insets { left: SIDE_PAD + 26.0, top: y, right: 0.0, bottom: 0.0 }, style: free }) { mut v =>
         let card = if k.plated { v.style(ui.Style { radius: ROUND_ROW, blocks_input: false }) } else { held_style(mut v, k) }
@@ -399,6 +410,8 @@ fn held_style(mut v: ui.View<Msg>, k: Tone, opacity: f32 = 1.0) -> ui.StyleId { 
 
 /// How much further in the folders of a group lie, and those inside a folder.
 priv const INDENT: f32 = 14.0
+/// From here on, what lies further in is drawn no further in.
+priv const DEEPEST: u64 = 3
 /// The room for an icon in a row, so all the names start on one line.
 priv const SIDE_ICON: f32 = 22.0
 
@@ -414,15 +427,23 @@ priv fn side_piece(s: State, mut v: ui.View<Msg>, what: SideWhat, open: Vec<f32>
         .Group { at } => {
             let id = s.groups[at].id
             let real = s.groups[at].path.clone()
-            let on = id == HOME && s.from_home() || !real.is_empty() && s.stand() == real || s.in_group == id
+            // Only one row is lit: the one furthest in.
+            let inside = false
+            for i in 0..s.folders.len() { if s.folders[i].path == real && s.on_step(i).is_some() { inside = true } }
+            let on = id == HOME && s.from_home() || !real.is_empty() && s.stand() == real && !inside || s.in_group == id
             side_row(s, mut v, s.ink(), "row", s.group_name(at), group_icon(s.groups[at]), 0, on, if id == HOME { .Go { folder: s.home.clone() } } else if real.is_empty() { .OpenGroup { id } } else { .Go { folder: real.clone() } }
                 false, false, .None, SideMore { fold: .Some((.Fold { id }, open[at], tr(s.lang, if s.groups[at].shut { .Unfold } else { .Fold }))), hold: s.side_key(what), held: s.held_row == s.side_key(what), moved: s.dragging, into, emoji: s.groups[at].emoji.clone(), named: id, done: tr(s.lang, .Done), typing: if s.names(.Group { id }) { .Some(s.naming.field.clone()) } else { .None } })
         }
         .Folder { at } => folder_row(s, mut v, at, into)
         .Step { at, step } => {
-            let path = s.folders[at].steps[step].clone()
+            let one = s.folders[at].steps[step].clone()
+            let path = one.path.clone()
+            // In a folded group it lies right under the group, where its folder would be. Far in, the names need the room.
+            let deep: f32 = 1.0 + std.num.min<u64>(one.deep, DEEPEST).to_f32()
+            if s.group(s.group_in(s.folders[at].path)) is .Some(g) { if s.groups[g].path != s.folders[at].path { deep += open[g] } }
             side_row(s, mut v, s.ink(), "row", s.place_name(path), "folder", 0, s.on_step(at) == .Some(step) && s.lit_run() == 0, .Go { folder: path.clone() }
-                false, false, .None, SideMore { moved: s.dragging, deep: if s.group_in(s.folders[at].path) != 0 { 2 } else { 1 } })
+                false, false, .None, SideMore { moved: s.dragging, deep
+                    fold: if !one.more || s.only_stays(at, step) { .None } else { .Some((.FoldStep { of: s.folders[at].path.clone(), path: path.clone() }, if one.open { 1.0 } else { 0.0 }, tr(s.lang, if one.open { .Fold } else { .Unfold }))) } })
         }
         .Run { at } => run_row(s, mut v, at, into)
         .Gap | .Trash | .Space { .. } | .NewSpace => {}
@@ -437,7 +458,10 @@ priv fn side_piece(s: State, mut v: ui.View<Msg>, what: SideWhat, open: Vec<f32>
                 }
             }
         }
-        .Add => side_row(s, mut v, s.ink(), "row", tr(s.lang, .OpenFolder), "plus", 0, false, .PickFolder)
+        .Add => {
+            let (name, icon): (str, str) = if s.pinned_action() is .Some(a) { (a.label.clone(), a.icon.clone()) } else { (tr(s.lang, .Actions), "command") }
+            side_row(s, mut v, s.ink(), "row", name, icon, 0, false, .PressActions, false, false, .None, SideMore { plus: tr(s.lang, .MoreActions) })
+        }
     }
 }
 
@@ -445,27 +469,29 @@ priv fn folder_row(s: State, mut v: ui.View<Msg>, i: u64, into: bool) {
     let path = s.folders[i].path.clone()
     // Only one row is lit: the one furthest in.
     let on = s.stand() == path && s.on_step(i) is .None && s.lit_run() == 0
+    // In a folded group there is only this one, so an arrow would show nothing.
+    let alone = if s.group(s.group_in(path)) is .Some(g) { s.groups[g].shut } else { false }
     let temp = s.folders[i].temp
     let id = v.scope_id().child("row")
     let over = temp && v.hover_within(id)
     side_row(s, mut v, s.ink(), "row", s.folders[i].name, s.folders[i].icon, s.folders[i].count, on, .Go { folder: path.clone() }, s.folders[i].hide || s.folders[i].ask, s.folders[i].live
         if over { .Some(RowTools { pin: .Pin { path: path.clone() }, pin_name: tr(s.lang, .Pin), pin_icon: "pin", close: .CloseFolder { path: path.clone() }, close_name: tr(s.lang, .CloseFolder) }) } else { .None }
-        SideMore { hold: path.clone(), held: s.held_row == path, moved: s.dragging, deep: if s.group_in(path) != 0 { 1 } else { 0 }, into
-            fold: if s.folders[i].steps.is_empty() { .None } else { .Some((.FoldFolder { path: path.clone() }, if s.folders[i].open { 1.0 } else { 0.0 }, tr(s.lang, if s.folders[i].open { .Fold } else { .Unfold }))) } })
+        SideMore { hold: path.clone(), held: s.held_row == path, moved: s.dragging, deep: if s.group_in(path) != 0 { 1.0 } else { 0.0 }, into
+            fold: if alone || s.folders[i].steps.is_empty() { .None } else { .Some((.FoldFolder { path: path.clone() }, if s.folders[i].open { 1.0 } else { 0.0 }, tr(s.lang, if s.folders[i].open { .Fold } else { .Unfold }))) } })
 }
 
-/// A terminal, or a row that a plugin made.
+/// A terminal, or a row that a plugin made. The icon says what it is, so the name is only its folder.
 priv fn run_row(s: State, mut v: ui.View<Msg>, at: u64, into: bool) {
     let r = s.runs()[at].clone()
     let over = !s.dragging && v.hover_within(v.scope_id().child("row"))
     let pinned = r.pin != 0
-    side_row(s, mut v, s.ink(), "row", r.full(), r.icon, 0, r.lit, .ToRun { key: r.key.clone() }, false, r.busy
+    side_row(s, mut v, s.ink(), "row", r.name, r.icon, 0, r.lit, .ToRun { key: r.key.clone() }, false, r.busy
         if over { .Some(RowTools {
             pin: .PinRow { key: r.key.clone(), on: !pinned }, pin_name: tr(s.lang, if pinned { .Unpin } else { .Pin }), pin_icon: if pinned { "pin.slash" } else { "pin" }
             // One where nothing runs has nothing to end.
             close: if r.alive || !pinned { .EndRun { key: r.key.clone() } } else { .Wake }, close_name: tr(s.lang, .Close)
         }) } else { .None }
-        SideMore { hold: r.key.clone(), held: s.held_row == r.key, moved: s.dragging, deep: if s.group_in(r.key) != 0 { 1 } else { 0 }, into, faint: !r.alive })
+        SideMore { hold: r.key.clone(), held: s.held_row == r.key, moved: s.dragging, deep: if s.group_in(r.key) != 0 { 1.0 } else { 0.0 }, into, faint: !r.alive })
 }
 
 /// The two buttons at the end of a row, while the pointer is on it. One without a use, `.Wake`, is left out.
@@ -479,9 +505,11 @@ priv struct SideMore {
     held: bool = false
     moved: bool = false
     /// How many levels in it lies.
-    deep: u64 = 0
+    deep: f32 = 0.0
     /// What folds it, how far it is unfolded, and the name of the button for that.
     fold: Option<(Msg, f32, str)> = .None
+    /// What the `+` at its end is called, which opens all actions.
+    plus: str = ""
     /// The group that what is being dragged would join.
     into: bool = false
     /// Its icon, when it is an emoji.
@@ -506,7 +534,7 @@ priv fn side_row(s: State, mut v: ui.View<Msg>, ink: u32, key: str, label: str, 
         bg: .Some(if more.into { rgb(BLUE, 0.3) } else { ground(ink, if on { ON } else { 0.0 }) })
         hover_bg: .Some(if more.into { rgb(BLUE, 0.3) } else { ground(ink, if on { ON } else if more.moved { 0.0 } else { OVER }) })
     }) }
-    v.row(key, ui.Box { h: px(SIDE_ROW), gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0 + more.deep.to_f32() * INDENT, top: 0.0, right: if temp.is_some() || more.fold.is_some() { 4.0 } else { 10.0 }, bottom: 0.0 }, style: row }) { mut v =>
+    v.row(key, ui.Box { h: px(SIDE_ROW), gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0 + more.deep * INDENT, top: 0.0, right: if temp.is_some() || more.fold.is_some() || !more.plus.is_empty() { 4.0 } else { 10.0 }, bottom: 0.0 }, style: row }) { mut v =>
         if more.typing.is_none() { v.on_click(msg.clone()) }
         if !more.hold.is_empty() && more.typing.is_none() {
             v.on_drag { ev => match ev.kind {
@@ -520,7 +548,7 @@ priv fn side_row(s: State, mut v: ui.View<Msg>, ink: u32, key: str, label: str, 
         }
         if more.emoji.is_empty() { v.system_symbol("icon", icon, SIDE_ICON, 15.0, 1u8, tint(words)) } else { s.draw_face(mut v, more.emoji, SIDE_ICON, SIDE_ICON, FACE_SIDE) }
         // One line: what does not fit is left out of the middle.
-        let taken = 18.0 + 8.0 + SIDE_ICON + more.deep.to_f32() * INDENT + if more.fold.is_some() { 26.0 } else { 0.0 } + if temp.is_some() { 48.0 } else { 0.0 } + if live { 16.0 } else { 0.0 } + if guarded { 21.0 } else { 0.0 }
+        let taken = 18.0 + 8.0 + SIDE_ICON + more.deep * INDENT + if more.fold.is_some() || !more.plus.is_empty() { 26.0 } else { 0.0 } + if temp.is_some() { 48.0 } else { 0.0 } + if live { 16.0 } else { 0.0 } + if guarded { 21.0 } else { 0.0 }
         let font = if on { STRONG } else { BODY }
         let text = fit_name(mut v, label, font, SIDE_W - 2.0 * SIDE_PAD - taken - if count > 0 && (more.counts || v.hover_within(id)) { 40.0 } else { 0.0 })
         if more.typing is .Some(field) {
@@ -543,6 +571,7 @@ priv fn side_row(s: State, mut v: ui.View<Msg>, ink: u32, key: str, label: str, 
         } else if count > 0 && !more.moved && (more.counts || v.hover_within(id)) {
             v.text("count", "$count", v.style(ui.Style { color: .Some(rgb(ink, 0.5)), font: NOTE }))
         }
+        if !more.plus.is_empty() { small_button(mut v, ink, "plus", more.plus, "plus", .ActionsMenu) }
         // Last, so all the arrows are in one line and none moves when a count shows.
         if more.fold is .Some((fold, open, say)) { if more.typing.is_none() {
             v.stack("fold", ui.Box { w: px(22.0), h: px(22.0) }) { mut v =>
@@ -566,13 +595,13 @@ fn small_button(mut v: ui.View<Msg>, ink: u32, key: str, name: str, icon: str, m
 }
 
 /// A square button that is only an icon; its name shows while the pointer is over it.
-/// `last` is for the one at the window's right edge, whose name would not fit centred.
-fn icon_button(mut v: ui.View<Msg>, k: Tone, key: str, name: str, icon: str, under: u32, lit: u32, move msg: Msg, last: bool = false) {
+/// `last` is for the one at the window's right edge, whose name would not fit centred, and `up` for those with more buttons under them.
+fn icon_button(mut v: ui.View<Msg>, k: Tone, key: str, name: str, icon: str, under: u32, lit: u32, move msg: Msg, last: bool = false, up: bool = false) {
     let id = v.scope_id().child(key)
     v.stack(key, ui.Box { w: px(30.0), h: px(30.0) }) { mut v =>
         v.button_box("hit", name, .Fill, .Fill, v.style(ui.Style { font: UNSEEN, radius: ROUND_ROW, bg: .Some(rgb(under)), hover_bg: .Some(rgb(lit)), pressed_bg: .Some(rgb(k.mix(lit, 0.1))) }), move msg)
         v.system_symbol("icon", icon, 30.0, 15.0, 1u8, tint(rgb(k.ink)))
-        if v.hover_within(id) { tip(mut v, k, name, last) }
+        if v.hover_within(id) { if up { tip_up(mut v, k, name, 30.0, 30.0) } else { tip(mut v, k, name, last) } }
     }
 }
 
@@ -596,28 +625,41 @@ fn slider(mut v: ui.View<Msg>, k: Tone, key: str, name: str, value: f32, w: f32,
     }
 }
 
-priv fn tip(mut v: ui.View<Msg>, k: Tone, name: str, last: bool) {
-    let font = NOTE
-    let w = v.measure_text(name, font) + 18.0
-    // Under the button, over everything else.
-    v.col("tip", ui.Box { w: px(30.0), h: px(62.0), align: if last { .End } else { .Center }, pad: ui.Insets { left: 0.0, top: 36.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false, fade_enter: true, opacity_window: ui.OpacityWindow { start: 0.8, end: 1.0 }, transition: .Curve(ui.motion.DRIFT.exit) }) }) { mut v =>
-        v.decorative()
-        v.row("label", ui.Box { w: px(w), h: px(24.0), align: .Center, justify: .Center, style: bare_style(mut v, k, ROUND_ROW) }) { mut v =>
-            float_plate(mut v, k, w, 24.0, ROUND_ROW)
-            v.text("name", name, v.style(ui.Style { overlay: true, color: .Some(rgb(k.ink)), font }))
-        }
+const TIP_H: f32 = 24.0
+
+priv fn tip_style(mut v: ui.View<Msg>) -> ui.StyleId { v.style(ui.Style { overlay: true, blocks_input: false, fade_enter: true, opacity_window: ui.OpacityWindow { start: 0.8, end: 1.0 }, transition: .Curve(ui.motion.DRIFT.exit) }) }
+priv fn tip_label(mut v: ui.View<Msg>, k: Tone, name: str) {
+    let w = v.measure_text(name, NOTE) + 18.0
+    v.row("label", ui.Box { w: px(w), h: px(TIP_H), align: .Center, justify: .Center, style: bare_style(mut v, k, ROUND_ROW) }) { mut v =>
+        float_plate(mut v, k, w, TIP_H, ROUND_ROW)
+        v.text("name", name, v.style(ui.Style { overlay: true, color: .Some(rgb(k.ink)), font: NOTE }))
     }
 }
 
-/// The same over a button at the bottom of the window.
-fn tip_above(mut v: ui.View<Msg>, k: Tone, name: str, w: f32) {
-    let font = NOTE
-    v.col("tip", ui.Box { w: px(w), h: px(24.0), align: .Center, style: v.style(ui.Style { overlay: true, blocks_input: false, fade_enter: true, opacity_window: ui.OpacityWindow { start: 0.8, end: 1.0 }, transition: .Curve(ui.motion.DRIFT.exit) }) }) { mut v =>
+/// The name of a button of 30 points, under it and over everything else.
+priv fn tip(mut v: ui.View<Msg>, k: Tone, name: str, last: bool) {
+    v.col("tip", ui.Box { w: px(30.0), h: px(62.0), align: if last { .End } else { .Center }, pad: ui.Insets { left: 0.0, top: 36.0, right: 0.0, bottom: 0.0 }, style: tip_style(mut v) }) { mut v =>
         v.decorative()
-        v.row("label", ui.Box { w: px(v.measure_text(name, font) + 18.0), h: px(24.0), align: .Center, justify: .Center, style: bare_style(mut v, k, ROUND_ROW) }) { mut v =>
-            float_plate(mut v, k, v.measure_text(name, font) + 18.0, 24.0, ROUND_ROW)
-            v.text("name", name, v.style(ui.Style { overlay: true, color: .Some(rgb(k.ink)), font }))
-        }
+        tip_label(mut v, k, name)
+    }
+}
+
+/// The same over a button of `w` by `h`, for those at the bottom of the window.
+fn tip_up(mut v: ui.View<Msg>, k: Tone, name: str, w: f32, h: f32) {
+    v.col("tip", ui.Box { w: px(w), h: px(h), align: .Center, justify: .End, style: tip_style(mut v) }) { mut v =>
+        v.decorative()
+        tip_label(mut v, k, name)
+        v.spacer("button", px(w), px(h + 6.0))
+    }
+}
+
+/// The same at the left of a button in a row, past the `over` points that it and the buttons before it take. So it never lies on another row.
+fn tip_aside(mut v: ui.View<Msg>, k: Tone, name: str, w: f32, over: f32, room: f32) {
+    let name = fit_name(mut v, name, NOTE, std.num.max<f32>(room - 24.0, 40.0))
+    v.row("tip", ui.Box { w: px(w), h: px(w), align: .Center, justify: .End, style: tip_style(mut v) }) { mut v =>
+        v.decorative()
+        tip_label(mut v, k, name)
+        v.spacer("buttons", px(over + 6.0), px(1.0))
     }
 }
 

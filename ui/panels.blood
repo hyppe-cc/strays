@@ -31,9 +31,6 @@ pub const HEAD_ICON: f32 = 24.0
 pub const TAB_AROUND: f32 = 60.0
 /// The part of it that is the X.
 pub const TAB_SHUT: f32 = 22.0
-/// How narrow one behind gets before the one in front gives way too.
-priv const TAB_BEHIND: f32 = 72.0
-priv const TAB_FRONT: f32 = 120.0
 priv const TAB_NAME_MOST: f32 = 150.0
 /// How long panels take to glide to another place, and a tab that was let go.
 const GLIDE_NS: u64 = 250_000_000
@@ -51,8 +48,9 @@ pub struct Panels {
     pub broad: f32 = 0.0
     /// Whether the files were thin when that was last looked at.
     pub was_thin: bool = false
-    /// The first tab that a row with too many shows, at the right and at the bottom, and which one was in front then.
-    pub first: [u64; 2] = [0, 0]
+    /// How far a row with too many was moved, at the right and at the bottom, whether it glides there, and which tab was in front then.
+    pub slid: [f32; 2] = [0.0, 0.0]
+    pub soft: [bool; 2] = [false, false]
     pub fronts: [u64; 2] = [0, 0]
     /// How wide those rows were.
     pub rooms: [f32; 2] = [0.0, 0.0]
@@ -386,10 +384,18 @@ priv fn State.shown_tabs(s: State, side: Side) -> Vec<(Tab, bool)> {
     out
 }
 
-/// Where the tabs of a panel lie, in points of the window. When there are too many, those behind give way first.
+/// A whole row of tabs, also what lies out of sight at its ends. `x` and `w` are where it shows, and `most` how far it can be moved.
+pub struct Strip { pub tabs: Vec<TabSpot> = [], pub x: f32 = 0.0, pub w: f32 = 0.0, pub most: f32 = 0.0, pub off: f32 = 0.0, pub spills: bool = false }
+
+/// The tabs of a panel that are in sight, if only in part, in points of the window.
 pub fn State.tab_row(s: State, side: Side, rect: ui.Rect) -> Vec<TabSpot> {
+    let all = s.tab_strip(side, rect)
+    [t for t in all.tabs if t.x + t.w > all.x && t.x < all.x + all.w]
+}
+/// Where the tabs of a panel lie. When there are too many, those behind give up their X first.
+pub fn State.tab_strip(s: State, side: Side, rect: ui.Rect) -> Strip {
     let all = s.shown_tabs(side)
-    if all.is_empty() || rect.w <= 0.0 { return [] }
+    if all.is_empty() || rect.w <= 0.0 { return Strip {} }
     let n = all.len().to_f32()
     let whole_room = s.tabs_room(rect)
     let room = whole_room - TAB_GAP * (n - 1.0)
@@ -400,47 +406,48 @@ pub fn State.tab_row(s: State, side: Side, rect: ui.Rect) -> Vec<TabSpot> {
     for w in wide { full += w }
     let tight = full > room
     if tight { for i in 0..all.len() { if front != .Some(all[i].0) { wide[i] -= TAB_SHUT } } }
-    // Those behind give way first, down to their icon and a few letters, and then all of them.
-    let (most, behind) = (TAB_AROUND + TAB_NAME_MOST, TAB_AROUND + TAB_NAME_MOST)
-    while tab_sum(all, wide, front, most, behind) > room && (behind > TAB_BEHIND || most > TAB_FRONT) {
-        if behind > TAB_BEHIND { behind -= 1.0 } else { most -= 1.0 }
-    }
-    let out: Vec<TabSpot> = []
-    let x = rect.x + HEAD_PAD
-    // With still too many the row starts further on, and what does not fit is in the menu at its end.
-    let spill = tab_sum(all, wide, front, most, behind) > room
-    let start = if spill { std.num.min<u64>(s.panels.first[side_no(side)], all.len() - 1) } else { 0 }
-    if spill { whole_room -= HEAD_ICON + TAB_GAP }
-    for i in start..all.len() {
-        let w = whole(std.num.max<f32>(tab_width(wide[i], front == .Some(all[i].0), most, behind), HEAD_ICON))
-        if spill && !out.is_empty() && x + w > rect.x + HEAD_PAD + whole_room { break }
-        out.push(TabSpot { tab: all[i].0, x, w, hole: all[i].1, shuts: !tight || front == .Some(all[i].0) })
+    // Names stay as they are, to be read. With too many tabs the row can be moved, and the menu at its end has them all.
+    full = 0.0
+    for w in wide { full += w }
+    let spills = full > room
+    if spills { whole_room -= HEAD_ICON + TAB_GAP }
+    let out = Strip { x: rect.x + HEAD_PAD, w: std.num.max<f32>(whole_room, 0.0), spills }
+    let x: f32 = 0.0
+    for i in 0..all.len() {
+        let w = whole(std.num.max<f32>(std.num.min<f32>(wide[i], out.w), HEAD_ICON))
+        out.tabs.push(TabSpot { tab: all[i].0, x, w, hole: all[i].1, shuts: !tight || front == .Some(all[i].0) })
         x += w + TAB_GAP
     }
+    if spills { out.most = std.num.max<f32>(x - TAB_GAP - out.w, 0.0) }
+    out.off = std.num.clamp<f32>(s.panels.slid[side_no(side)], 0.0, out.most)
+    for i in 0..out.tabs.len() { out.tabs[i].x += out.x - out.off }
     out
 }
 fn side_no(side: Side) -> u64 { if side is .Right { 0 } else { 1 } }
 /// What the tabs have of the head: the rest is for the `+` and the way to put the panel away.
-priv fn State.tabs_room(s: State, rect: ui.Rect) -> f32 { rect.w - 2.0 * HEAD_PAD - (if s.plus_plugins().is_empty() { 1.0 } else { 2.0 }) * (HEAD_ICON + TAB_GAP) }
-/// How many tabs of a panel its row has no room for.
-pub fn State.tabs_hidden(s: State, side: Side, rect: ui.Rect) -> u64 { let all = s.shown_tabs(side).len(); let row = s.tab_row(side, rect).len(); all - std.num.min<u64>(row, all) }
-/// Moves a row with too many tabs by so many, or as far as it needs for the one in front.
-fn State.slide_tabs(mut s: State, side: Side, by: i64) {
-    let all = s.tabs_in(side).len()
-    let at = s.panels.first[side_no(side)].to_i64() + by
-    let rect = s.lay().at(side)
-    s.panels.first[side_no(side)] = std.num.clamp<i64>(at, 0, std.num.max<i64>(all.to_i64() - 1, 0)).to_u64()
-    // Never further than until the last one shows.
-    while s.panels.first[side_no(side)] > 0 {
-        let row = s.tab_row(side, rect)
-        if row.is_empty() { break }
-        s.panels.first[side_no(side)] -= 1
-        let more = s.tab_row(side, rect)
-        if more[more.len() - 1].tab == row[row.len() - 1].tab && more.len() > row.len() { continue }
-        s.panels.first[side_no(side)] += 1
-        break
-    }
+fn State.tabs_room(s: State, rect: ui.Rect) -> f32 { rect.w - 2.0 * HEAD_PAD - (if s.plus_plugins().is_empty() { 1.0 } else { 2.0 }) * (HEAD_ICON + TAB_GAP) }
+/// How many tabs of a panel are not wholly in sight, because its row has no room for them.
+pub fn State.tabs_hidden(s: State, side: Side, rect: ui.Rect) -> u64 {
+    let all = s.tab_strip(side, rect)
+    if !all.spills { return 0 }
+    let n: u64 = 0
+    for t in all.tabs { if t.x < all.x || t.x + t.w > all.x + all.w { n += 1 } }
+    std.num.max<u64>(n, 1)
 }
+/// The part of a tab that is in sight.
+pub fn State.tab_seen(s: State, side: Side, at: ui.Rect, t: TabSpot) -> ui.Rect {
+    let all = s.tab_strip(side, at)
+    let (from, to) = (std.num.max<f32>(t.x, all.x), std.num.min<f32>(t.x + t.w, all.x + all.w))
+    ui.Rect { x: from, w: std.num.max<f32>(to - from, 0.0), ..tab_rect(at, t) }
+}
+/// Moves a row with too many tabs, as the wheel does.
+fn State.slide_tabs(mut s: State, side: Side, by: f32) {
+    let all = s.tab_strip(side, s.lay().at(side))
+    s.panels.slid[side_no(side)] = std.num.clamp<f32>(all.off + by, 0.0, all.most)
+    if by != 0.0 { s.panels.soft[side_no(side)] = false }
+}
+/// How much of the next one shows beside the one that came into sight, so people see that there is more.
+priv const TAB_PEEK: f32 = 24.0
 /// The one in front is in sight each time it changed, or the room for its row did. In between people can look at the others.
 fn State.tend_tabs(mut s: State) {
     for side in [Side.Right, Side.Bottom] {
@@ -448,32 +455,20 @@ fn State.tend_tabs(mut s: State) {
         let front = s.front(side)
         let no: u64 = match front { .Some(.Run { no }) => no, .Some(.Page { no }) => no, .Some(.Preview) => std.u64.MAX, .None => 0 }
         let rect = s.lay().at(side)
-        if s.panels.fronts[at] == no && s.panels.rooms[at] == rect.w {
-            // Others may have closed, and then there is room for more of them.
-            if s.panels.first[at] > 0 { s.slide_tabs(side, 0) }
-            continue
-        }
+        let was = s.panels.slid[at]
+        // Others may have closed, and then the row is shorter.
+        if s.panels.fronts[at] == no && s.panels.rooms[at] == rect.w { if was > 0.0 { s.slide_tabs(side, 0.0) }; continue }
         s.panels.fronts[at] = no
         s.panels.rooms[at] = rect.w
-        let .Some(tab) = front else { s.panels.first[at] = 0; continue }
-        let all = s.tabs_in(side)
-        let place: u64 = 0
-        for i in 0..all.len() { if all[i] == tab { place = i } }
-        if place < s.panels.first[at] { s.panels.first[at] = place }
-        while s.panels.first[at] < place {
-            let seen = false
-            for t in s.tab_row(side, rect) { if t.tab == tab { seen = true } }
-            if seen { break }
-            s.panels.first[at] += 1
+        let all = s.tab_strip(side, rect)
+        let off = all.off
+        for t in all.tabs {
+            if front != .Some(t.tab) { continue }
+            if t.x < all.x + TAB_PEEK { off -= all.x + TAB_PEEK - t.x } else if t.x + t.w > all.x + all.w - TAB_PEEK { off += t.x + t.w - (all.x + all.w - TAB_PEEK) }
         }
-        s.slide_tabs(side, 0)
+        s.panels.slid[at] = std.num.clamp<f32>(off, 0.0, all.most)
+        s.panels.soft[at] = true
     }
-}
-priv fn tab_width(wide: f32, front: bool, most: f32, behind: f32) -> f32 { std.num.min<f32>(wide, if front { most } else { std.num.min<f32>(most, behind) }) }
-priv fn tab_sum(all: [(Tab, bool)], wide: [f32], front: Option<Tab>, most: f32, behind: f32) -> f32 {
-    let sum: f32 = 0.0
-    for i in 0..all.len() { sum += tab_width(wide[i], front == .Some(all[i].0), most, behind) }
-    sum
 }
 pub fn tab_rect(at: ui.Rect, t: TabSpot) -> ui.Rect { ui.Rect { x: t.x, y: at.y + TAB_TOP, w: t.w, h: TAB_H } }
 
@@ -483,7 +478,7 @@ pub fn State.tab_at(s: State, x: f32, y: f32) -> Option<Tab> {
     let lay = s.lay()
     for side in [Side.Right, Side.Bottom] {
         let at = lay.at(side)
-        for t in s.tab_row(side, at) { if covers(tab_rect(at, t), x, y) { return .Some(t.tab) } }
+        for t in s.tab_row(side, at) { if covers(s.tab_seen(side, at, t), x, y) { return .Some(t.tab) } }
     }
     .None
 }

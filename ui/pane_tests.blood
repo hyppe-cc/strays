@@ -135,6 +135,22 @@ test "several lines are asked about, unless the program can tell them apart" {
     assert s.paste("e\u{1b}[201~\nrm")
 }
 
+test "copied files and pictures go to the terminal they were pasted in, by their path" {
+    let s = bench()
+    send(mut s, .Go { folder: "/u/Work/demo" })
+    begun(mut s, "terminal", 1)
+    let no = s.sessions[0].no
+    s.paste_paths(no, "/tmp/a\\ b.png")
+    assert told_so(s) == "/tmp/a\\ b.png"
+    heard(mut s, "\u{1b}[?2004h")
+    s.paste_paths(no, "/tmp/c.png")
+    assert told_so(s).ends_with("\u{1b}[200~/tmp/c.png\u{1b}[201~")
+    let so_far = told_so(s)
+    s.paste_paths(no + 9, "/tmp/d.png")
+    s.paste_paths(no, "")
+    assert told_so(s) == so_far && !s.toast.text.is_empty()
+}
+
 test "a program cannot change what people copied, nor open anything" {
     let s = bench()
     send(mut s, .Go { folder: "/u/Work/demo" })

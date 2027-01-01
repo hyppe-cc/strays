@@ -16,8 +16,15 @@ static NSColor *color_of(uint32_t c) {
 }
 static NSFont *code_font(double size) { return [NSFont monospacedSystemFontOfSize:size weight:NSFontWeightMedium]; }
 
-@interface StraysListing : NSTextView <NSLayoutManagerDelegate, NSTextViewDelegate> {
+@interface StraysListing : NSTextView <NSLayoutManagerDelegate, NSTextViewDelegate, NSTextStorageDelegate> {
 @public
+    BOOL _edits;           // people can type in it
+    BOOL _filling;         // what changes now comes from Strays and not from people
+    uint64_t _typed;       // how often something was typed, and how often when this text came in
+    uint64_t _filled;
+    uint64_t _page;
+    NSMutableDictionary<NSNumber *, NSUndoManager *> *_undos;  // one for each page
+    NSMutableDictionary<NSNumber *, NSString *> *_left;        // and its text when people went to another
     NSColor *_ink[INKS];
     NSUInteger *_starts;   // where each line starts, in letters of macOS
     uint32_t *_numbers;    // its number, or 0 for one that is gone
@@ -33,6 +40,8 @@ static NSFont *code_font(double size) { return [NSFont monospacedSystemFontOfSiz
     NSMutableDictionary<NSNumber *, NSDictionary *> *_paints;
 }
 @end
+
+static void code_resized(StraysListing *t);
 
 // Beside the scroll view and not in it as a ruler: macOS lays the code under a ruler, where it shows when it is scrolled sideways.
 @interface StraysListingNumbers : NSView {
@@ -58,6 +67,123 @@ static NSFont *code_font(double size) { return [NSFont monospacedSystemFontOfSiz
     [both addEntriesFromDictionary:had];
     return both;
 }
+
+// ---- Typing -------------------------------------------------------------------------------
+
+// Lines and colours go along with every letter, here and at once: what the plugin says of the new text comes a moment later.
+- (void)textStorage:(NSTextStorage *)store didProcessEditing:(NSTextStorageEditActions)what range:(NSRange)now changeInLength:(NSInteger)by {
+    if (_filling || !_edits || !(what & NSTextStorageEditedCharacters)) return;
+    NSUInteger from = now.location, was = from + now.length - by;  // what was there ended here
+    for (NSUInteger i = 0; i < _runs; i++) {
+        // What is typed at the end of a word has its colour.
+        if (_ends[i] > was) _ends[i] += by;
+        else if (_ends[i] >= from && (_ends[i] > from || from)) _ends[i] = NSMaxRange(now);
+    }
+    if (!_count) return;
+    NSString *all = store.string;
+    NSUInteger first = [self lineOf:from], next = first + 1, more = 0;
+    while (next < _count && _starts[next] <= was) next++;
+    for (NSUInteger i = from; i < NSMaxRange(now); i++) if ([all characterAtIndex:i] == '\n') more++;
+    NSUInteger rest = _count - next, count = first + 1 + more + rest;
+    NSUInteger *starts = calloc(count, sizeof *starts);
+    uint32_t *numbers = calloc(count, sizeof *numbers);
+    uint8_t *kinds = calloc(count, 1), *cuts = calloc(count + 1, 1);
+    memcpy(starts, _starts, (first + 1) * sizeof *starts);
+    memcpy(kinds, _kinds, first + 1);
+    memcpy(cuts, _cuts, first + 1);
+    NSUInteger at = first + 1;
+    for (NSUInteger i = from; i < NSMaxRange(now); i++) if ([all characterAtIndex:i] == '\n') starts[at++] = i + 1;
+    for (NSUInteger i = 0; i < rest; i++) starts[at + i] = _starts[next + i] + by;
+    memcpy(kinds + at, _kinds + next, rest);
+    memcpy(cuts + at, _cuts + next, rest + 1);
+    for (NSUInteger i = 0; i < count; i++) numbers[i] = (uint32_t)i + 1;
+    free(_starts); free(_numbers); free(_kinds); free(_cuts);
+    _starts = starts; _numbers = numbers; _kinds = kinds; _cuts = cuts;
+    _count = count;
+}
+- (void)didChangeText {
+    [super didChangeText];
+    if (_filling || !_edits) return;
+    _typed++;
+    strays_post(STRAYS_EV_TYPED, _page, _typed, [self.string dataUsingEncoding:NSUTF8StringEncoding allowLossyConversion:YES]);
+    code_resized(self);
+}
+- (NSUndoManager *)undoManagerForTextView:(NSTextView *)v {
+    if (!_edits) return nil;
+    NSUndoManager *u = _undos[@(_page)];
+    if (!u) u = _undos[@(_page)] = [NSUndoManager new];
+    return u;
+}
+// Words only. A file that is dropped goes into the project, and macOS would type its path.
+- (NSArray<NSPasteboardType> *)readablePasteboardTypes { return @[NSPasteboardTypeString]; }
+- (void)updateDragTypeRegistration { [self unregisterDraggedTypes]; }
+- (BOOL)readSelectionFromPasteboard:(NSPasteboard *)board type:(NSPasteboardType)type {
+    NSString *text = [board stringForType:NSPasteboardTypeString];
+    if (!text || !_edits) return NO;
+    text = [[text stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"] stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
+    [self insertText:[text stringByReplacingOccurrencesOfString:@"\0" withString:@""] replacementRange:self.selectedRange];
+    return YES;
+}
+// macOS offers keys with Command to the window in front only, and here they work in whichever has them.
+- (void)keyDown:(NSEvent *)e {
+    if (e.modifierFlags & NSEventModifierFlagCommand && [self performKeyEquivalent:e]) return;
+    [super keyDown:e];
+}
+// The blank start of the line that holds `at`, up to there.
+- (NSString *)indentAt:(NSUInteger)at {
+    NSString *all = self.string;
+    NSUInteger from = _count ? _starts[[self lineOf:at]] : 0, end = from;
+    while (end < at && ([all characterAtIndex:end] == ' ' || [all characterAtIndex:end] == '\t')) end++;
+    return [all substringWithRange:NSMakeRange(from, end - from)];
+}
+// One step in, as the file itself does it: a tab, or the fewest blanks that any line starts with.
+- (NSString *)step {
+    NSString *all = self.string;
+    NSUInteger least = 0, looked = MIN(_count, 2000u);
+    for (NSUInteger i = 0; i < looked; i++) {
+        NSUInteger from = _starts[i], n = 0;
+        if (from < all.length && [all characterAtIndex:from] == '\t') return @"\t";
+        while (from + n < all.length && [all characterAtIndex:from + n] == ' ') n++;
+        // A single one is the edge of a comment, and a line of blanks says nothing.
+        if (n > 1 && from + n < all.length && [all characterAtIndex:from + n] != '\n' && (!least || n < least)) least = n;
+    }
+    return [@"" stringByPaddingToLength:least && least <= 8 ? least : 4 withString:@" " startingAtIndex:0];
+}
+- (void)insertNewline:(id)from {
+    if (!_edits) return;
+    [self insertText:[@"\n" stringByAppendingString:[self indentAt:self.selectedRange.location]] replacementRange:self.selectedRange];
+}
+// All the lines that are picked go one step in or out.
+- (void)shiftLines:(BOOL)out {
+    NSRange picked = self.selectedRange;
+    NSUInteger first = [self lineOf:picked.location], last = [self lineOf:NSMaxRange(picked)];
+    if (last > first && _starts[last] == NSMaxRange(picked)) last--;
+    NSUInteger start = _starts[first], end = last + 1 < _count ? _starts[last + 1] : self.string.length;
+    NSString *step = self.step, *was = [self.string substringWithRange:NSMakeRange(start, end - start)];
+    NSMutableArray<NSString *> *lines = [[was componentsSeparatedByString:@"\n"] mutableCopy];
+    for (NSUInteger i = 0; i <= last - first && i < lines.count; i++) {
+        NSString *line = lines[i];
+        if (!out) { if (line.length) lines[i] = [step stringByAppendingString:line]; continue; }
+        NSUInteger n = 0;
+        if ([line hasPrefix:@"\t"]) n = 1; else while (n < step.length && n < line.length && [line characterAtIndex:n] == ' ') n++;
+        lines[i] = [line substringFromIndex:n];
+    }
+    NSString *now = [lines componentsJoinedByString:@"\n"];
+    if ([now isEqualToString:was]) return;
+    [self insertText:now replacementRange:NSMakeRange(start, end - start)];
+    if (picked.length) [self setSelectedRange:NSMakeRange(start, now.length - ([now hasSuffix:@"\n"] ? 1 : 0))];
+    else [self setSelectedRange:NSMakeRange(MAX(start, (NSUInteger)MAX((NSInteger)picked.location + (NSInteger)now.length - (NSInteger)was.length, 0)), 0)];
+}
+- (void)insertTab:(id)from {
+    if (!_edits) return;
+    NSRange picked = self.selectedRange;
+    if (_count && picked.length && [self lineOf:picked.location] != [self lineOf:NSMaxRange(picked)]) { [self shiftLines:NO]; return; }
+    [self insertText:self.step replacementRange:picked];
+}
+- (void)insertBacktab:(id)from { if (_edits && _count) [self shiftLines:YES]; }
+// Escape gives the keys back to the files. Without this it would offer words.
+- (void)cancelOperation:(id)from { strays_let_keys_go(self); }
+
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
 - (BOOL)textView:(NSTextView *)v clickedOnLink:(id)link atIndex:(NSUInteger)i { strays_open_link(link); return YES; }
 
@@ -98,7 +224,7 @@ static NSFont *code_font(double size) { return [NSFont monospacedSystemFontOfSiz
         NSRectFill(NSMakeRect(0, y, self.bounds.size.width, h));
     }];
 }
-// Command-F searches in the code while it has the keyboard, and Command-G goes on.
+// Command-F searches in the code while it has the keyboard, and Command-G goes on. So do the keys of any text, with Command-S.
 - (BOOL)performKeyEquivalent:(NSEvent *)e {
     NSString *key = e.charactersIgnoringModifiers.lowercaseString;
     BOOL command = (e.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask & ~NSEventModifierFlagShift & ~NSEventModifierFlagCapsLock) == NSEventModifierFlagCommand;
@@ -109,6 +235,19 @@ static NSFont *code_font(double size) { return [NSFont monospacedSystemFontOfSiz
         it.tag = [key isEqualToString:@"f"] ? NSTextFinderActionShowFindInterface : e.modifierFlags & NSEventModifierFlagShift ? NSTextFinderActionPreviousMatch : NSTextFinderActionNextMatch;
         [self performTextFinderAction:it];
         return YES;
+    }
+    if (command && _edits && self.window.firstResponder == self) {
+        BOOL shift = e.modifierFlags & NSEventModifierFlagShift;
+        if ([key isEqualToString:@"s"] && !shift) { strays_post(STRAYS_EV_KEEP, _page, 0, nil); return YES; }
+        if ([key isEqualToString:@"z"]) {
+            NSUndoManager *u = self.undoManager;
+            if (shift) { if (u.canRedo) [u redo]; } else if (u.canUndo) [u undo];
+            return YES;
+        }
+        if ([key isEqualToString:@"x"]) { [self cut:nil]; return YES; }
+        if ([key isEqualToString:@"c"]) { [self copy:nil]; return YES; }
+        if ([key isEqualToString:@"v"]) { [self paste:nil]; return YES; }
+        if ([key isEqualToString:@"a"]) { [self selectAll:nil]; return YES; }
     }
     return [super performKeyEquivalent:e];
 }
@@ -333,10 +472,21 @@ static void map_scroll(StraysListing *t, double y);
 typedef struct { StraysListingBox *box; StraysListingScroll *scroll; StraysListing *text; StraysListingNumbers *numbers; StraysListingMap *map; NSTextStorage *store; uint64_t page; double side; BOOL maps; } CodePlace;
 static CodePlace g_code[2];
 static NSMutableDictionary<NSNumber *, NSNumber *> *g_at;  // how far each page was scrolled
+static NSMutableDictionary<NSNumber *, NSValue *> *g_caret;  // and where people were writing in it
 
 static BOOL code_wants(CodePlace *c, NSEvent *e) {
     // In the field of the search every key is its own.
     if (c->text.window.firstResponder != c->text) return YES;
+    if (c->text->_edits) {
+        // While people write, so is all but what the app does everywhere, such as Command-W and Control-1.
+        NSString *key = e.charactersIgnoringModifiers.lowercaseString;
+        if (e.modifierFlags & NSEventModifierFlagCommand) {
+            switch (e.keyCode) { case 51: case 117: case 123: case 124: case 125: case 126: return YES; default: break; }  // deleting, and the arrows
+            return key.length && [@"fgacxvzs" containsString:key];
+        }
+        if (e.modifierFlags & NSEventModifierFlagControl && key.length) return ![@"`123456789" containsString:key];
+        return YES;
+    }
     if (e.modifierFlags & NSEventModifierFlagCommand) {
         NSString *key = e.charactersIgnoringModifiers.lowercaseString;
         return [key isEqualToString:@"f"] || [key isEqualToString:@"g"] || [key isEqualToString:@"a"] || ([key isEqualToString:@"c"] && c->text.selectedRange.length);
@@ -347,7 +497,7 @@ static BOOL code_wants(CodePlace *c, NSEvent *e) {
 static CodePlace *code_place(uint32_t which) {
     CodePlace *c = &g_code[which & 1];
     if (c->text) return c;
-    if (!g_at) g_at = [NSMutableDictionary dictionary];
+    if (!g_at) { g_at = [NSMutableDictionary dictionary]; g_caret = [NSMutableDictionary dictionary]; }
     StraysListingBox *box = c->box = [[StraysListingBox alloc] initWithFrame:NSMakeRect(0, 0, 300, 300)];
     box.wantsLayer = YES;
     box.hidden = YES;
@@ -377,6 +527,16 @@ static CodePlace *code_place(uint32_t which) {
     t.incrementalSearchingEnabled = YES;
     layout.delegate = t;
     t.delegate = t;
+    c->store.delegate = t;
+    // Code is written as it is typed.
+    t.allowsUndo = YES;
+    t->_undos = [NSMutableDictionary dictionary];
+    t->_left = [NSMutableDictionary dictionary];
+    t.automaticQuoteSubstitutionEnabled = t.automaticDashSubstitutionEnabled = t.automaticTextReplacementEnabled = NO;
+    t.automaticSpellingCorrectionEnabled = t.continuousSpellCheckingEnabled = t.grammarCheckingEnabled = NO;
+    t.automaticLinkDetectionEnabled = t.automaticDataDetectionEnabled = t.automaticTextCompletionEnabled = t.smartInsertDeleteEnabled = NO;
+    t.inlinePredictionType = NSTextInputTraitTypeNo;
+    if (@available(macOS 15.0, *)) t.writingToolsBehavior = NSWritingToolsBehaviorNone;
     // A colour of ours for links, and no line under them.
     t.linkTextAttributes = @{NSCursorAttributeName: NSCursor.pointingHandCursor};
     s.documentView = t;
@@ -402,7 +562,13 @@ static CodePlace *code_place(uint32_t which) {
 }
 
 static double line_top(CodePlace *c, NSUInteger line) {
-    if (line >= c->text->_count || c->text->_starts[line] >= c->store.length) return 0;
+    if (line >= c->text->_count) return 0;
+    if (c->text->_starts[line] >= c->store.length) {
+        // The empty line at the end of what is being written.
+        if (!line) return 0;
+        [c->text.layoutManager ensureLayoutForTextContainer:c->text.textContainer];
+        return c->text.layoutManager.extraLineFragmentRect.origin.y + c->text.textContainerOrigin.y;
+    }
     // Until all above it is laid out, where it lies is a guess.
     [c->text.layoutManager ensureLayoutForCharacterRange:NSMakeRange(0, c->text->_starts[line] + 1)];
     NSUInteger g = [c->text.layoutManager glyphIndexForCharacterAtIndex:c->text->_starts[line]];
@@ -428,7 +594,10 @@ static void fit_beside(CodePlace *c) {
     BOOL wraps = c->text.textContainer.widthTracksTextView;
     NSSize edge = c->text->_formatted ? NSMakeSize(MAX(9, floor((w - PROSE_MOST) / 2)), 14) : NSMakeSize(4, 8);
     if (!NSEqualSizes(c->text.textContainerInset, edge)) c->text.textContainerInset = edge;
-    if (c->text.minSize.width != w) c->text.minSize = NSMakeSize(w, 0);
+    // What can be written in is as high as its place, so a press under the last line lands in it.
+    NSSize least = NSMakeSize(w, c->text->_edits ? c->scroll.contentView.bounds.size.height : 0);
+    if (!NSEqualSizes(c->text.minSize, least)) c->text.minSize = least;
+    if (c->text.frame.size.height < least.height) [c->text setFrameSize:NSMakeSize(c->text.frame.size.width, least.height)];
     if (wraps) c->text.textContainer.size = NSMakeSize(MAX(w - 2 * c->text.textContainerInset.width, 1), CGFLOAT_MAX);
     if (wraps ? c->text.frame.size.width != w : c->text.frame.size.width < w) [c->text setFrameSize:NSMakeSize(w, c->text.frame.size.height)];
     [c->map follow];
@@ -443,18 +612,44 @@ static void scroll_to(CodePlace *c, double y) {
     c->numbers.needsDisplay = YES;
     [c->map follow];
 }
+// What was typed can need more room for the numbers, and the map shows it too.
+static void fit_numbers(CodePlace *c) {
+    int digits = 1;
+    for (NSUInteger x = c->text->_count; x >= 10; x /= 10) digits++;
+    double side = 30 + 7 * MAX(digits, 3);
+    if (side != c->side) { c->side = side; fit_beside(c); }
+}
+static void code_resized(StraysListing *t) {
+    for (int i = 0; i < 2; i++) if (g_code[i].text == t) {
+        fit_numbers(&g_code[i]);
+        g_code[i].numbers.needsDisplay = g_code[i].map.needsDisplay = YES;
+        t.needsDisplay = YES;
+        [g_code[i].map follow];
+    }
+}
 static double map_line_top(StraysListing *t, NSUInteger line) { for (int i = 0; i < 2; i++) if (g_code[i].text == t) return line_top(&g_code[i], line); return 0; }
 static void map_scroll(StraysListing *t, double y) { for (int i = 0; i < 2; i++) if (g_code[i].text == t) scroll_to(&g_code[i], y); }
 static double scrolled(CodePlace *c) { return c->scroll.contentView.bounds.origin.y; }
 
 // `lines`: from which line, how many and what they are, three numbers each.
 void strays_code_text(uint32_t which, uint64_t page, const uint8_t *path, uint64_t path_len, const uint8_t *text, uint64_t len, const uint32_t *runs, uint64_t n, const uint32_t *lines, uint64_t line_n,
-                      const uint32_t *inks, uint64_t ink_count, const uint8_t *note, uint64_t note_len, uint32_t look) {
+                      const uint32_t *inks, uint64_t ink_count, const uint8_t *note, uint64_t note_len, uint32_t look, uint64_t seen) {
     @autoreleasepool {
         if (ink_count < INKS) return;
         CodePlace *c = code_place(which);
         StraysListing *t = c->text;
-        BOOL same = c->page == page, formatted = look & 1, wraps = look & 2;
+        BOOL same = c->page == page, formatted = look & 1, wraps = look & 2, edits = (look & 8) && !formatted && !note_len;
+        // Something was typed that Strays has not heard of: this text is older, and the next one is on its way.
+        if (same && t->_edits && t->_typed > t->_filled && seen < t->_typed) return;
+        NSString *all = strays_text(text, len);
+        // Only its colours are new, so nothing moves under whoever writes.
+        BOOL stays = same && edits && t->_edits && wraps == t.textContainer.widthTracksTextView && [c->store.string isEqualToString:all];
+        if (!stays) {
+            if (t->_edits) { [t breakUndoCoalescing]; g_caret[@(c->page)] = [NSValue valueWithRange:t.selectedRange]; t->_left[@(c->page)] = [c->store.string copy]; }
+            // What people did can only be undone in the text they did it in.
+            if (![t->_left[@(page)] isEqualToString:all]) [t->_undos removeObjectForKey:@(page)];
+            [t->_left removeObjectForKey:@(page)];
+        }
         // The line at the top stays there, also when lines that are gone come in above it.
         uint32_t kept = 0;
         double off = 0;
@@ -465,21 +660,29 @@ void strays_code_text(uint32_t which, uint64_t page, const uint8_t *path, uint64
         // Without lines it stays as far down as it was.
         double down = same && !t->_count ? scrolled(c) : 0;
         c->page = page;
+        t->_filling = YES;
+        t->_page = page;
+        t->_edits = edits;
+        BOOL toned = !stays || ![t->_ink[INK] isEqual:color_of(inks[INK])];
         for (int i = 0; i < INKS; i++) t->_ink[i] = color_of(inks[i]);
 
         t->_formatted = formatted;
         c->maps = look & 4;
-        t.horizontallyResizable = !wraps;
-        t.textContainer.widthTracksTextView = wraps;
-        if (!wraps) t.textContainer.size = NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX);
+        if (!stays) {
+            t.editable = edits;
+            t.richText = formatted;
+            t.insertionPointColor = t->_ink[INK];
+            t.horizontallyResizable = !wraps;
+            t.textContainer.widthTracksTextView = wraps;
+            if (!wraps) t.textContainer.size = NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX);
+        }
 
         NSMutableParagraphStyle *p = [NSMutableParagraphStyle new];
         p.lineSpacing = 2;
         p.defaultTabInterval = 28;
         p.tabStops = @[];
-        NSString *all = strays_text(text, len);
-        NSMutableAttributedString *say = [[NSMutableAttributedString alloc] initWithString:all
-            attributes:@{NSFontAttributeName: code_font(12), NSForegroundColorAttributeName: t->_ink[INK], NSParagraphStyleAttributeName: p}];
+        NSDictionary *plain = @{NSFontAttributeName: code_font(12), NSForegroundColorAttributeName: t->_ink[INK], NSParagraphStyleAttributeName: p};
+        NSMutableAttributedString *say = stays ? nil : [[NSMutableAttributedString alloc] initWithString:all attributes:plain];
         // The runs count bytes, and the text of macOS counts in pairs of them.
         free(t->_ends); free(t->_colors);
         t->_ends = calloc(n / 2 + 1, sizeof *t->_ends);
@@ -492,7 +695,7 @@ void strays_code_text(uint32_t which, uint64_t page, const uint8_t *path, uint64
             uint64_t end = MIN(len, at + runs[i]);
             NSUInteger units = 0;
             for (uint64_t b = at; b < end; b++) if ((text[b] & 0xC0) != 0x80) units += text[b] >= 0xF0 ? 2 : 1;
-            if (from + units > say.length) break;
+            if (from + units > all.length) break;
             at = end;
             from += units;
             if (!units) continue;
@@ -504,8 +707,8 @@ void strays_code_text(uint32_t which, uint64_t page, const uint8_t *path, uint64
         // Where each line starts, before the words under it.
         NSUInteger count = 1, size = all.length;
         for (uint64_t b = 0; b < len; b++) if (text[b] == '\n') count++;
-        // The end of the last line is not a line of its own.
-        if (len && text[len - 1] == '\n') count--;
+        // The end of the last line is not a line of its own, but where people write they can go there.
+        if (len && text[len - 1] == '\n' && !edits) count--;
         free(t->_starts); free(t->_numbers); free(t->_kinds); free(t->_cuts);
         t->_cuts = calloc(count + 1, 1);
         t->_starts = calloc(count, sizeof *t->_starts);
@@ -538,6 +741,7 @@ void strays_code_text(uint32_t which, uint64_t page, const uint8_t *path, uint64
             [c->store setAttributedString:say];
             [t setSelectedRange:NSMakeRange(0, 0)];
             scroll_to(c, same ? down : [g_at[@(page)] doubleValue]);
+            t->_filling = NO;
             t.needsDisplay = YES;
             return;
         }
@@ -546,14 +750,49 @@ void strays_code_text(uint32_t which, uint64_t page, const uint8_t *path, uint64
         for (uint32_t x = no; x >= 10; x /= 10) digits++;
         c->side = 30 + 7 * MAX(digits, 3);
         fit_beside(c);
+        if (stays) {
+            if (toned) { [c->store addAttribute:NSForegroundColorAttributeName value:t->_ink[INK] range:NSMakeRange(0, c->store.length)]; t.typingAttributes = plain; t.insertionPointColor = t->_ink[INK]; }
+            t->_filling = NO;
+            t.needsDisplay = c->numbers.needsDisplay = c->map.needsDisplay = YES;
+            [c->map paintLens];
+            return;
+        }
         [c->store setAttributedString:say];
-        [t setSelectedRange:NSMakeRange(0, 0)];
+        NSRange caret = edits ? [g_caret[@(page)] rangeValue] : NSMakeRange(0, 0);
+        [t setSelectedRange:NSMaxRange(caret) <= c->store.length ? caret : NSMakeRange(c->store.length, 0)];
+        t.typingAttributes = plain;
+        t->_filled = t->_typed;
         double y = same ? 0 : [g_at[@(page)] doubleValue];
         if (kept) for (NSUInteger i = kept - 1; i < count; i++) if (t->_numbers[i] == kept) { y = line_top(c, i) + off; break; }
         c->map.needsDisplay = YES;
         [c->map paintLens];
         scroll_to(c, y);
+        t->_filling = NO;
         t.needsDisplay = YES;
+    }
+}
+
+// What people typed in pages that are not saved is asked for before Strays quits, see strays_tty_leave.
+static uint32_t g_unsaved;
+void strays_code_unsaved(uint32_t n) { g_unsaved = n; }
+uint32_t strays_code_waiting(void) { return g_unsaved; }
+
+// For test runs: types, as the keys would.
+void strays_code_type(uint32_t which, const uint8_t *text, uint64_t len) {
+    @autoreleasepool {
+        StraysListing *t = code_place(which)->text;
+        [t.window makeFirstResponder:t];
+        NSString *say = strays_text(text, len);
+        if ([say isEqualToString:@"<undo>"]) [t.undoManager undo];
+        else if ([say isEqualToString:@"<redo>"]) [t.undoManager redo];
+        else if ([say isEqualToString:@"<enter>"]) [t insertNewline:nil];
+        else if ([say isEqualToString:@"<tab>"]) [t insertTab:nil];
+        else if ([say isEqualToString:@"<back>"]) [t deleteBackward:nil];
+        else if ([say isEqualToString:@"<all>"]) [t selectAll:nil];
+        else if ([say isEqualToString:@"<out>"]) [t insertBacktab:nil];
+        else if ([say isEqualToString:@"<end>"]) [t moveToEndOfDocument:nil];
+        else if ([say isEqualToString:@"<save>"]) strays_post(STRAYS_EV_KEEP, t->_page, 0, nil);
+        else [t insertText:say replacementRange:t.selectedRange];
     }
 }
 
@@ -581,7 +820,7 @@ void strays_code_place(uint32_t which, uint64_t host, float x, float y, float w,
         c->box.frame = NSMakeRect(x, root.bounds.size.height - y - h, w, h);
         fit_beside(c);
         strays_cover_view(c->box);
-        if (c->box.superview != root) [root addSubview:c->box];
+        if (c->box.superview != root) { [root addSubview:c->box]; strays_drop_front(); }
         c->numbers.needsDisplay = YES;
         // On a panel that slides in it is there from the start.
         if (softly) strays_fade(c->box, YES); else strays_at_once(c->box, YES);

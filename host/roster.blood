@@ -134,4 +134,4 @@ fn State.forget_plugin(mut s: State, id: str) {
 }
 
 /// What one may do in Strays, in the order of the question. The last part is what any of them can do.
-pub fn rights_of(p: Plugin) -> Vec<str> { [w.clone() for w in ["navigate", "pages", "side", "open", "changes.read", "changes.write", "bar"] if p.may.contains(w)] }
+pub fn rights_of(p: Plugin) -> Vec<str> { [w.clone() for w in ["navigate", "pages", "side", "open", "changes.read", "changes.write", "bar", "actions"] if p.may.contains(w)] }

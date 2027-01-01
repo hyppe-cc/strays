@@ -245,9 +245,9 @@ priv fn viewer_clip(s: State, mut v: ui.View<Msg>, k: Tone, w: f32) {
     let wide = w - 2.0 * ASIDE
     v.row("clip", ui.Box { h: px(CLIP_H), align: .Center, justify: .Center }) { mut v =>
         v.row("bar", ui.Box { w: px(wide), h: px(38.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { bg: .Some(rgb(k.card)), radius: ROUND_CARD, squircle: true }) }) { mut v =>
-            icon_button(mut v, k, "back", tr(s.lang, .Back15), "15.arrow.trianglehead.counterclockwise", k.card, k.lit(k.card), .Skip { by: -15.0 })
-            icon_button(mut v, k, "toggle", tr(s.lang, if s.clip.playing { .Pause } else { .Play }), if s.clip.playing { "pause.fill" } else { "play.fill" }, k.card, k.lit(k.card), .TogglePlay)
-            icon_button(mut v, k, "ahead", tr(s.lang, .Ahead15), "15.arrow.trianglehead.clockwise", k.card, k.lit(k.card), .Skip { by: 15.0 })
+            icon_button(mut v, k, "back", tr(s.lang, .Back15), "15.arrow.trianglehead.counterclockwise", k.card, k.lit(k.card), .Skip { by: -15.0 }, false, true)
+            icon_button(mut v, k, "toggle", tr(s.lang, if s.clip.playing { .Pause } else { .Play }), if s.clip.playing { "pause.fill" } else { "play.fill" }, k.card, k.lit(k.card), .TogglePlay, false, true)
+            icon_button(mut v, k, "ahead", tr(s.lang, .Ahead15), "15.arrow.trianglehead.clockwise", k.card, k.lit(k.card), .Skip { by: 15.0 }, false, true)
             // Of a fixed width, so the slider stays while the numbers change.
             v.text_box("at", clock_text(s.clip.at), px(48.0), .Hug, v.style(ui.Style { color: .Some(ink), text_align: .Some(.Right), font: small }))
             v.spacer("gap", px(4.0), px(1.0))
@@ -255,7 +255,7 @@ priv fn viewer_clip(s: State, mut v: ui.View<Msg>, k: Tone, w: f32) {
             slider(mut v, k, "seek", clock_text(s.clip.at), ratio, std.num.max<f32>(wide - 20.0 - 4.0 * 30.0 - 2.0 * 48.0 - 8.0 - 8.0 * 6.0, 60.0)) { x => .Seek { ratio: x } }
             v.spacer("gap2", px(4.0), px(1.0))
             v.text_box("length", clock_text(s.clip.duration), px(48.0), .Hug, v.style(ui.Style { color: .Some(ink), font: small }))
-            icon_button(mut v, k, "sound", tr(s.lang, if s.muted { .SoundOn } else { .SoundOff }), if s.muted { "speaker.slash.fill" } else { "speaker.wave.2.fill" }, k.card, k.lit(k.card), .Mute)
+            icon_button(mut v, k, "sound", tr(s.lang, if s.muted { .SoundOn } else { .SoundOff }), if s.muted { "speaker.slash.fill" } else { "speaker.wave.2.fill" }, k.card, k.lit(k.card), .Mute, false, true)
         }
     }
 }
@@ -334,6 +334,6 @@ priv fn act_button(mut v: ui.View<Msg>, k: Tone, it: ActItem, named: bool, font:
             v.system_symbol("icon", it.icon, ACT_ICON, 14.0, 1u8, tint(ink))
             if named { v.text("text", it.text, v.style(ui.Style { color: .Some(ink), font })) }
         }
-        if !named && v.hover_within(id) { tip_above(mut v, k, it.text, it.w) }
+        if !named && v.hover_within(id) { tip_up(mut v, k, it.text, it.w, 28.0) }
     }
 }

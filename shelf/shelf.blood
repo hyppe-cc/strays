@@ -129,7 +129,8 @@ priv fn State.is_expected(s: State, path: str) -> bool {
 /// The folders an errand puts files in.
 pub fn landing(e: Errand) -> Vec<str> {
     match e {
-        .Move { to, .. } => [to.clone()]
+        .Move { to, .. } | .Copy { to, .. } => [to.clone()]
+        .NewFile { dir, .. } => [dir.clone()]
         // Its name may get a number, when the first one is taken.
         .Group { dir, name, .. } | .FolderFor { dir, name, .. } => [if n < 2 { std.path.join(dir, name) } else { "${std.path.join(dir, name)} $n" } for n in 1..10]
         .Undo { trips, .. } => [std.path.parent(t.from) ?? "" for t in trips]
@@ -168,6 +169,8 @@ pub fn State.settle(mut s: State) {
 pub fn State.shelf_follow(mut s: State, o: Outcome, where_to: str) {
     // Undo takes back the latest errand, so the panel offers it only for its own.
     s.shelf.undo = false
+    // What was copied is still where it was.
+    if o.deed == .Copied { return }
     let moved: Vec<str> = []
     for t in o.trips { if s.shelf.paths.contains(t.from) { moved.push(t.to.clone()) } }
     if moved.is_empty() { return }

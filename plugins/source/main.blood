@@ -4,6 +4,9 @@ namespace strays_source
 
 @derive(std.Json) priv struct Context { project: str = "", language: str = "en" }
 @derive(std.Json) priv struct Hello { context: Context }
+/// What people chose about this plugin in Settings.
+@derive(std.Json) priv struct Chosen { id: str, to: str }
+@derive(std.Json) priv struct Options { options: Vec<Chosen> = [] }
 @derive(std.Json) priv struct PageRef { id: str }
 @derive(std.Json) priv struct RowRef { page: str, row: str }
 @derive(std.Json) priv struct RowAct { row: str, act: str }
@@ -19,13 +22,13 @@ namespace strays_source
 @derive(std.Json) struct Tree { title: str, note: str, acts: Vec<Act> = [], top: Vec<str> = [], compose: Option<Compose> = .None, rows: Vec<Row> }
 @derive(std.Json) struct Act { id: str, title: str, icon: str, ask: str = "", why: str = "" }
 @derive(std.Json) struct Compose { hint: str, send: str, off: bool, more: Vec<str>, fill: str }
-@derive(std.Json) struct Row { id: str, title: str, note: str = "", acts: Vec<str> = [], head: bool = false, path: str = "", mark: str = "", tone: str = "", plus: u64 = 0, minus: u64 = 0 }
+@derive(std.Json) struct Row { id: str, title: str, note: str = "", acts: Vec<str> = [], head: bool = false, depth: u64 = 0, path: str = "", mark: str = "", tone: str = "", plus: u64 = 0, minus: u64 = 0 }
 @derive(std.Json) priv struct CodeSet { id: str, code: Gone }
 @derive(std.Json) priv struct Gone { text: str, note: str }
 
 /// The project on screen, what changed in it, and the projects whose page is open.
-/// `tools` is there when something can be changed, and `fill` a message that goes back into the field.
-priv struct Desk { project: str = "", spanish: bool = false, now: Option<Look> = .None, open: Vec<str> = [], tools: Option<Tools> = .None, fill: str = "" }
+/// `tools` is there when something can be changed, and `fill` a message that goes back into the field. `group` is how people want the rows.
+priv struct Desk { project: str = "", spanish: bool = false, now: Option<Look> = .None, open: Vec<str> = [], tools: Option<Tools> = .None, fill: str = "", group: str = "kind" }
 
 /// Nobody goes through more rows. Strays takes no more changes than that.
 priv const ROWS_MOST: u64 = 2_000
@@ -40,6 +43,12 @@ pub fn main() fails { std.sys.IoError, jsonrpc.Error } {
 }
 
 priv fn hear(strays: strays_kit.Strays, mut d: Desk, said: strays_kit.Said) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, jsonrpc.Error } {
+    if said.what == "hello" || said.what == "options.changed" {
+        let read = try said.read<Options>()
+        let was = d.group.clone()
+        if read is .Ok(o) { for c in o.options { if c.id == "group" { d.group = c.to.clone() } } }
+        if said.what != "hello" { if d.group != was && d.open.contains(d.project) { show(strays, d)? }; return }
+    }
     if said.what == "hello" || said.what == "context.changed" {
         let c = Context {}
         if said.what == "hello" { let read = try said.read<Hello>(); if read is .Ok(h) { c = h.context.clone() } } else { let read = try said.read<Context>(); if read is .Ok(x) { c = x.clone() } }
@@ -97,9 +106,9 @@ priv fn do_act(strays: strays_kit.Strays, mut d: Desk, row: str, what: str) need
 }
 
 /// Looks again, and says what it found.
-priv fn again(strays: strays_kit.Strays, mut d: Desk) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, jsonrpc.Error } {
+priv fn again(strays: strays_kit.Strays, mut d: Desk) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, jsonrpc.Error } {
     if d.project.is_empty() { d.now = .None; return }
-    d.now = look(d.project)
+    d.now = look_with(d.tools, d.project)
     if d.now is .Some(l) {
         let files: Vec<Changed> = []
         // A file with two rows counts once. What is in the folder now says more than what is staged.
@@ -114,7 +123,7 @@ priv fn again(strays: strays_kit.Strays, mut d: Desk) needs { std.sys.Fs, std.sy
     if d.open.contains(d.project) { show(strays, d)? }
 }
 priv fn show(strays: strays_kit.Strays, d: Desk) needs { std.sys.Stdio } fails { std.sys.IoError, jsonrpc.Error } {
-    strays.tell("page.set", TreeSet { id: page_of(d.project), tree: tree_of(d.now, d.spanish, d.tools.is_some(), d.fill) })?
+    strays.tell("page.set", TreeSet { id: page_of(d.project), tree: tree_of(d.now, d.spanish, d.tools.is_some(), d.fill, d.group) })?
 }
 
 /// What can be done, in the words of people. `whole` and `new` are how many files are changed and new.
@@ -152,7 +161,7 @@ priv fn row_acts(i: Item) -> Vec<str> {
     }
 }
 priv fn part_acts(p: Part) -> Vec<str> { match p { .Clash => [], .Staged => ["unstage"], .Changed => ["revert-all", "stage"], .New => ["trash-all", "stage"] } }
-priv fn count_of(l: Look, p: Part) -> u64 { let n: u64 = 0; for i in l.items { if i.part == p { n += 1 } }; n }
+fn count_of(l: Look, p: Part) -> u64 { let n: u64 = 0; for i in l.items { if i.part == p { n += 1 } }; n }
 
 /// The field for the message, and its button. With nothing staged a commit takes everything, and the button says so.
 priv fn compose_of(d: Desk, l: Look, fill: str) -> Compose {
@@ -165,7 +174,7 @@ priv fn compose_of(d: Desk, l: Look, fill: str) -> Compose {
 }
 
 /// `writes` says that there is a git to change things with. Else people can only look.
-fn tree_of(now: Option<Look>, spanish: bool, writes: bool = false, fill: str = "") -> Tree {
+fn tree_of(now: Option<Look>, spanish: bool, writes: bool = false, fill: str = "", group: str = "kind") -> Tree {
     let d = Desk { spanish }
     let .Some(l) = now else { return Tree { title: d.say("No repository here", "Aquí no hay un repositorio"), note: "", rows: [] } }
     let n: u64 = 0
@@ -187,14 +196,54 @@ fn tree_of(now: Option<Look>, spanish: bool, writes: bool = false, fill: str = "
         for i in 0..l.items.len() { if l.items[i].part == part { of.push(i) } }
         if of.is_empty() { continue }
         t.rows.push(Row { id: key.clone(), title: title.clone(), note: "${of.len()}", head: true, acts: if writes { part_acts(part) } else { [] } })
-        for i in of {
-            if t.rows.len() >= ROWS_MOST { break }
-            let name = l.items[i].name
-            let dir = std.path.parent(name) ?? ""
-            t.rows.push(Row { id: "$key:${l.items[i].path}", title: std.path.file_name(name) ?? name.clone(), note: if dir == "." { "" } else { dir }, acts: if writes { row_acts(l.items[i]) } else { [] }, path: l.items[i].path.clone(), mark: l.items[i].mark.clone(), tone: l.items[i].tone.clone(), plus: l.items[i].plus, minus: l.items[i].minus })
+        for (name, title, items) in grouped(l, of, group, d) {
+            if !title.is_empty() && t.rows.len() < ROWS_MOST { t.rows.push(Row { id: "$key/$name", title: title.clone(), note: "${items.len()}", head: true, depth: 1 }) }
+            for i in items {
+                if t.rows.len() >= ROWS_MOST { break }
+                let at = l.items[i].name
+                let dir = std.path.parent(at) ?? ""
+                t.rows.push(Row { id: "$key:${l.items[i].path}", title: std.path.file_name(at) ?? at.clone(), note: if dir == "." || group == "folder" { "" } else { dir }, acts: if writes { row_acts(l.items[i]) } else { [] }, depth: if title.is_empty() { 0 } else { 1 }, path: l.items[i].path.clone(), mark: l.items[i].mark.clone(), tone: l.items[i].tone.clone(), plus: l.items[i].plus, minus: l.items[i].minus })
+            }
         }
     }
     t
+}
+
+/// The files of one part in the order people look at them, each group with a name for its row and a title, or none.
+priv fn grouped(l: Look, of: Vec<u64>, group: str, d: Desk) -> Vec<(str, str, Vec<u64>)> {
+    if group == "none" { return [("", "", of.clone())] }
+    if group == "folder" {
+        // Those at the root come first, and need no name.
+        let out: Vec<(str, str, Vec<u64>)> = [("", "", [])]
+        for i in of {
+            let dir = std.path.parent(l.items[i].name) ?? ""
+            if dir == "." { dir = "" }
+            let at: Option<u64> = .None
+            for n in 0..out.len() { if out[n].0 == dir { at = .Some(n) } }
+            if at is .Some(n) { out[n].2.push(i) } else { out.push((dir.clone(), dir.clone(), [i])) }
+        }
+        return out
+    }
+    let out: Vec<(str, str, Vec<u64>)> = [("", "", []), ("tests", d.say("Tests", "Pruebas"), []), ("hidden", d.say("Hidden files", "Archivos ocultos"), [])]
+    for i in of {
+        let at: u64 = match kind_of(l.items[i].name) { .Plain => 0, .Test => 1, .Hidden => 2 }
+        out[at].2.push(i)
+    }
+    out.retain { g => !g.2.is_empty() }
+    out
+}
+@derive(Copy, Eq, Show) enum Kind { Plain, Test, Hidden }
+/// What a file is for whoever looks over a change: their work, its tests, or settings that start with a dot.
+fn kind_of(name: str) -> Kind {
+    let tries = false
+    let parts = name.split("/")
+    for i in 0..parts.len() {
+        let p = parts[i]
+        if p.starts_with(".") { return .Hidden }
+        if i + 1 < parts.len() { if p == "tests" || p == "__tests__" { tries = true }; continue }
+        if p.contains(".test.") || p.contains(".spec.") || p.contains("_test.") || p.contains("_tests.") || p.ends_with("Test.php") { tries = true }
+    }
+    if tries { .Test } else { .Plain }
 }
 
 /// Opens it as a click on the file does. Of one that is gone there is nothing to send, so its page only says that.
