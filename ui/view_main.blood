@@ -172,6 +172,7 @@ priv fn grid_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'n' }, cmd, .NewFile)
     v.key(.Char { ch: 's' }, cmd, .SaveFront)
     v.key(.Char { ch: 'c' }, cmd, .Do { act: .Copy })
+    v.key(.Char { ch: 'v' }, cmd, .PasteIn { dir: "" })
     v.key(.Char { ch: 'f' }, cmd, .FocusSearch)
     v.key(.Char { ch: 'o' }, cmd, .Do { act: .Open })
     v.key(.Char { ch: 'r' }, cmd, .Do { act: .Reveal })

@@ -105,6 +105,9 @@ pub extern service Native {
     fn tty_open(no: u64, dir: [u8], run: [u8], env: [u8], rows: u32, cols: u32) = "strays_tty_open"
     fn link_open(no: u64, id: [u8], program: [u8], own: u32, print: [u8]) = "strays_link_open"
     fn tty_read(fd: i32, mut out: [u8]) -> i64 = "strays_tty_read"
+    fn path_find(no: u64, paths: [u8]) = "strays_path_find"
+    fn path_bring(path: [u8]) = "strays_path_bring"
+    fn paste_in(dir: [u8], scripted: u32) -> u32 = "strays_paste_in"
     fn tty_paste(no: u64, scripted: u32) -> u32 = "strays_tty_paste"
     fn tty_write(fd: i32, bytes: [u8]) -> i64 = "strays_tty_write"
     fn tty_size(fd: i32, rows: u32, cols: u32, width: u32, height: u32) = "strays_tty_size"
@@ -154,7 +157,10 @@ pub enum NativeEvent {
     /// `own_w` and `own_h` are the size of the picture itself, or 0.
     Thumb { request: u64, w: u64, h: u64, own_w: f32, own_h: f32, rgba: std.bytes.Bytes }
     ThumbFailed { request: u64 }
-    RightClick { host: u64, x: f32, y: f32 }
+    /// `control`: with the left button and Control.
+    RightClick { host: u64, x: f32, y: f32, control: bool }
+    /// What is there of the paths that were asked about, or "".
+    PathFound { no: u64, path: str, at: u64, folder: bool }
     PlayEnded
     Reopen
     /// The pointer began to drag from this point.
@@ -168,6 +174,9 @@ pub enum NativeEvent {
     KeepPage { page: u64 }
     /// Copied files or a picture, as paths for the terminal that asked. "" when it failed.
     Pasted { no: u64, text: str }
+    /// Copied files for the folder `to`, or a picture that waits at `picture` and was copied at `time`.
+    PasteIn { to: str, paths: Vec<str> }
+    PictureIn { to: str, picture: str, time: str }
     DropIn { to: str, paths: Vec<str>, copy: bool, opens: bool }
     /// The controls of the bar.
     Search { text: str }
@@ -246,8 +255,9 @@ pub fn next_event() -> Option<NativeEvent> needs { Native } {
         }
         if kind == 4 { return .Some(.ThumbFailed { request: a }) }
         if kind == 5 {
-            return .Some(.RightClick { host: a, x: (b >> 32).to_f32() / 64.0, y: (b & 0xffff_ffff).to_f32() / 64.0 })
+            return .Some(.RightClick { host: a, x: (b >> 32).to_f32() / 64.0, y: (b & 0xffff_ffff).to_f32() / 64.0, control: len > 0 })
         }
+        if kind == 36 { return .Some(.PathFound { no: a, path: if len == 0 { "" } else { payload_text(len) ?? "" }, at: b >> 1, folder: b & 1 == 1 }) }
         if kind == 6 { return .Some(.PlayEnded) }
         if kind == 7 { return .Some(.Reopen) }
         if kind == 8 { return .Some(.Drag { host: a, x: (b >> 32).to_f32() / 64.0, y: (b & 0xffff_ffff).to_f32() / 64.0 }) }
@@ -260,6 +270,11 @@ pub fn next_event() -> Option<NativeEvent> needs { Native } {
             if all.len() > 1 { return .Some(.DropIn { to: all[0].clone(), paths: all.slice(1, all.len()), copy: a & 2 != 0, opens: a & 4 != 0 }) }
         }
         if kind == 32 { let read = try payload_text(len); if read is .Ok(text) { return .Some(.Typed { page: a, nth: b, text }) } }
+        if kind == 35 {
+            let parts = (if len == 0 { "" } else { payload_text(len) ?? "" }).split("\0")
+            if a == 0 { return .Some(.PasteIn { to: parts[0].clone(), paths: parts.slice(1, parts.len()) }) }
+            return .Some(.PictureIn { to: parts[0].clone(), picture: if parts.len() == 3 { parts[1].clone() } else { "" }, time: if parts.len() == 3 { parts[2].clone() } else { "" } })
+        }
         if kind == 34 { return .Some(.Pasted { no: a, text: if len == 0 { "" } else { payload_text(len) ?? "" } }) }
         if kind == 33 { return .Some(.KeepPage { page: a }) }
         if kind == 10 {

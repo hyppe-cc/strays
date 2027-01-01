@@ -3,6 +3,7 @@
   "icon": "terminal",
   "api": 1,
   "run": "",
+  "start": { "title": "Open Terminal", "es": "Abrir terminal" },
   "program": "terminal",
   "may": ["navigate", "open"],
   "panel": "bottom",

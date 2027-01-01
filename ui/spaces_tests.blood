@@ -262,9 +262,15 @@ test "the name of a space is typed in the row, which it has to itself" {
     assert row.bin.w == 0.0 && row.spaces[0].w == 0.0 && s.row_at(SIDE_PAD + 1.0, spaces_top(s.win_h) + 5.0) == .Some(.Space { at: 1 })
     let r = rig(s)
     assert r.scene.rect_of(s.typed_field(.Space { id: 2 })).is_some()
+    s.todo.clear()
+    // What is pasted while a name is typed is meant for the name.
+    input(mut r, mut s, .Key { key: .Char { ch: 'v' }, mods: ui.Mods { cmd: true } })
+    for t in s.todo { assert !(t is .PasteIn { .. }) }
     s.naming.field.set(" Studio ")
     input(mut r, mut s, .Key { key: .Enter })
     assert s.naming.what is .None && s.space_name(1) == "Studio" && s.row().bin.w > 0.0
+    input(mut r, mut s, .Key { key: .Char { ch: 'v' }, mods: ui.Mods { cmd: true } })
+    assert s.todo.pop()? is .PasteIn { .. }
     // Escape goes back, an empty name is none, and another space is done with it.
     for keep in [false, true] {
         send(mut s, .NameSpace { id: 2, pressed: false })

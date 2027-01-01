@@ -468,6 +468,35 @@ static void keep(Shell *s) {
     });
 }
 
+- (void)findPath:(NSArray<NSString *> *)paths reply:(void (^)(NSString *, uint64_t, BOOL))reply {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ @autoreleasepool {
+        uint64_t at = 0;
+        for (NSString *path in paths) {
+            struct stat is, link;
+            // What is too long for a path is none. Asking for it the short way would throw, and end every terminal.
+            char p[PATH_MAX];
+            if (path.isAbsolutePath && [path getFileSystemRepresentation:p maxLength:sizeof p] && stat(p, &is) == 0 && lstat(p, &link) == 0) {
+                // A link stays itself, and only the folders around it are followed.
+                NSString *whole = path;
+                char real[PATH_MAX];
+                if (!S_ISLNK(link.st_mode) || S_ISDIR(is.st_mode)) { if (realpath(p, real)) whole = @(real); }
+                else if ([path.stringByDeletingLastPathComponent getFileSystemRepresentation:p maxLength:sizeof p] && realpath(p, real)) whole = [@(real) stringByAppendingPathComponent:path.lastPathComponent];
+                reply(whole, at, S_ISDIR(is.st_mode));
+                return;
+            }
+            at++;
+        }
+        reply(@"", 0, NO);
+    } });
+}
+- (void)bringPath:(NSString *)path {
+    NSString *stray = [[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"../../Resources/stray"] stringByStandardizingPath];
+    NSTask *t = [NSTask new];
+    t.executableURL = [NSURL fileURLWithPath:stray];
+    t.arguments = @[@"-a", @"--", path];
+    t.standardInput = t.standardOutput = t.standardError = NSFileHandle.fileHandleWithNullDevice;
+    [t launchAndReturnError:nil];
+}
 - (void)keepPicture:(NSData *)png reply:(void (^)(NSString *))reply {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *dir = [NSTemporaryDirectory().stringByStandardizingPath stringByAppendingPathComponent:@"strays-pictures"];

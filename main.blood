@@ -393,8 +393,12 @@ priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: st
                 // The code view counts a page twice, as text and formatted.
                 .Typed { page, nth, text } => { st.typed_in(page / 2, nth, text); r.invalidate(.Main) }
                 .Pasted { no, text } => { st.paste_paths(no, text); r.invalidate(.Main) }
+                .PasteIn { to, paths } => { send(mut st, .CopyInto { paths, to }); r.invalidate(.Main) }
+                .PictureIn { to, picture, time } => { st.picture_in(to, picture, time); r.invalidate(.Main) }
                 .KeepPage { page } => { send(mut st, .SavePage { no: page / 2 }); r.invalidate(.Main) }
-                .RightClick { host, x, y } => {
+                .PathFound { no, path, at, folder } => { st.path_found(no, path, at, folder); r.invalidate(.Main) }
+                .RightClick { host, x, y, control } => {
+                    if control && host != 0 && host != peek_host { if st.press_path_at(x, y) { r.invalidate(.Main); continue } }
                     if host == 0 { choose(mut st, shelf_menu(st), host, x, y) } else if host == peek_host && !st.peek.is_empty() { right_click(mut st.peek[0], host, x, y) } else { right_click(mut st, host, x, y) }
                     r.invalidate_all()
                 }
@@ -506,6 +510,7 @@ priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: st
                 continue
             }
             if u is .Read { sheet } { st.sheet_read(sheet.clone()); r.invalidate(.Main); continue }
+            if u is .Hidden { root, branches } { st.found_hidden(root, branches); r.invalidate(.Main); continue }
             if u is .Tree { root, branches } { st.grow(root, branches); r.invalidate(.Main); continue }
             let door = st.sync.trash
             let fresh = apply(mut st.lib, mut st.sync, move u)
@@ -627,6 +632,9 @@ priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: st
                     let name = if st.lib.project_of(dir).is_empty() { folder_name(said) } else { dotted_name(said) }
                     if !name.is_empty() { st.todo.push(.Run { errand: .Group { paths: paths.clone(), dir: dir.clone(), name }, ask: .None }) }
                 }
+                .PasteIn { dir } => if Native.paste_in(dir, if scripted { 1 } else { 0 }) == 0 { say(mut st, tr(st.lang, .NoPaste), false); r.invalidate(.Main) }
+                .FindPath { no, paths } => Native.path_find(no, nul_joined(paths))
+                .FetchPath { path } => { if scripted { std.sys.Stdio.eprintln("fetch $path"); continue }; Native.path_bring(path) }
                 .NameFile { dir } => {
                     let (title, info) = (tr(st.lang, .NewFile), "${tr(st.lang, .NewFileInfo)} ${st.place_name(dir)}.")
                     let typed: Option<str> = if scripted {
@@ -834,6 +842,7 @@ priv fn run(lister: std.sync.Channel<Job>, live: std.sync.Channel<Job>, news: st
                     let from: Rules = if st.from_home() { Rules { roots: [home.clone()], skip: [st.trash.clone(), std.path.join(home, "Library")], plain: plain_dirs(st) } } else { rules.clone() }
                     if !st.query.folder.is_empty() { let _ = live.try_send(.Inside { dir: st.query.folder.clone(), rules: move from }) }
                 }
+                .ListHidden => { let dirs = st.lib.hides_in(st.query); if !dirs.is_empty() { let _ = live.try_send(.Hidden { root: st.query.folder.clone(), dirs }) } }
                 .ListTree => { if !st.project().is_empty() { let _ = live.try_send(.Tree { root: st.query.folder.clone(), dirs: st.tree_dirs() }) } }
                 .ListTrash => { let _ = live.try_send(.Trash { dir: st.trash.clone() }) }
                 .FocusSearch => Native.bar_focus()

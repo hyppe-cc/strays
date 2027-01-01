@@ -403,10 +403,42 @@ static uint64_t place(NSWindow *win, NSPoint p) {
 }
 
 // macOS moves the window by itself and never says when it is done, so this looks at the button.
-static void lock_when_released(NSWindow *win) {
+// `size` is what the window had. When macOS changes it under the finger it gets it back; what it does after the release,
+// at an edge of the screen, is what people asked for.
+static void lock_when_released(NSWindow *win, NSSize size, BOOL changed) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-        if (NSEvent.pressedMouseButtons & 1) lock_when_released(win); else win.movable = NO;
+        NSSize now = win.frame.size;
+        if (NSEvent.pressedMouseButtons & 1) { lock_when_released(win, size, !NSEqualSizes(now, size)); return; }
+        win.movable = NO;
+        if (!changed) return;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            NSRect f = win.frame;
+            if (!NSEqualSizes(f.size, now) || NSEqualSizes(now, size)) return;
+            [win setFrame:NSMakeRect(NSMidX(f) - size.width / 2, NSMaxY(f) - size.height, size.width, size.height) display:YES];
+        });
     });
+}
+
+// Whether the window fills the screen, or a half or a quarter of it. macOS gives one that it put there its old size back
+// as soon as it is dragged, so Strays moves those by itself.
+static BOOL fills_part(NSWindow *win) {
+    if (!win.screen || win.styleMask & NSWindowStyleMaskFullScreen) return NO;
+    if (win.zoomed) return YES;
+    NSRect f = win.frame, v = win.screen.visibleFrame;
+    const double near = 12;  // macOS can leave a margin
+    return (fabs(NSMinX(f) - NSMinX(v)) < near) + (fabs(NSMaxX(f) - NSMaxX(v)) < near) + (fabs(NSMinY(f) - NSMinY(v)) < near) + (fabs(NSMaxY(f) - NSMaxY(v)) < near) >= 2;
+}
+static BOOL g_carried;      // Strays moves the window
+static NSPoint g_move_from, g_move_origin;
+static NSPoint on_screen(NSEvent *e) {
+    CGPoint p = e.CGEvent ? CGEventGetLocation(e.CGEvent) : CGPointZero;
+    return e.CGEvent ? NSMakePoint(p.x, NSMaxY(NSScreen.screens.firstObject.frame) - p.y) : NSEvent.mouseLocation;
+}
+static void move_to(NSWindow *win, NSPoint at) {
+    NSPoint to = NSMakePoint(g_move_origin.x + at.x - g_move_from.x, g_move_origin.y + at.y - g_move_from.y);
+    // Its strip never goes under the menu bar, where nobody could take it again.
+    for (NSScreen *s in NSScreen.screens) if (NSPointInRect(at, s.frame)) to.y = MIN(to.y, NSMaxY(s.visibleFrame) - win.frame.size.height);
+    [win setFrameOrigin:to];
 }
 
 // 1 to 9 when a key is that number with only Control held, or 0. It goes by the place of the key, for some keyboards
@@ -433,10 +465,18 @@ int32_t strays_track_clicks(uint64_t host) {
         // macOS moves a window by its top strip before a control there sees the press, the size slider included.
         // So it never does that here, and a drag that starts on the empty part of the strip asks for the move.
         strays_window(host).movable = NO;
-        g_monitors[@(host)] = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskRightMouseDown | NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged | NSEventMaskMouseMoved | NSEventMaskMagnify | NSEventMaskOtherMouseDown | NSEventMaskSwipe | NSEventMaskKeyDown
+        g_monitors[@(host)] = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskRightMouseDown | NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp | NSEventMaskMouseMoved | NSEventMaskMagnify | NSEventMaskOtherMouseDown | NSEventMaskSwipe | NSEventMaskKeyDown
             handler:^NSEvent *(NSEvent *e) {
                 NSWindow *win = strays_window(host);
                 if (!win || e.window != win) return e;
+                if (e.type == NSEventTypeLeftMouseUp) {
+                    // The one that lets go off to the side is our own.
+                    if (!g_carried || e.locationInWindow.x == -100) return e;
+                    g_carried = NO;
+                    return nil;
+                }
+                if (g_carried && e.type == NSEventTypeLeftMouseDragged) { move_to(win, on_screen(e)); return nil; }
+                if (e.type == NSEventTypeLeftMouseDown || e.type == NSEventTypeMouseMoved) g_carried = NO;
                 // Over a native view the canvas hears nothing of the mouse, and a floating sidebar would stay.
                 if (e.type == NSEventTypeMouseMoved) {
                     static BOOL over;
@@ -473,9 +513,16 @@ int32_t strays_track_clicks(uint64_t host) {
                         // macOS keeps the release to itself, so whatever was pressed is let go off to the side.
                         [NSApp postEvent:[NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:NSMakePoint(-100, -100) modifierFlags:0
                             timestamp:e.timestamp windowNumber:win.windowNumber context:nil eventNumber:0 clickCount:1 pressure:0] atStart:NO];
+                        if (fills_part(win)) {
+                            g_carried = YES;
+                            g_move_from = on_screen(e);
+                            g_move_origin = win.frame.origin;
+                            return nil;
+                        }
+                        NSSize size = win.frame.size;
                         win.movable = YES;
                         [win performWindowDragWithEvent:e];
-                        lock_when_released(win);
+                        lock_when_released(win, size, NO);
                         return nil;
                     }
                     if (!g_may_drag || hypot(p.x - g_down.x, p.y - g_down.y) < 5) return e;
@@ -502,7 +549,7 @@ int32_t strays_track_clicks(uint64_t host) {
                     g_may_drag = !g_on_strip && (!main || !g_place_count || NSPointInRect(at, g_places[0]));
                     return e;
                 }
-                strays_post(STRAYS_EV_RIGHT_CLICK, host, place(win, p), nil);
+                strays_post(STRAYS_EV_RIGHT_CLICK, host, place(win, p), e.type == NSEventTypeLeftMouseDown ? [NSData dataWithBytes:"c" length:1] : nil);
                 return nil;
             }];
         return 0;

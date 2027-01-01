@@ -130,7 +130,7 @@ priv fn State.is_expected(s: State, path: str) -> bool {
 pub fn landing(e: Errand) -> Vec<str> {
     match e {
         .Move { to, .. } | .Copy { to, .. } => [to.clone()]
-        .NewFile { dir, .. } => [dir.clone()]
+        .NewFile { dir, .. } | .Picture { dir, .. } => [dir.clone()]
         // Its name may get a number, when the first one is taken.
         .Group { dir, name, .. } | .FolderFor { dir, name, .. } => [if n < 2 { std.path.join(dir, name) } else { "${std.path.join(dir, name)} $n" } for n in 1..10]
         .Undo { trips, .. } => [std.path.parent(t.from) ?? "" for t in trips]

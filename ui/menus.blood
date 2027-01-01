@@ -347,6 +347,7 @@ priv fn make_items(s: State, mut m: Vec<MenuItem>, dir: str) {
     if s.in_trash() || s.alone || !dir.starts_with("/") { return }
     item(mut m, ".${tr(s.lang, .NewFileItem)}", .NewIn { dir: dir.clone(), file: true }, "doc.badge.plus")
     item(mut m, ".${tr(s.lang, .NewFolderItem)}", .NewIn { dir: dir.clone(), file: false }, "folder.badge.plus")
+    item(mut m, ".${tr(s.lang, .Paste)}", .PasteIn { dir: dir.clone() }, "doc.on.clipboard", "⌘V")
 }
 
 /// For the rest of the sidebar.

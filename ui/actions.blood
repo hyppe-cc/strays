@@ -34,7 +34,8 @@ pub fn State.actions(s: State) -> Vec<Action> {
     for p in s.plugins {
         if !p.terms || s.is_among(p) { continue }
         let can = !here.is_empty() && (project || !p.projects) && s.has_marks(here, p.marks)
-        out.push(Action { id: p.id.clone(), label: p.name.clone(), name: "${tr(l, .NewOne)} ${p.name}", icon: p.icon.clone(), msg: .RunMore { id: p.id.clone(), side: s.home_side(p) }, can })
+        let name = p.start_name(l)
+        out.push(Action { id: p.id.clone(), label: short(name), name, icon: p.icon.clone(), msg: .RunMore { id: p.id.clone(), side: s.home_side(p) }, can })
     }
     out.push(own_action("new-file", tr(l, .NewFileItem), "doc.badge.plus", .NewFile, free))
     out.push(own_action("new-folder", tr(l, .NewFolderItem), "folder.badge.plus", .NewFolder, free))
@@ -48,6 +49,14 @@ pub fn State.actions(s: State) -> Vec<Action> {
         }
     }
     out
+}
+/// What opens one more terminal of it. Only the name would read as one that is open.
+fn Plugin.start_name(p: Plugin, l: Lang) -> str {
+    if p.start is .Some(s) {
+        if l == .Es && !s.es.is_empty() { return s.es.clone() }
+        if !s.title.is_empty() { return s.title.clone() }
+    }
+    "${tr(l, .OpenOne)} ${p.name}"
 }
 priv fn own_action(id: str, name: str, icon: str, move msg: Msg, can: bool) -> Action { Action { id: id.clone(), label: short(name), name: name.clone(), icon: icon.clone(), msg, can } }
 /// Without the dots that say that a question follows.
@@ -91,9 +100,15 @@ pub fn State.make_dir(s: State) -> str {
     }
     s.new_place([])
 }
+fn State.can_make(s: State) -> bool { !(s.in_trash() || s.alone || s.drafting()) }
+/// A picture that was copied is ready at `picture`, and gets its place in `to`.
+pub fn State.picture_in(mut s: State, to: str, picture: str, time: str) {
+    if picture.is_empty() { say(mut s, tr(s.lang, .NotPasted), false); return }
+    s.todo.push(.Run { errand: .Picture { from: picture.clone(), dir: to.clone(), name: "${tr(s.lang, .PastedName)} $time.png" }, ask: .None })
+}
 /// Asks for the name of a new file or folder in `dir`, or where people are with "".
 fn State.ask_new(mut s: State, dir: str, file: bool) {
-    if s.in_trash() || s.alone || s.drafting() { return }
+    if !s.can_make() { return }
     let to = if dir.is_empty() { s.make_dir() } else { dir.clone() }
     s.todo.push(if file { .NameFile { dir: to } } else { .NameFolder { paths: [], dir: to } })
 }
@@ -103,7 +118,9 @@ fn State.file_made(mut s: State, o: Outcome) {
     if o.made.is_empty() { say(mut s, tr(s.lang, .NoNewFile), false); return }
     // Its event may come later, and must not look like a file that arrived.
     if s.lib.find(o.made) is .None { let _ = s.own.insert(o.made.clone()) }
-    say(mut s, "${std.path.file_name(o.made) ?? ""} ${tr(s.lang, .CreatedFile)}", true)
+    let name = std.path.file_name(o.made) ?? ""
+    // Among all files nobody would know where it went.
+    say(mut s, if s.query.folder.starts_with("/") { "$name ${tr(s.lang, .CreatedFile)}" } else { "$name ${tr(s.lang, .CopiedTo)} ${s.place_name(std.path.parent(o.made) ?? "")}" }, true)
     remember(mut s, Past { trips: [], extra: [o.made.clone()] })
     if s.unfold_to(o.made) { s.open_file(o.made, 0, .Kept) }
 }

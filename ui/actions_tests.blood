@@ -19,7 +19,7 @@ test "the row Actions opens its menu until something is pinned, and then does th
     send(mut s, .PressActions)
     assert s.todo.pop()? is .ActionsMenu
     send(mut s, .PinAction { id: "terminal" })
-    assert (s.pinned_action() ?? s.actions()[0].clone()).label == "Terminal"
+    assert (s.pinned_action() ?? s.actions()[0].clone()).label == "Open Terminal"
     send(mut s, .PressActions)
     send(mut s, .PressActions)
     // A new one each time.
@@ -44,11 +44,22 @@ test "the menu checks what is pinned, and greys what cannot be done" {
     let s = counter()
     send(mut s, .PinAction { id: "helper/stub" })
     let texts = [m.text.clone() for m in actions_menu(s)]
-    assert texts.contains(".New Terminal") && texts.contains(".Make a Stub…") && texts.contains("+Make a Stub") && texts.contains(".None")
+    assert texts.contains(".Open Terminal") && texts.contains(".Make a Stub…") && texts.contains("+Make a Stub") && texts.contains(".None")
     send(mut s, .Go { folder: "" })
-    assert [m.text.clone() for m in actions_menu(s)].contains("!New Terminal")
+    assert [m.text.clone() for m in actions_menu(s)].contains("!Open Terminal")
     s.lang = .Es
     assert [m.text.clone() for m in actions_menu(s)].contains(".Crear un esbozo…")
+}
+
+test "each plugin says what its button reads, and without that it is Open and its name" {
+    let s = counter()
+    let more = "{\"name\":\"Logs\",\"run\":\"tail\",\"start\":{\"title\":\"Watch the Logs…\",\"es\":\"Ver los registros…\"}}"
+    s.set_plugins(with_ours(["logs", more, "git", "{\"name\":\"Lazy\",\"run\":\"lazygit\"}", "terminal", "{\"name\":\"Fish\"}"]))
+    let none = s.actions()[0].clone()
+    assert (action(s, "logs") ?? none.clone()).name == "Watch the Logs…" && (action(s, "logs") ?? none.clone()).label == "Watch the Logs"
+    assert (action(s, "git") ?? none.clone()).name == "Open Lazy" && (action(s, "terminal") ?? none.clone()).name == "Open Fish"
+    s.lang = .Es
+    assert (action(s, "logs") ?? none.clone()).label == "Ver los registros" && (action(s, "git") ?? none.clone()).name == "Abrir Lazy"
 }
 
 test "the plus of the row opens the menu, whatever is pinned" {
@@ -110,6 +121,22 @@ test "a new file goes beside the cursor, opens in a tab that stays, and undo tak
     assert s.toast.text == "new.ts → Trash" && s.undo.is_empty()
     s.finished(Outcome { deed: .Created, failed: 1 })
     assert !s.toast.undo && s.undo.is_empty()
+}
+
+test "what was copied is pasted where people are, and a picture gets a name of its own" {
+    let s = studio()
+    s.todo.clear()
+    send(mut s, .PasteIn { dir: "" })
+    match s.todo.pop()? { .PasteIn { dir } => { assert dir == DEMO }, _ => { assert false } }
+    send(mut s, .PasteIn { dir: "$DEMO/src" })
+    match s.todo.pop()? { .PasteIn { dir } => { assert dir == "$DEMO/src" }, _ => { assert false } }
+    s.picture_in("$DEMO/src", "/tmp/x.png", "2027-01-01 10.00.00")
+    match s.todo.pop()? { .Run { errand, .. } => match errand { .Picture { from, dir, name } => { assert from == "/tmp/x.png" && dir == "$DEMO/src" && name == "Picture 2027-01-01 10.00.00.png" }, _ => { assert false } }, _ => { assert false } }
+    s.picture_in("$DEMO/src", "", "")
+    assert s.todo.is_empty() && !s.toast.text.is_empty()
+    send(mut s, .Go { folder: "" })
+    s.finished(Outcome { deed: .Created, made: "/u/Downloads/p.png" })
+    assert s.toast.text == "p.png copied to Downloads" && s.toast.undo
 }
 
 test "a new folder of a project shows in its tree, not in the sidebar" {

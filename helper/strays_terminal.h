@@ -12,6 +12,11 @@
 - (void)end:(int32_t)pid;
 // Writes a copied picture where any program in a terminal can read it, and answers its path, or "". What is in the folder of
 // Strays itself macOS keeps from others.
+// Which of these is there first, by its place, and its path as the disk writes it, or "" when none is. The sandbox of
+// Strays keeps it from looking itself.
+- (void)findPath:(NSArray<NSString *> *)paths reply:(void (^)(NSString *path, uint64_t at, BOOL folder))reply;
+// Opens a file or folder in the window of Strays, which lets its sandbox read it: what `stray -a` does.
+- (void)bringPath:(NSString *)path;
 - (void)keepPicture:(NSData *)png reply:(void (^)(NSString *path))reply;
 // Asks where a shell is now. The owner hears of it only when it went somewhere else.
 - (void)look:(int32_t)pid;

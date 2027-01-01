@@ -52,6 +52,7 @@ moving a file between folders changes no code. A new domain gets its own folder.
 | | `pages.blood`, `view_page.blood` | Pages of plugins: who opens a file, tabs, thin files; drawing them |
 | | `edits.blood` | Writing in code: what is not saved, telling the plugin, saving, and the questions before something typed could go |
 | | `actions.blood` | Actions in the sidebar: one list for its menu, the pin and plugins; new files |
+| | `paths.blood` | Paths in what a terminal says: what was pressed, where it can lie, and showing it |
 | | `compose.blood` | What can be done on a page with a list, the text over it, and asking the plugin to do it |
 | | `fields.blood`, `view_fields.blood` | Pages of names and values: the form, what is typed, and asking the plugin to save; drawing them |
 | | `views.blood` | The switch over the files, what plugins show in their place or put in the bar, and the options people chose |

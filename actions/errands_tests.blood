@@ -90,6 +90,15 @@ test "copying and creating never write over a file, and leave nothing half done"
         let new = run_errand(.NewFile { dir: to.clone(), name: "a.txt" })
         assert new.deed == .Created && new.made == std.path.join(to, "a 3.txt") && std.sys.Fs.read_text(new.made)? == ""
         assert run_errand(.NewFile { dir: std.path.join(root, "nowhere"), name: "x" }).failed == 1
+        // A pasted picture leaves where it waited, and takes no name that is there.
+        let waits = std.path.join(root, "waits.png")
+        std.sys.write_text(waits, "pic")?
+        std.sys.write_text(std.path.join(to, "P.png"), "older")?
+        let pic = run_errand(.Picture { from: waits.clone(), dir: to.clone(), name: "P.png" })
+        assert pic.deed == .Created && pic.made == std.path.join(to, "P 2.png") && std.sys.Fs.read_text(pic.made)? == "pic"
+        assert !std.sys.Fs.exists(waits)? && std.sys.Fs.read_text(std.path.join(to, "P.png"))? == "older"
+        std.sys.write_text(waits, "pic")?
+        assert run_errand(.Picture { from: waits.clone(), dir: std.path.join(root, "nowhere"), name: "P.png" }).failed == 1 && !std.sys.Fs.exists(waits)?
         // The Trash is a real one, so only what is not there is tried.
         let back = run_errand(.Undo { trips: [], made: "", extra: [std.path.join(root, "none")] })
         assert back.deed == .Undone && back.failed == 1 && back.trips.is_empty() && back.binned.is_empty()

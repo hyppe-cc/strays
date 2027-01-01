@@ -1,0 +1,291 @@
+/// A path in what a program said, under the pointer: what it could be, which the helper then looks for on disk, and how
+/// what was found shows here. Programs write paths in many ways, `Read(src/a.ts)`, `a.ts:12`, or over two lines, so
+/// everything between two places where one can end is tried, the longest first.
+namespace strays
+
+/// What was pressed: the folders it can lie in, and the lines that came with each.
+pub struct Sought { pub no: u64 = 0, pub word: str = "", pub lines: Vec<u64> = [], pub names: Vec<Guess> = [], pub project: str = "", pub quiet: bool = false }
+/// Something that may be a path, and the line after it, or 0.
+@derive(Eq, Show) pub struct Guess { pub path: str, pub line: u64 = 0 }
+
+/// How many places a path can start at, and end at. Names have blanks in them, but not many.
+priv const SPOTS_MOST: u64 = 9
+priv const PATH_MOST: u64 = 512
+
+/// The lines of text around a press as one, where in it the press was, and where one line of the screen ends and the next
+/// starts although the program broke it there.
+pub struct Said { pub text: str = "", pub at: u64 = 0, pub breaks: Vec<u64> = [] }
+
+/// A path can start after one of these, and end before it. All of them can also be in a name.
+priv fn parts_at(c: u32) -> bool {
+    c <= 32 || c == '"' || c == '\'' || c == '`' || c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}' || c == '<' || c == '>' || c == '|' || c == ',' || c == ';' || c == ':' || c == '=' || c == '*' || c == '@' || c == '#' || c == 0xa0
+        || c >= 0x2010 && c <= 0x2026 || c >= 0x2190 && c <= 0x2bff || c >= 0x3000 && c <= 0x3002
+}
+
+/// The lines of boxes that programs draw. No path goes through one.
+priv fn is_rule(c: u32) -> bool { c >= 0x2500 && c <= 0x259f }
+
+/// What could be a path there, the longest first.
+pub fn guesses(said: Said) -> Vec<Guess> {
+    if said.at >= said.text.len() { return [] }
+    // Where each letter starts, and which it is.
+    let at: Vec<u64> = []
+    let all: Vec<u32> = []
+    let here: u64 = 0
+    let i: u64 = 0
+    while i < said.text.len() {
+        let d = std.text.decode_char(said.text, i)
+        if i <= said.at { here = all.len() }
+        at.push(i)
+        all.push(letter(said.text[i..]))
+        i += std.num.max<u64>(d.len, 1)
+    }
+    at.push(said.text.len())
+    if all[here] <= 32 || is_rule(all[here]) { return [] }
+    let starts: Vec<u64> = []
+    let n = here + 1
+    while n > 0 && starts.len() < SPOTS_MOST {
+        n -= 1
+        if is_rule(all[n]) { break }
+        if all[n] > 32 && (n == 0 || parts_at(all[n - 1]) || said.breaks.contains(at[n])) { starts.push(n) }
+    }
+    let ends: Vec<u64> = []
+    n = here
+    while n < all.len() && ends.len() < SPOTS_MOST {
+        n += 1
+        if is_rule(all[n - 1]) { break }
+        if all[n - 1] <= 32 { continue }
+        if n == all.len() || parts_at(all[n]) || said.breaks.contains(at[n]) { ends.push(n) }
+        // The full stop of a sentence.
+        if all[n - 1] == '.' && n - 1 > here && (n == all.len() || all[n] <= 32) { ends.push(n - 1) }
+    }
+    let out: Vec<Guess> = []
+    for a in starts {
+        for b in ends {
+            let (path, line) = with_line(said.text[at[a]..at[b]].clone())
+            let g = Guess { path, line: if line > 0 { line } else { line_after(said.text[at[b]..]) } }
+            if can_be(g.path) { out.push(g) }
+        }
+    }
+    out.sort_by { x, y => y.path.len().cmp(x.path.len()) }
+    out
+}
+/// The number of its first letter.
+priv fn letter(text: str) -> u32 { for c in text.chars() { return c }; 0 }
+priv fn can_be(path: str) -> bool {
+    if path.len() > PATH_MOST { return false }
+    for c in path.chars() { if c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= 0x80 { return true } }
+    false
+}
+/// The line in `:12`, `:12:5`, `(12,5)`, `#L12` or `, line 12`, right after a path.
+priv fn line_after(rest: str) -> u64 {
+    for lead in [":", "(", "#L", "\", line ", ", line "] { if rest.starts_with(lead) { return number_of(rest[lead.len()..]) } }
+    0
+}
+priv fn number_of(text: str) -> u64 {
+    let end: u64 = 0
+    while end < text.len() && end < 9 && text.byte(end) >= '0' && text.byte(end) <= '9' { end += 1 }
+    std.num.parse_u64(text[..end]) ?? 0
+}
+/// A path that was taken together with its line, as when the number was pressed.
+priv fn with_line(move text: str) -> (str, u64) {
+    for lead in ["#L", ":", "("] {
+        let i: u64 = 0
+        while i < text.len() {
+            let k = text.find_from(lead, i) ?? text.len()
+            if k >= text.len() { break }
+            let line = number_of(text[k + lead.len()..])
+            if k > 0 && line > 0 && only_numbers(text[k + lead.len()..]) { return (text[..k].clone(), line) }
+            i = k + 1
+        }
+    }
+    (text.clone(), 0)
+}
+priv fn only_numbers(text: str) -> bool {
+    for i in 0..text.len() { let c = text.byte(i); if !(c >= '0' && c <= '9' || c == ':' || c == ',' || c == '-' || c == ')' || c == 'L') { return false } }
+    true
+}
+
+/// Where each of these can lie: from the folder of the terminal, from that of its project, or as it is.
+pub fn places_of(all: Vec<Guess>, at: str, project: str, home: str) -> Vec<Guess> {
+    let out: Vec<Guess> = []
+    for g in all {
+        let forms: Vec<str> = [g.path.clone()]
+        // As a shell writes blanks, and as git writes the two sides of a change.
+        if g.path.contains("\\") { forms.push(g.path.replace("\\", "")) }
+        if g.path.starts_with("a/") || g.path.starts_with("b/") { forms.push(g.path[2..].clone()) }
+        for form in forms {
+            let p = form.clone()
+            if p.starts_with("/") { out.push(Guess { path: std.path.normalize(p), line: g.line }); continue }
+            if p.starts_with("~/") {
+                let rest = p[2..].clone()
+                let full = std.path.normalize(std.path.join(home, rest))
+                if !home.is_empty() { out.push(Guess { path: full, line: g.line }) }
+                continue
+            }
+            if at.starts_with("/") { out.push(Guess { path: std.path.normalize(std.path.join(at, p)), line: g.line }) }
+            if project.starts_with("/") && project != at { out.push(Guess { path: std.path.normalize(std.path.join(project, p)), line: g.line }) }
+        }
+    }
+    out
+}
+
+/// What the terminal says around a cell. A line that it broke itself is one; of the lines over and under it only the end
+/// and the start count, as programs break long paths too.
+priv fn said_at(t: vt.Terminal, rows: u64, cols: u64, col: u64, row: u64) -> Said {
+    let out = Said {}
+    let (first, last) = (row, row)
+    while first > 0 && t.row_wrapped(first - 1) { first -= 1 }
+    while last + 1 < rows && t.row_wrapped(last) { last += 1 }
+    if first > 0 { out.text = t.row_text(first - 1).trim(); if !out.text.is_empty() { out.breaks.push(out.text.len()) } }
+    let hit = false
+    for r in first..last + 1 {
+        let line = t.row_text(r)
+        let (x, i): (u64, u64) = (0, 0)
+        // The start of a line of its own is not part of a path that began over it.
+        if r == first { while i < line.len() && line.byte(i) == ' ' { i += 1; x += 1 } }
+        while i < line.len() {
+            let d = std.text.decode_char(line, i)
+            let wide = ui.tokens.scalar_width(letter(line[i..]))
+            if r == row && col >= x && col < x + wide { out.at = out.text.len(); hit = true }
+            let next = i + std.num.max<u64>(d.len, 1)
+            out.text.push(line[i..next])
+            x += wide
+            i = next
+        }
+        // Blanks at the end of a row are not in its text.
+        if r < last && x < cols { out.text.push(" ") }
+    }
+    if !hit { return Said {} }
+    if last + 1 < rows { let under = t.row_text(last + 1).trim(); if !under.is_empty() { out.breaks.push(out.text.len()); out.text.push(under) } }
+    out
+}
+
+/// Whether it reads as a path, and not as a word that people select to copy.
+priv fn like_path(path: str) -> bool {
+    if path.contains("/") { return true }
+    let dot = path.find(".") ?? path.len()
+    dot + 1 < path.len() && !path.contains(" ")
+}
+
+/// Control and a press, or Command, on something in a terminal. Answers whether there was anything to look for.
+/// A double press is `quiet`: it selects a word too, so it opens only what reads as a path, no pages, and says nothing when nothing is there.
+pub fn State.press_path(mut s: State, side: Side, x: f32, y: f32, quiet: bool = false) -> bool {
+    let .Some(i) = s.run_in(side) else { return false }
+    let size = s.sessions[i].pane.snap.size
+    let (col, row) = s.pane.cell.hit_cell(x, y, size)
+    if row >= s.sessions[i].pane.snap.rows.len() { return false }
+    let all: Vec<Guess> = []
+    // What the program itself made a link.
+    for l in s.sessions[i].pane.snap.rows[row].links {
+        if col < l.start_col || col >= l.end_col { continue }
+        if std.text.ascii_lower_str(l.uri).starts_with("file://") { all.push(Guess { path: ui.terminal.strip_file_uri_cwd(l.uri) }) } else if quiet { return false } else { return s.browse(l.uri) }
+    }
+    let said = said_at(s.sessions[i].pane.term, size.rows, size.cols, col, row)
+    // A page is looked for in its own line: what ends over it would grow into its address.
+    let (from, to): (u64, u64) = (0, said.text.len())
+    for b in said.breaks { if b <= said.at { from = b } else if b < to { to = b } }
+    let own = said.text[from..to].clone()
+    if ui.terminal.detect_link_at(own, "", if said.at >= from { said.at - from } else { 0 }) is .Some(l) { if l.target is .Url(url) { if quiet { return false }; if s.browse(url) { return true } } }
+    for g in guesses(said) { if !quiet || like_path(g.path) { all.push(g.clone()) } }
+    if all.is_empty() { return false }
+    let at = s.sessions[i].at.clone()
+    let project = s.lib.project_of(if at.is_empty() { s.sessions[i].dir } else { at })
+    s.look_for(places_of(all, at, if project.is_empty() { s.lib.project_of(s.sessions[i].dir) } else { project }, s.home))
+    s.hunt.names = move all
+    s.hunt.quiet = quiet
+    s.hunt.project = project
+    true
+}
+/// Has the helper say which of these is there.
+fn State.look_for(mut s: State, places: Vec<Guess>) {
+    if places.is_empty() { return }
+    let word = std.path.file_name(places[places.len() - 1].path) ?? places[places.len() - 1].path.clone()
+    s.hunt = Sought { no: s.hunt.no + 1, word, lines: [p.line for p in places] }
+    s.todo.push(.FindPath { no: s.hunt.no, paths: [p.path.clone() for p in places] })
+}
+/// The same at a point of the window.
+pub fn State.press_path_at(mut s: State, x: f32, y: f32) -> bool {
+    if s.viewing || s.alone { return false }
+    for side in [Side.Right, Side.Bottom] {
+        let at = s.page_in(side)
+        if s.run_in(side).is_none() || x < at.x || x >= at.x + at.w || y < at.y || y >= at.y + at.h { continue }
+        return s.press_path(side, x - at.x, y - at.y)
+    }
+    false
+}
+/// Opens an address in the browser. Nothing but pages and letters ever goes there.
+fn State.browse(mut s: State, url: str) -> bool {
+    let low = std.text.ascii_lower_str(url)
+    if !(low.starts_with("https://") || low.starts_with("http://") || low.starts_with("mailto:")) { return false }
+    s.todo.push(.OpenUrl { url: url.clone() })
+    true
+}
+
+/// The helper looked. `path` is the one that is there, the `at`th that was asked about, or "".
+pub fn State.path_found(mut s: State, no: u64, path: str, at: u64, folder: bool) {
+    // Something else was pressed meanwhile.
+    if no != s.hunt.no { return }
+    if path.is_empty() {
+        // Programs often say only the name, or leave out the folders around it.
+        if s.named_in(s.hunt.project) is .Some(f) { s.show_path(f.path, false, f.line); return }
+        if !s.hunt.quiet { say(mut s, "${tr(s.lang, .NoSuchFile)} ${s.hunt.word}", false) }
+        return
+    }
+    s.show_path(path, folder, if at < s.hunt.lines.len() { s.hunt.lines[at] } else { 0 })
+}
+
+/// The file of the project whose path ends in what was pressed, the one with the fewest folders around it first.
+priv fn State.named_in(s: State, project: str) -> Option<Guess> {
+    if project.is_empty() { return .None }
+    for g in s.hunt.names {
+        let end = "/${g.path}"
+        let best = ""
+        for i in 0..s.lib.files.len() {
+            if !end.ends_with(s.lib.files[i].name) { continue }
+            let path = s.lib.path_of(i)
+            if path.ends_with(end) && is_under(path, project) && (best.is_empty() || path.len() < best.len()) { best = path }
+        }
+        if !best.is_empty() { return .Some(Guess { path: best, line: g.line }) }
+    }
+    .None
+}
+
+/// Shows a file or a folder where it lies: in the tree of its project, which unfolds, or in its folder. One that no folder of
+/// the space holds is brought in, as `stray -a` does.
+pub fn State.show_path(mut s: State, path: str, folder: bool, line: u64) {
+    let dir = if folder { path.clone() } else { std.path.parent(path) ?? "" }
+    if !s.shows_folder(dir) { s.todo.push(.FetchPath { path: path.clone() }); return }
+    let project = s.lib.project_of(dir)
+    let near = !project.is_empty() && is_under(dir, s.query.folder) && !s.project().is_empty()
+    if folder && (project.is_empty() || project == path) { if s.query.folder != path { enter_folder(mut s, path) }; return }
+    if !near && s.query.folder != dir { enter_folder(mut s, if project.is_empty() { dir } else { project }) } else if !s.query.text.is_empty() { enter_folder(mut s, s.query.folder.clone()) }
+    if folder { let _ = s.tree.unfolded.insert(path.clone()) }
+    let _ = s.unfold_to(path)
+    s.sight = path.clone()
+    s.find_sight()
+    if folder { return }
+    // Outside projects only what Strays knows opens here.
+    if project.is_empty() && s.lib.find(path) is .None { s.todo.push(.Reveal { path: path.clone() }); return }
+    s.open_file(path, line, .Pressed)
+}
+
+/// Puts the cursor on what was asked for, as soon as the files have it.
+fn State.find_sight(mut s: State) {
+    if s.sight.is_empty() { return }
+    if s.sub_at(s.sight) is .Some(i) {
+        s.sight = ""
+        s.cursor = ""
+        s.picked = Set.new()
+        s.on_folder = .Some(i)
+        s.scroll = s.reveal_sub(i, s.scroll)
+        return
+    }
+    for i in 0..s.shown.len() {
+        if s.path_at(i) != s.sight { continue }
+        s.sight = ""
+        s.pick_only(i)
+        s.scroll = s.reveal(i, s.scroll)
+        return
+    }
+}

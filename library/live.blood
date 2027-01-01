@@ -16,6 +16,8 @@ pub enum Job {
     Inside { dir: str, rules: Rules }
     /// What lies right inside each of these, for the tree of the project `root`.
     Tree { root: str, dirs: Vec<str> }
+    /// The hidden files of a project in these folders, and in the hidden folders there, for a search from `root`.
+    Hidden { root: str, dirs: Vec<str> }
     /// Find what to show for these files and folders. `no` tells the answer from an older one.
     Look { paths: Vec<str>, apart: Vec<str>, no: u64 }
     /// Write the saved library.
@@ -43,6 +45,7 @@ pub enum Update {
     Inside { dir: str, folders: Vec<str> }
     /// The same for a tree, which shows more than the library has.
     Tree { root: str, branches: Vec<Branch> }
+    Hidden { root: str, branches: Vec<Branch> }
     /// The special folders at or below `dir`, except in `spare`.
     Setups { dir: str, setups: Vec<Setup>, spare: Vec<str> }
     /// What someone asked to see. It is for the preview, not for the library.
@@ -99,6 +102,29 @@ pub fn read_branch(dir: str) -> Branch needs { std.sys.Fs } {
     folders.append_move(files)
     Branch { dir: dir.clone(), twigs: folders }
 }
+/// More hidden folders than any project has by hand, and how deep they go.
+priv const HIDDEN_MOST: u64 = 400
+priv const HIDDEN_DEEP: u64 = 4
+/// The files of `dirs` that start with a dot, and all files in folders that do, as `.github`. What tools fill stays out.
+fn read_hidden(dirs: [str]) -> Vec<Branch> needs { std.sys.Fs } {
+    let out: Vec<Branch> = []
+    let next: Vec<(str, u64)> = []
+    for d in dirs {
+        let found = read_branch(d)
+        for t in found.twigs { if t.folder && starts_hidden(t.path) && !is_filled(std.path.file_name(t.path) ?? "") { next.push((t.path.clone(), 1)) } }
+        out.push(Branch { dir: d.clone(), twigs: [t.clone() for t in found.twigs if !t.folder && starts_hidden(t.path)] })
+    }
+    let i: u64 = 0
+    while i < next.len() && i < HIDDEN_MOST {
+        let (dir, deep) = next[i].clone()
+        i += 1
+        let found = read_branch(dir)
+        for t in found.twigs { if t.folder && deep < HIDDEN_DEEP && !t.faint { next.push((t.path.clone(), deep + 1)) } }
+        out.push(Branch { dir, twigs: [t.clone() for t in found.twigs if !t.folder] })
+    }
+    out
+}
+priv fn starts_hidden(path: str) -> bool { (std.path.file_name(path) ?? "").starts_with(".") }
 priv fn by_name(mut twigs: Vec<Twig>) { twigs.sort_by { a, b => natural(std.text.lower(a.path), std.text.lower(b.path)) } }
 
 /// Does one job. Passes on what it finds as it goes, and answers the update that closes the job.
@@ -134,6 +160,7 @@ pub fn run_job(job: Job, send: |move Update| -> ()) -> Update needs { std.sys.Fs
         }
         .Inside { dir, rules } => .Inside { dir: dir.clone(), folders: folders_in(rules, dir) }
         .Tree { root, dirs } => .Tree { root: root.clone(), branches: [read_branch(d) for d in dirs] }
+        .Hidden { root, dirs } => .Hidden { root: root.clone(), branches: read_hidden(dirs) }
         .Look { paths, apart, no } => .Looked { sight: look_into(paths, apart), no }
         .Save { path, bytes } => {
             let done = try std.sys.Fs.write_atomic(path, bytes)
@@ -294,7 +321,7 @@ pub fn apply(mut l: Library, mut y: Sync, move u: Update) -> Vec<str> {
                 y.gone = Set.new()
             }
         }
-        .Saved { .. } | .Looked { .. } | .Read { .. } | .Inside { .. } | .Tree { .. } => {}
+        .Saved { .. } | .Looked { .. } | .Read { .. } | .Inside { .. } | .Tree { .. } | .Hidden { .. } => {}
         .Setups { dir, setups, spare } => l.set_up(dir, setups, spare)
         .Trash { dir, readable, files } => {
             y.trash = if readable { .Open } else { .Shut }

@@ -3,6 +3,7 @@
   "icon": "sparkles",
   "api": 1,
   "run": "claude",
+  "start": { "title": "Open Claude", "es": "Abrir Claude" },
   "program": "claude",
   "may": ["navigate", "open"],
   "actions": [{ "id": "scratch", "title": "Open Scratch Folder", "es": "Abrir la carpeta temporal", "icon": "tray.full" }],

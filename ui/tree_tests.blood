@@ -166,3 +166,21 @@ test "the app for a project is written beside it, unless that is a folder of mac
     s.finished(Outcome { deed: .AppSet, made: "/u/Flock", app: "" })
     assert s.lib.app_for("/u/Flock/shop/c.php").is_empty()
 }
+
+test "a search asks for hidden files once, and shows them when they come" {
+    let s = opened()
+    send(mut s, .Find { text: ".e" })
+    send(mut s, .Find { text: ".env" })
+    let asked: u64 = 0
+    for t in s.todo { if t is .ListHidden { asked += 1 } }
+    assert asked == 1 && !s.in_tree()
+    let found: Vec<Branch> = [Branch { dir: "/u/Flock/shop", twigs: [twig(".env", false, true)] }, Branch { dir: "/u/Flock/shop/app", twigs: [twig("app/.env.test", false, true)] }]
+    // One for another place is late.
+    s.found_hidden("/u/Flock", found)
+    s.found_hidden("/u/Flock/shop", found)
+    assert [std.path.file_name(s.path_at(i)) ?? "" for i in 0..s.shown.len()] == [".env", ".env.test"]
+    // The tree is as it was.
+    send(mut s, .Find { text: "" })
+    answer(mut s)
+    assert rows(s) == "0/app 0/node_modules~ 0.env~ 0b.png 0c.php"
+}

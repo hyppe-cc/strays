@@ -192,7 +192,7 @@ Keeps the translucent shell and the viewer of 1.3 (screenshots in [`ref/`](../re
 
 ## Source Control
 
-- The branch, and under it how many files changed. Groups Conflicts, Staged, Changed and New, each with its number. In each, regular files come first, then Tests and Hidden files under smaller headings, one step in. A row has icon, name, folder dimmed, `+` and `−`, and the letter.
+- The branch, and under it how many files changed. Groups Conflicts, Staged, Changed and New, each with its number. In each, regular files come first, then Tests and Hidden files under headings of their own. All headings and all files are on one level, without an indent. A row has icon, name, folder dimmed, `+` and `−`, and the letter.
 - At the right of the branch Undo Last Commit… and Refresh. Under it the message, 34 points with a blue rim while it is typed in, and the button, 30 points: blue when it can commit, else a card with dimmed words. A `⌄` at its end opens the other ways. What went wrong is in red under it, two lines at most.
 - Under the pointer a row shows its first two buttons in the place of the numbers; the letter stays. The name of a group has them always, dimmed. All that can be done is in the menu of a right-click.
 

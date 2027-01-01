@@ -68,6 +68,8 @@ pub fn is_project_marker(name: str) -> bool { has_word(PROJECT_MARKERS, std.text
 /// A folder that is one file for people, such as an app.
 pub fn is_bundle(name: str) -> bool { !name.starts_with(".") && has_word(PACKAGE_EXTS, extension(name)) }
 priv fn is_tool_folder(name: str) -> bool { has_word(TOOL_NAMES, std.text.ascii_lower_str(name)) }
+/// Hidden folders that tools fill, often with more files than the project has.
+pub fn is_filled(name: str) -> bool { has_word(" .next .nuxt .output .svelte-kit .turbo .cache .parcel-cache .venv .tox .mypy_cache .pytest_cache .ruff_cache .gradle .terraform .dart_tool .pnpm-store .yarn .build .blood .angular .expo .vercel .serverless .bundle ", std.text.ascii_lower_str(name)) }
 pub fn is_rules_file(name: str) -> bool { name == ".strays" || name == ".stray" }
 
 /// Nobody looks for these in a project: what git and others keep for themselves, as in VS Code.

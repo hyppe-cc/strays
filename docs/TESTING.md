@@ -319,7 +319,7 @@ Not checked: a file dragged to the edge of a floating sidebar, buttons of a plug
 Tests build with `PLUGINS_HOME=path ./tools/build-app.sh`: plugins are then read from there, their Trash is there, and Git may clone from the disk. `tools/release.sh` never sets it.
 `settings` opens the window, `config:STEP` acts on it, `review:ID`, `agree`, `agree:no`, `update:ID`, `remove:ID` and `clone:URL` do what its buttons do. `say` prints the pages and the plugins too.
 
-By hand it is left to try: an accent with two real keys, selecting with the mouse, Command-click on a link, the wheel, and Claude at work for a while.
+By hand it is left to try: an accent with two real keys, selecting with the mouse, Command-click on a link, Control-click on a path outside every folder of Strays, the wheel, and Claude at work for a while.
 
 ### Writing in code, and pasting in terminals, 2027-01-01
 
@@ -346,7 +346,7 @@ films the welcome and `panelfilm` the live panel. `panel:PATH` takes a picture o
 `typecode:TEXT` writes in the code at the right, `typecode2:` in that of the panel below; `<enter>`, `<tab>`, `<out>`, `<back>`, `<end>`, `<all>`, `<undo>`, `<redo>` and `<save>` do that. `cmd:s` is the key. `copypicture:PATH` and `copyfiles:PATH+PATH` copy to a clipboard of the test, for `cmd:v` in a terminal. Before a question with several buttons, `name:` says which one to press. `welcome` opens the welcome,
 `welcomepress` presses its main button, `welcomeswitch:N` a switch and `welcomeskip` Skip. `STRAYS_CALM=1` behaves as Reduce Motion.
 `newspace` opens the form for a space, `type:TEXT` writes its name, and `createspace` or `cancelspace` end it. `space:N` goes to one counting from 0, `addto:PATH>ID` adds a folder to one, and `dropspace:ID` removes it. `namespace:ID` types the name of one, and `media` or `media:off` sets Media Only. `unfold:PATH` folds or unfolds a folder of a project, and `steps:PATH` one of the sidebar. Open in an app only prints what it would open.
-`cmdkey:126` is Command with the key of that code, here Up. `back` and `forward` press the side buttons over the sidebar, `back:600` that far from the left, and `ctrl:1` is Control-1. `spaceicon:ID` and `groupicon:ID` open the emoji picker; then `emojitype:TEXT`, `emojikey:CODE`,
+`ctrltap:X/Y` presses with Control, as on a path in a terminal. `cmdkey:126` is Command with the key of that code, here Up. `back` and `forward` press the side buttons over the sidebar, `back:600` that far from the left, and `ctrl:1` is Control-1. `spaceicon:ID` and `groupicon:ID` open the emoji picker; then `emojitype:TEXT`, `emojikey:CODE`,
 `emojitap:X/Y` and `emojishot:PATH`. `STRAYS_MAC` is the computer name to pretend.
 `theme:ID` opens the editor of a theme; then `themetap:X/Y`, `themedrag:X/Y/X/Y`, `themetype:TEXT`, `themekey:CODE` and `themeshot:PATH`. `settheme:0+600+150+e5a3c0` sets the
 one of the space on screen: look, opacity and noise of 1000, and its colours.

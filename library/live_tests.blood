@@ -227,3 +227,17 @@ test "the home folder shows loose files and leaves the followed folders alone" {
         for name in ["loose.jpg", "Things/a.png", "Downloads/old.jpg"] { assert l.find(std.path.join(home, name)).is_some() }
     }
 }
+
+test "the hidden files of a project are found, without what git or tools fill" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("strays")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        for d in ["app", ".github/workflows", ".git", ".next/cache", "node_modules/x"] { std.sys.Fs.make_dir_all(std.path.join(root, d))? }
+        for f in [".env", ".env.local", "a.js", "app/.env.test", ".github/workflows/ci.yml", ".git/config", ".next/cache/x.js", "node_modules/x/.env"] { std.sys.write_text(std.path.join(root, f), "x")? }
+        let found: Vec<str> = []
+        for b in read_hidden([root.clone(), std.path.join(root, "app")]) { for w in b.twigs { found.push(std.path.relative(root, w.path)) } }
+        found.sort()
+        assert found == [".env", ".env.local", ".github/workflows/ci.yml", "app/.env.test"]
+    }
+}

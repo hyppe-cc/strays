@@ -22,7 +22,7 @@ namespace strays_source
 @derive(std.Json) struct Tree { title: str, note: str, acts: Vec<Act> = [], top: Vec<str> = [], compose: Option<Compose> = .None, rows: Vec<Row> }
 @derive(std.Json) struct Act { id: str, title: str, icon: str, ask: str = "", why: str = "" }
 @derive(std.Json) struct Compose { hint: str, send: str, off: bool, more: Vec<str>, fill: str }
-@derive(std.Json) struct Row { id: str, title: str, note: str = "", acts: Vec<str> = [], head: bool = false, depth: u64 = 0, path: str = "", mark: str = "", tone: str = "", plus: u64 = 0, minus: u64 = 0 }
+@derive(std.Json) struct Row { id: str, title: str, note: str = "", acts: Vec<str> = [], head: bool = false, path: str = "", mark: str = "", tone: str = "", plus: u64 = 0, minus: u64 = 0 }
 @derive(std.Json) priv struct CodeSet { id: str, code: Gone }
 @derive(std.Json) priv struct Gone { text: str, note: str }
 
@@ -197,12 +197,12 @@ fn tree_of(now: Option<Look>, spanish: bool, writes: bool = false, fill: str = "
         if of.is_empty() { continue }
         t.rows.push(Row { id: key.clone(), title: title.clone(), note: "${of.len()}", head: true, acts: if writes { part_acts(part) } else { [] } })
         for (name, title, items) in grouped(l, of, group, d) {
-            if !title.is_empty() && t.rows.len() < ROWS_MOST { t.rows.push(Row { id: "$key/$name", title: title.clone(), note: "${items.len()}", head: true, depth: 1 }) }
+            if !title.is_empty() && t.rows.len() < ROWS_MOST { t.rows.push(Row { id: "$key/$name", title: title.clone(), note: "${items.len()}", head: true }) }
             for i in items {
                 if t.rows.len() >= ROWS_MOST { break }
                 let at = l.items[i].name
                 let dir = std.path.parent(at) ?? ""
-                t.rows.push(Row { id: "$key:${l.items[i].path}", title: std.path.file_name(at) ?? at.clone(), note: if dir == "." || group == "folder" { "" } else { dir }, acts: if writes { row_acts(l.items[i]) } else { [] }, depth: if title.is_empty() { 0 } else { 1 }, path: l.items[i].path.clone(), mark: l.items[i].mark.clone(), tone: l.items[i].tone.clone(), plus: l.items[i].plus, minus: l.items[i].minus })
+                t.rows.push(Row { id: "$key:${l.items[i].path}", title: std.path.file_name(at) ?? at.clone(), note: if dir == "." || group == "folder" { "" } else { dir }, acts: if writes { row_acts(l.items[i]) } else { [] }, path: l.items[i].path.clone(), mark: l.items[i].mark.clone(), tone: l.items[i].tone.clone(), plus: l.items[i].plus, minus: l.items[i].minus })
             }
         }
     }

@@ -189,7 +189,7 @@ test "work comes first, then tests, then what starts with a dot" {
     let l = Look { branch: "main", items: [Item { path: "/p/$n", name: n.clone(), part: .Changed, mark: "M", tone: "changed" } for n in names] }
     let kinds = tree_of(.Some(l.clone()), false, true)
     assert [r.title.clone() for r in kinds.rows] == ["Changed", "User.php", "z.ts", "Tests", "a.test.ts", "Login.php", "UserTest.php", "side_tests.blood", "Hidden files", ".env.example", "x.yml"]
-    assert kinds.rows[3].head && kinds.rows[3].note == "4" && kinds.rows[3].depth == 1 && kinds.rows[4].depth == 1 && kinds.rows[1].depth == 0
+    assert kinds.rows[3].head && kinds.rows[3].note == "4"
     assert [r.title.clone() for r in tree_of(.Some(l.clone()), false, true, "", "folder").rows if r.head] == ["Changed", ".github/tests", "app", "tests/Feature", "tests", "ui"]
     assert tree_of(.Some(l.clone()), false, true, "", "none").rows.len() == 9
     assert kind_of("latest.ts") is .Plain && kind_of("contest/a.ts") is .Plain && kind_of("src/a.spec.js") is .Test

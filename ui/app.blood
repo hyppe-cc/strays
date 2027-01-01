@@ -35,6 +35,8 @@ pub enum Task {
     ListInside
     /// Read the folders of the tree that are on screen.
     ListTree
+    /// Asks the disk for hidden files, which a search in a project finds too.
+    ListHidden
     /// Put the cursor in the search field.
     FocusSearch
     /// Zoom the PDF: closer, further, or the whole width with 0.
@@ -51,6 +53,11 @@ pub enum Task {
     NameFolder { paths: Vec<str>, dir: str }
     /// Asks for the name of a new file in `dir`.
     NameFile { dir: str }
+    /// Looks for a path that a terminal shows, and brings in one that no folder here holds.
+    FindPath { no: u64, paths: Vec<str> }
+    FetchPath { path: str }
+    /// What was copied, pictures and files, goes in this folder.
+    PasteIn { dir: str }
     /// The menu of the row Actions in the sidebar.
     ActionsMenu
     /// Ask for the name and the emoji of a space: the one with this number, or a new one with 0.
@@ -179,6 +186,8 @@ pub enum Msg {
     NewFile
     /// A new file or folder in this folder.
     NewIn { dir: str, file: bool }
+    /// Pastes in this folder, or where people are with "".
+    PasteIn { dir: str }
     /// The row Actions in the sidebar, the `+` on it, what it does by itself from now on, or nothing with "", and one that a plugin added.
     PressActions
     ActionsMenu
@@ -601,6 +610,9 @@ pub struct State {
     pub starting: bool = false
     /// The file to show once the library is there.
     pub sought: str = ""
+    /// What was pressed in a terminal and is looked for, and the file or folder to stand on once the files have it.
+    pub hunt: Sought = Sought {}
+    pub sight: str = ""
     /// The welcome was shown once, and whether it shows now.
     pub welcomed: bool = false
     pub welcoming: bool = false
@@ -846,6 +858,7 @@ pub fn State.refresh(mut s: State, force: bool = false) {
     s.query.hidden = hidden.clone()
     let media = !s.alone && !s.in_trash() && !s.lifted && s.project().is_empty() && s.spaces[s.space].media
     s.query.media = media
+    s.query.dotted = !media && !s.alone && !s.query.folder.is_empty()
     s.over = .None
     // For the library no folders means all of them, but an empty space has nothing to show.
     let bare = roots.is_empty()
@@ -1400,7 +1413,13 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Go { folder } => go(mut s, folder)
         .Enter { path } => enter_folder(mut s, path)
         .Up => { if !s.alone && !s.drafting() { go_up(mut s) } }
-        .Find { text } => { if text != s.query.text { s.query.text = text; requery(mut s) } }
+        .Find { text } => {
+            if text == s.query.text { return }
+            // Once for each search, not for each letter.
+            if s.query.text.trim().is_empty() && !s.alone && !s.in_trash() && !s.query.folder.is_empty() { s.todo.push(.ListHidden) }
+            s.query.text = text
+            requery(mut s)
+        }
         .FocusSearch => s.todo.push(.FocusSearch)
         .SortBy { sort } => s.sort_by(sort)
         .PickView { at } => { if !s.alone && !s.viewing { s.pick_view(at) } }
@@ -1509,6 +1528,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .NewFolder => s.ask_new("", false)
         .NewFile => s.ask_new("", true)
         .NewIn { dir, file } => s.ask_new(dir, file)
+        .PasteIn { dir } => if s.can_make() { s.todo.push(.PasteIn { dir: if dir.is_empty() { s.make_dir() } else { dir } }) }
         .PressActions => s.press_actions(mut cmds)
         .ActionsMenu => s.todo.push(.ActionsMenu)
         .PinAction { id } => { s.action = id; s.todo.push(.Keep) }

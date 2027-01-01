@@ -1,0 +1,137 @@
+/// Paths in terminals: what a press takes for one, and where what was found shows.
+namespace strays
+
+/// A press on the `|` in the text, which is not there otherwise.
+priv fn press_in(text: str) -> Said {
+    let at = text.find("|") ?? 0
+    Said { text: text.replace("|", ""), at }
+}
+priv fn takes_path(text: str, path: str, line: u64 = 0) -> bool { guesses(press_in(text)).contains(Guess { path: path.clone(), line }) }
+
+test "a path is found in all the ways programs write one" {
+    assert takes_path("Read(src/co|de.ts)", "src/code.ts") && takes_path("⏺ Update(ui/pa|ths.blood)", "ui/paths.blood")
+    assert takes_path("see ui/app.bl|ood:1407 for it", "ui/app.blood", 1407) && takes_path("at src/a.ts:|12:5", "src/a.ts", 12) && takes_path("src/a.ts(1|2,5): error", "src/a.ts", 12)
+    assert takes_path("File \"/u/x/ru|n.py\", line 7, in main", "/u/x/run.py", 7) && takes_path("docs/A.md#L|20", "docs/A.md", 20)
+    assert takes_path("I changed `.e|nv`.", ".env") && takes_path("It is in /u/Work/demo/RE|ADME.md.", "/u/Work/demo/README.md") && takes_path("modified:   sr|c/a.js", "src/a.js")
+    assert takes_path("~/Work/de|mo", "~/Work/demo") && takes_path("+++ b/src/|a.js", "b/src/a.js") && takes_path("--file=src/|a.js", "src/a.js")
+    // A name with blanks, and one on its own among words.
+    assert takes_path("open /u/My Work/the pl|an.md now", "/u/My Work/the plan.md") && takes_path("the Makef|ile says", "Makefile")
+    // The longest comes first, so the whole name wins over a part of it.
+    assert guesses(press_in("My Work/pl|an.md"))[0].path == "My Work/plan.md"
+    assert guesses(press_in("a | b")).is_empty() && guesses(press_in("── | ──")).is_empty() && guesses(Said {}).is_empty()
+}
+
+test "a path that a program broke over two lines is one" {
+    let s = Said { text: "/u/Work/demo/src/components/a.ts", at: 3, breaks: [21] }
+    assert guesses(s).contains(Guess { path: "/u/Work/demo/src/components/a.ts" }) && guesses(s).contains(Guess { path: "/u/Work/demo/src/comp" })
+}
+
+/// Where a path can lie for a shell in a folder of the project.
+priv fn from_src(path: str) -> Vec<str> { [g.path.clone() for g in places_of([Guess { path: path.clone() }], "/u/Work/demo/src", "/u/Work/demo", "/u")] }
+
+test "a path is looked for from the folder of the shell, from the project, and from home" {
+    assert from_src("a.js") == ["/u/Work/demo/src/a.js", "/u/Work/demo/a.js"] && from_src("../README.md")[0] == "/u/Work/demo/README.md"
+    assert from_src("~/n.txt") == ["/u/n.txt"] && from_src("/etc/hosts") == ["/etc/hosts"]
+    assert from_src("b/src/a.js").contains("/u/Work/demo/src/a.js") && from_src("my\\ file.txt").contains("/u/Work/demo/my file.txt")
+}
+
+/// A terminal in the project.
+priv fn in_shell() -> State {
+    let s = bench()
+    send(mut s, .Go { folder: "/u/Work/demo" })
+    begun(mut s, "terminal", 1)
+    s
+}
+/// What was asked of the helper last.
+priv fn sought_for(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in s.todo { if t is .FindPath { paths, .. } { out = paths.clone() } }
+    out
+}
+priv fn cell_spot(s: State, col: u64, row: u64) -> (f32, f32) {
+    let at = s.page_in(.Bottom)
+    (at.x + PANE_PAD_X + (col.to_f32() + 0.5) * s.pane.cell.cell_w, at.y + PANE_PAD_Y + (row.to_f32() + 0.5) * s.pane.cell.cell_h)
+}
+
+test "Control and a press in a terminal finds the path there, and nothing on blank ground" {
+    let s = in_shell()
+    let b = std.bytes.Bytes.new()
+    b.push_str("Read(src/a.js:3)\r\nhttps://strays.test/x\r\n")
+    s.hear(0, b.view_of())
+    let _ = s.tend_pane(9)
+    let (x, y) = cell_spot(s, 8, 0)
+    s.todo.clear()
+    assert s.press_path_at(x, y) && sought_for(s).contains("/u/Work/demo/src/a.js")
+    let (ux, uy) = cell_spot(s, 10, 1)
+    s.todo.clear()
+    assert s.press_path_at(ux, uy) && s.todo.len() == 1 && s.todo[0] is .OpenUrl { .. }
+    let (nx, ny) = cell_spot(s, 60, 0)
+    s.todo.clear()
+    assert !s.press_path_at(nx, ny) && s.todo.is_empty() && !s.press_path_at(2.0, 2.0)
+}
+
+test "a double press opens a path, and only selects a word" {
+    let s = in_shell()
+    let b = std.bytes.Bytes.new()
+    b.push_str("see src/a.js and words\r\nhttps://strays.test/x.js\r\n")
+    s.hear(0, b.view_of())
+    let _ = s.tend_pane(9)
+    let at = s.page_in(.Bottom)
+    let (x, y) = cell_spot(s, 8, 0)
+    s.todo.clear()
+    send(mut s, .InPane { side: .Bottom, e: ui.InputEvent { x: x - at.x, y: y - at.y, ..done_in(.Down { button: .Left, clicks: 2 }) } })
+    assert sought_for(s).contains("/u/Work/demo/src/a.js")
+    // Nothing there: no word about it.
+    s.hunt.names = []
+    s.path_found(s.hunt.no, "", 0, false)
+    assert s.toast.text.is_empty()
+    // A word is not taken for a folder of that name, and a page waits for Control or Command.
+    let (wx, wy) = cell_spot(s, 18, 0)
+    s.todo.clear()
+    let _ = s.press_path(.Bottom, wx - at.x, wy - at.y, true)
+    assert !sought_for(s).contains("/u/Work/demo/words")
+    let (ux, uy) = cell_spot(s, 12, 1)
+    s.todo.clear()
+    assert !s.press_path(.Bottom, ux - at.x, uy - at.y, true) && s.todo.is_empty()
+}
+
+test "a path in the box where people type in Claude Code is found" {
+    let s = in_shell()
+    let b = std.bytes.Bytes.new()
+    let size = s.sessions[0].pane.snap.size
+    let rule = ""
+    for _ in 0..size.cols { rule.push("─") }
+    b.push_str("\u{1b}[2J\u{1b}[H\u{1b}[?1000h\u{1b}[?1006h${rule}\u{1b}[2;1H❯\u{a0}Try \"refactor a.js\"\u{1b}[3;1H${rule}")
+    s.hear(0, b.view_of())
+    let _ = s.tend_pane(9)
+    s.todo.clear()
+    let (x, y) = cell_spot(s, 17, 1)
+    assert s.press_path_at(x, y) && sought_for(s).contains("/u/Work/demo/a.js") && s.hunt.word == "a.js"
+}
+
+test "what was found shows where it lies" {
+    let s = in_shell()
+    s.hunt = Sought { no: 4, word: "a.js", lines: [0, 3] }
+    // An older answer does not count.
+    s.path_found(3, "/u/Work/demo/src/a.js", 1, false)
+    assert s.tree.unfolded.is_empty()
+    s.path_found(4, "/u/Work/demo/src/a.js", 1, false)
+    assert s.tree.unfolded.contains("/u/Work/demo/src") && s.query.folder == "/u/Work/demo" && s.sight == "/u/Work/demo/src/a.js"
+    // A folder elsewhere is gone to, and a project in which it lies opens as one.
+    s.show_path("/u/Work/plain", true, 0)
+    assert s.query.folder == "/u/Work/plain"
+    s.show_path("/u/Work/demo/src", true, 0)
+    assert s.query.folder == "/u/Work/demo" && s.tree.unfolded.contains("/u/Work/demo/src")
+    // What no folder holds is fetched, and what is nowhere is said.
+    s.todo.clear()
+    s.show_path("/opt/tool/x.conf", false, 0)
+    assert s.todo.len() == 1 && s.todo[0] is .FetchPath { .. }
+    // Only its name was said.
+    s.hunt = Sought { no: 6, word: "a.js", names: [Guess { path: "edit a.js" }, Guess { path: "a.js", line: 2 }], project: "/u/Work/demo" }
+    s.sight = ""
+    s.path_found(6, "", 0, false)
+    assert s.sight == "/u/Work/demo/src/a.js" && s.toast.text.is_empty()
+    s.hunt = Sought { no: 5, word: "gone.txt" }
+    s.path_found(5, "", 0, false)
+    assert s.toast.text.contains("gone.txt")
+}

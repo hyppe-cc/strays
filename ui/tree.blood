@@ -69,6 +69,14 @@ pub fn State.grow(mut s: State, root: str, branches: Vec<Branch>) {
     if now == s.tree.branches && !s.is_stale() { return }
     s.tree.branches = move now
     s.refresh(true)
+    s.find_sight()
+}
+
+/// The hidden files that a search finds here.
+pub fn State.found_hidden(mut s: State, root: str, branches: Vec<Branch>) {
+    if root != s.query.folder || s.query.text.trim().is_empty() { return }
+    s.lib.keep_found(root, branches)
+    s.refresh()
 }
 
 /// Before the library is looked at again: another project starts afresh, and without one nothing of it stays.

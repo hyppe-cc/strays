@@ -212,38 +212,82 @@ static NSString *for_shell(NSString *path) {
     return out;
 }
 
+// The files that were copied. Reading them is also what lets the sandbox open them.
+static NSArray<NSString *> *copied_files(NSPasteboard *board) {
+    NSMutableArray<NSString *> *paths = [NSMutableArray array];
+    for (NSURL *u in [board readObjectsForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}]) if (u.filePathURL.path) [paths addObject:u.filePathURL.path];
+    return paths;
+}
+// The picture that was copied, as PNG on the main thread, or nil when it is none after all. NO = there is only text, or nothing.
+static BOOL copied_picture(NSPasteboard *board, void (^came)(NSData *png)) {
+    if (![NSImage canInitWithPasteboard:board]) return NO;
+    // Tables and letters come with a picture of themselves, and then the words count. With a picture of a page the only
+    // words are its address.
+    NSString *text = [[board stringForType:NSPasteboardTypeString] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    BOOL address = [text rangeOfString:@"^(https?|data|blob):\\S+$" options:NSRegularExpressionSearch | NSCaseInsensitiveSearch].location != NSNotFound;
+    if (text.length && !address) return NO;
+    NSData *png = [board dataForType:NSPasteboardTypePNG];
+    NSImage *image = png ? nil : [[NSImage alloc] initWithPasteboard:board];
+    NSData *tiff = image.TIFFRepresentation;
+    if (!png && !tiff) return NO;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ @autoreleasepool {
+        NSData *all = png ?: [[NSBitmapImageRep imageRepWithData:tiff] representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        dispatch_async(dispatch_get_main_queue(), ^{ came(all.length ? all : nil); });
+    } });
+    return YES;
+}
+
+uint32_t strays_paste_in(const uint8_t *dir, uint64_t len, uint32_t scripted) {
+    @autoreleasepool {
+        NSPasteboard *board = scripted ? g_board : NSPasteboard.generalPasteboard;
+        NSString *to = strays_text(dir, len);
+        if (!board || !to.length) return 0;
+        NSArray<NSString *> *files = copied_files(board);
+        if (files.count) { strays_post(STRAYS_EV_PASTE_IN, 0, 0, bytes_of([[@[to] arrayByAddingObjectsFromArray:files] componentsJoinedByString:@"\0"])); return 1; }
+        // As macOS names its screenshots: in order, and with nothing in it that a disk refuses.
+        NSDateFormatter *f = [NSDateFormatter new];
+        f.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+        f.dateFormat = @"yyyy-MM-dd HH.mm.ss";
+        NSString *when = [f stringFromDate:NSDate.date];
+        return copied_picture(board, ^(NSData *png) {
+            // It waits in the folder of Strays, and then takes its place whole.
+            NSString *at = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"strays-paste-%@.png", NSUUID.UUID.UUIDString]];
+            BOOL wrote = [png writeToFile:at options:NSDataWritingAtomic error:nil];
+            strays_post(STRAYS_EV_PASTE_IN, 1, 0, bytes_of([@[to, wrote ? at : @"", when] componentsJoinedByString:@"\0"]));
+        });
+    }
+}
+
 uint32_t strays_tty_paste(uint64_t no, uint32_t scripted) {
     @autoreleasepool {
         NSPasteboard *board = scripted ? g_board : NSPasteboard.generalPasteboard;
         if (!board) return 0;
         // Files go by their path, with a space after them for what comes next. As text they would only be names.
         NSMutableArray<NSString *> *paths = [NSMutableArray array];
-        for (NSURL *u in [board readObjectsForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}]) {
-            NSString *path = u.filePathURL.path;
+        for (NSString *path in copied_files(board)) {
             // A name with the end of a line in it would be sent off half way.
-            if (path && [path rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location == NSNotFound) [paths addObject:for_shell(path)];
+            if ([path rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location == NSNotFound) [paths addObject:for_shell(path)];
         }
         if (paths.count) { strays_post(STRAYS_EV_PASTED, no, 0, bytes_of([[paths componentsJoinedByString:@" "] stringByAppendingString:@" "])); return 1; }
-        if (![NSImage canInitWithPasteboard:board]) return 0;
-        // Tables and letters come with a picture of themselves, and then the words count. With a picture of a page the only
-        // words are its address.
-        NSString *text = [[board stringForType:NSPasteboardTypeString] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        BOOL address = [text rangeOfString:@"^(https?|data|blob):\\S+$" options:NSRegularExpressionSearch | NSCaseInsensitiveSearch].location != NSNotFound;
-        if (text.length && !address) return 0;
-        NSData *png = [board dataForType:NSPasteboardTypePNG];
-        NSImage *image = png ? nil : [[NSImage alloc] initWithPasteboard:board];
-        NSData *tiff = image.TIFFRepresentation;
-        if (!png && !tiff) return 0;
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ @autoreleasepool {
-            NSData *all = png ?: [[NSBitmapImageRep imageRepWithData:tiff] representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
-            dispatch_async(dispatch_get_main_queue(), ^{
-                void (^came)(NSString *) = ^(NSString *path) { strays_post(STRAYS_EV_PASTED, no, 1, path.length ? bytes_of([for_shell(path) stringByAppendingString:@" "]) : nil); };
-                if (!all.length || !strays_tty_there()) { came(@""); return; }
-                [helper(^(NSError *e) { came(@""); }) keepPicture:all reply:came];
-            });
-        } });
-        return 1;
+        return copied_picture(board, ^(NSData *png) {
+            void (^came)(NSString *) = ^(NSString *path) { strays_post(STRAYS_EV_PASTED, no, 1, path.length ? bytes_of([for_shell(path) stringByAppendingString:@" "]) : nil); };
+            if (!png || !strays_tty_there()) { came(@""); return; }
+            [helper(^(NSError *e) { came(@""); }) keepPicture:png reply:came];
+        });
     }
+}
+
+void strays_path_find(uint64_t no, const uint8_t *paths, uint64_t len) {
+    @autoreleasepool {
+        void (^none)(void) = ^{ strays_post(STRAYS_EV_FOUND, no, 0, nil); };
+        if (!strays_tty_there()) { none(); return; }
+        [helper(^(NSError *e) { none(); }) findPath:[strays_text(paths, len) componentsSeparatedByString:@"\0"] reply:^(NSString *path, uint64_t at, BOOL folder) {
+            strays_post(STRAYS_EV_FOUND, no, at << 1 | (folder ? 1 : 0), path.length ? bytes_of(path) : nil);
+        }];
+    }
+}
+void strays_path_bring(const uint8_t *path, uint64_t len) {
+    @autoreleasepool { if (strays_tty_there()) [helper(^(NSError *e) {}) bringPath:strays_text(path, len)]; }
 }
 
 void strays_tty_answer(uint64_t no, uint32_t fine, const uint8_t *text, uint64_t len) {

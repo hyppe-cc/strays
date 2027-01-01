@@ -124,6 +124,7 @@ pub fn script_step(s: State, text: str) -> ScriptStep {
         let n = numbers(rest)
         return .Press { x: n[0], y: n[1], to_x: n[0], to_y: n[1], mods: if word == "tap" { 0 } else if word == "cmdtap" { 1 } else { 2 } }
     }
+    if word == "ctrltap" { let n = numbers(rest); return .Press { x: n[0], y: n[1], to_x: n[0], to_y: n[1], mods: 128 } }
     if word == "twice" { let n = numbers(rest); return .Press { x: n[0], y: n[1], to_x: n[0], to_y: n[1], mods: 4 } }
     if word == "drag" { let n = numbers(rest); return .Press { x: n[0], y: n[1], to_x: n[2], to_y: n[3], mods: 0 } }
     if word == "righttap" { let n = numbers(rest); return .Press { x: n[0], y: n[1], to_x: n[0], to_y: n[1], mods: 16 } }

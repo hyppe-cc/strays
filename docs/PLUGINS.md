@@ -35,6 +35,7 @@ This one needs [lazygit](https://github.com/jesseduffield/lazygit), which you in
 | Key | What it says | Without it |
 |---|---|---|
 | `run` | It opens terminals, and this is what runs in them, as you would type it. `""` is your shell | It opens none |
+| `start` | What opens one more of its terminals, in Actions and on its row when it is pinned: `{ "title": "Open Terminal", "es": "Abrir terminal" }`. Say what it does, as on a button | "Open" and its `name` |
 | `program` | The program that talks with Strays, by its path inside the folder | It has none. One of the two is needed |
 | `may` | What the program asks for, see below | Nothing but to know where you are |
 | `name` | How it is called in menus and on its tab | The name of its folder |

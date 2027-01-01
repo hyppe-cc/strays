@@ -11,6 +11,8 @@ pub enum Errand {
     Copy { paths: Vec<str>, to: str }
     /// Creates an empty file.
     NewFile { dir: str, name: str }
+    /// Gives a picture that waits at `from`, in the folder of Strays, its place.
+    Picture { from: str, dir: str, name: str }
     Trash { paths: Vec<str> }
     /// Gone for good. Only ever sent after the person confirmed it.
     /// A whole folder goes only from inside `bin`, the Trash.
@@ -68,6 +70,11 @@ pub fn run_errand(e: Errand) -> Outcome needs { std.sys.Fs, Mover } {
         }
         .NewFile { dir, name } => {
             let made = take_name(std.path.join(dir, name)) { at => Mover.make_file(at) }
+            Outcome { deed: .Created, failed: if made.is_empty() { 1 } else { 0 }, made }
+        }
+        .Picture { from, dir, name } => {
+            let made = take_name(std.path.join(dir, name)) { at => Mover.move_to(from, at) }
+            if made.is_empty() { let _ = Mover.erase(from, 0) }
             Outcome { deed: .Created, failed: if made.is_empty() { 1 } else { 0 }, made }
         }
         .Trash { paths } => {

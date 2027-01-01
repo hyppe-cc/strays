@@ -57,6 +57,24 @@ test "what lies in a project shows only inside it, or in a search from the folde
     assert !l.is_aside("/u/Flock/shop/.env")
 }
 
+test "a search in a project finds hidden files, and nothing else shows them" {
+    let l = sample()
+    let _ = l.put(Found { project: true, ..found("/u/Flock/shop/app/User.php", 1, 9) })
+    l.set_up("/u", [Setup { dir: "/u/Flock/shop", project: true }])
+    let here = Query { folder: "/u/Flock/shop", dotted: true }
+    let dirs = l.hides_in(here)
+    assert dirs.len() == 2 && dirs.contains("/u/Flock/shop") && dirs.contains("/u/Flock/shop/app") && l.hides_in(Query { folder: "/u/Flock", text: "x", dotted: true }).len() == 2
+    assert l.hides_in(Query { folder: "/u/Desktop", dotted: true }).is_empty()
+    l.keep_found("/u/Flock/shop", [Branch { dir: "/u/Flock/shop", twigs: [Twig { path: "/u/Flock/shop/.env", folder: false, faint: true }] }])
+    assert names(l, Query { text: ".env", ..here.clone() }) == [".env"] && names(l, Query { text: ".env", folder: "/u/Flock", dotted: true }) == [".env"]
+    assert names(l, here) == ["User.php"] && l.count(here) == 1 && names(l, Query { text: "env", folder: "/u/Flock/shop" }).is_empty()
+    // The tree, when it lists the folder, keeps it found; a search that no longer finds it lets it go.
+    l.keep_aside([Branch { dir: "/u/Flock/shop", twigs: [Twig { path: "/u/Flock/shop/.env", folder: false, faint: true }] }])
+    assert names(l, Query { text: "env", ..here.clone() }) == [".env"]
+    l.keep_found("/u/Flock/shop", [Branch { dir: "/u/Flock/shop" }])
+    assert names(l, Query { text: "env", ..here.clone() }).is_empty()
+}
+
 test "put adds once, updates in place, and only counts real changes" {
     let l = sample()
     let rev = l.rev

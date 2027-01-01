@@ -13,6 +13,8 @@ pub struct Plugin {
     /// Whether it opens terminals, and what runs in them, or "" for a shell that waits for commands.
     pub terms: bool = false
     pub run: str = ""
+    /// What opens one more terminal, as a button says it: "Open Terminal". Without it that is "Open" and the name.
+    pub start: Option<PlugStart> = .None
     /// The program that speaks the API, inside its folder, or "". `own` when it is one that comes with Strays.
     pub program: str = ""
     pub own: bool = false
@@ -58,6 +60,7 @@ pub struct Plugin {
 /// Something in the menu of a terminal, or with `menu` as its place in that of the row Actions in the sidebar. Its program
 /// hears when it is pressed, and does it.
 @derive(Eq, Show, std.Json) pub struct PlugAction { pub id: str, pub title: str, pub es: str = "", pub icon: str = "", @std.Json(rename: "for") pub place: str = "" }
+@derive(Eq, Show, std.Json) pub struct PlugStart { pub title: str, pub es: str = "" }
 /// What people chose. Without that it is the first choice.
 @derive(Eq, Show, std.Json) pub struct Chosen { pub plugin: str, pub id: str, pub to: str }
 
@@ -78,6 +81,7 @@ priv struct PluginFile {
     name: str = ""
     icon: str = ""
     run: Option<str> = .None
+    start: Option<PlugStart> = .None
     program: str = ""
     may: Option<Vec<str>> = .None
     @std.Json(rename: "for") place: str = ""
@@ -125,6 +129,8 @@ pub fn read_plugins(texts: Vec<str>) -> Plugins {
             icon: if plain(f.icon).is_empty() { was.icon.clone() } else { plain(f.icon) }
             terms: was.terms || f.run.is_some()
             run: if f.run is .Some(run) { run.trim() } else { was.run.clone() }
+            // Under another name the old words would be wrong.
+            start: if f.start is .Some(start) { .Some(PlugStart { title: plain(start.title), es: plain(start.es) }) } else if plain(f.name).is_empty() { was.start.clone() } else { .None }
             program: if f.program.is_empty() { was.program.clone() } else { f.program.clone() }
             own: if f.program.is_empty() { was.own } else { own }
             // Whoever brings another program says what that may do.

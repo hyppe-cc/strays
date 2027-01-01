@@ -42,7 +42,7 @@ void strays_dev_press(uint64_t host, float x, float y, float to_x, float to_y, u
     double h = win.contentView.bounds.size.height;
     // A popover has a border around what it holds, for its arrow.
     NSPoint in = win.contentView.frame.origin, a = NSMakePoint(in.x + x, in.y + h - y), b = NSMakePoint(in.x + to_x, in.y + h - to_y);
-    NSEventModifierFlags f = (mods & 1 ? NSEventModifierFlagCommand : 0) | (mods & 2 ? NSEventModifierFlagShift : 0);
+    NSEventModifierFlags f = (mods & 1 ? NSEventModifierFlagCommand : 0) | (mods & 2 ? NSEventModifierFlagShift : 0) | (mods & 128 ? NSEventModifierFlagControl : 0);
     if (mods & 64) { dev_mouse(win, NSEventTypeLeftMouseDragged, a, f, 1); dev_mouse(win, NSEventTypeLeftMouseUp, a, f, 1); return; }
     dev_mouse(win, NSEventTypeMouseMoved, a, f, 0);
     if (mods & 16) { dev_mouse(win, NSEventTypeRightMouseDown, a, 0, 1); dev_mouse(win, NSEventTypeRightMouseUp, a, 0, 1); return; }

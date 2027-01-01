@@ -10,6 +10,8 @@ pub struct File {
     pub modified: i64
     /// Hidden, or filled by tools. Only the tree of a project shows it, and only `keep_aside` adds and removes it.
     pub aside: bool = false
+    /// One of those that a search finds.
+    pub dotted: bool = false
 }
 
 pub struct Library {
@@ -40,6 +42,8 @@ pub struct Query {
     pub media: bool = false
     /// Also what lies in projects, which stays out until people go into one.
     pub whole: bool = false
+    /// A search finds hidden files of a project too, once `keep_found` has them.
+    pub dotted: bool = false
 }
 
 pub fn Library.new() -> Library { Library {} }
@@ -107,6 +111,42 @@ pub fn Library.keep_aside(mut l: Library, branches: Vec<Branch>) {
             if l.files[i].aside && l.files[i].dir == id && !here.contains(l.path_of(i)) { drop_at(mut l, i) }
         }
     }
+}
+
+/// The folders of projects that a search looks into, where hidden files can lie: those with files, and those around them.
+pub fn Library.hides_in(l: Library, q: Query) -> Vec<str> {
+    let inside = dirs_in(l, q)
+    let out: Set<str> = Set.new()
+    for i in 0..l.dirs.len() {
+        if !inside[i] { continue }
+        let at = l.dirs[i].clone()
+        while is_under(at, q.folder) && !out.contains(at) && !l.project_of(at).is_empty() {
+            let _ = out.insert(at.clone())
+            at = std.path.parent(at) ?? ""
+        }
+        if out.len() >= HIDES_MOST { break }
+    }
+    [d.clone() for d in out.items_view()]
+}
+priv const HIDES_MOST: u64 = 5000
+/// Takes in the hidden files of those folders, for a search from `root`. What the tree shows of them stays as it is.
+pub fn Library.keep_found(mut l: Library, root: str, branches: Vec<Branch>) {
+    let found: Set<str> = Set.new()
+    for b in branches {
+        for t in b.twigs {
+            let _ = found.insert(t.path.clone())
+            if l.find(t.path) is .Some(i) {
+                if l.files[i].aside && !l.files[i].dotted { l.files[i].dotted = true; l.rev += 1 }
+                continue
+            }
+            let dir = dir_id(mut l, b.dir)
+            l.at.insert(t.path.clone(), l.files.len())
+            l.files.push(File { dir, name: std.path.file_name(t.path) ?? "", kind: t.kind, size: t.size, modified: t.modified, aside: true, dotted: true })
+            l.rev += 1
+        }
+    }
+    // Those that went away since the last search.
+    for f in mut l.files { if f.dotted && is_under(l.dirs[f.dir.to_u64()], root) && !found.contains(std.path.join(l.dirs[f.dir.to_u64()], f.name)) { f.dotted = false; l.rev += 1 } }
 }
 
 /// Nobody looks at a tree any more.
@@ -227,7 +267,7 @@ pub fn Library.select(l: Library, q: Query) -> Vec<u32> {
     let needle = std.text.lower(q.text.trim())
     let picked: Vec<Ranked> = []
     for i in 0..l.files.len() {
-        if !inside[l.files[i].dir.to_u64()] || l.files[i].aside || (q.media && !is_media(l.files[i].kind)) { continue }
+        if !inside[l.files[i].dir.to_u64()] || l.files[i].aside && !(q.dotted && l.files[i].dotted && !needle.is_empty()) || (q.media && !is_media(l.files[i].kind)) { continue }
         if !needle.is_empty() && !std.text.lower(l.files[i].name).contains(needle) { continue }
         let key: i64 = match q.sort {
             .Newest => 0 - l.files[i].modified

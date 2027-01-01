@@ -27,9 +27,9 @@ namespace strays
     Project, FolderMenu, OpenIn, OpenWith, NoApp, AppGone, NotWritten, StaysPut
     AtWork, AllTabs, KeepSide, FloatSide, SideTitle, SideWhy, SideStays, SideFloats, FilesView, PressFile, ShowChanges, HideChanges, ShowSource, AtIt
     PluginOptions, RightBar, RightActions
-    Actions, MoreActions, PinAction, NoAction, NewOne, OpenFolderItem, NewFileItem, NewFolderItem, NewFile, NewFileInfo, NewFileName, NoNewFile, CreatedFile, CopiedTo
+    Actions, MoreActions, PinAction, NoAction, OpenOne, OpenFolderItem, NewFileItem, NewFolderItem, NewFile, NewFileInfo, NewFileName, NoNewFile, CreatedFile, CopiedTo
     FieldName, FieldValue, FieldNote, ValueHint, NoteHint, AddAnother, EditIt, Save, DontSave, Overwrite, Reload, AskSave, AskSaveWhy, AskMoved, MovedWhy, GoneWhy, QuitUnsaved, RemoveSure, NotSaved, NoneRead, FindField, NoFields, NoFound
-    Plugins, ShowBottom, HideBottom, ShowRight, HideRight, Preview, KeepOpen, MoveRight, MoveBottom, MorePlugins, NotStarted, PluginFell, BadPlugin, ItEnded, EndedHow, AskPaste, PasteWhy, Paste, NotPasted, AskEnd, EndWhy, AskQuit, QuitWhy, Quit
+    Plugins, ShowBottom, HideBottom, ShowRight, HideRight, Preview, KeepOpen, MoveRight, MoveBottom, MorePlugins, NotStarted, PluginFell, BadPlugin, ItEnded, EndedHow, AskPaste, PasteWhy, Paste, NotPasted, NoSuchFile, NoPaste, PastedName, AskEnd, EndWhy, AskQuit, QuitWhy, Quit
     PluginNew, PluginChanged, SettingsItem, General, PanelsTitle, PanelsWhy, PanelsReset, PanelsAre, WelcomeTitle, WelcomeWhy, ShowIt
     WithStrays, FromFolder, ByYou, AddFromFolder, AddFromGit, AddIt, AddWhy, Address, NotAddress, Fetching, NotFetched, NoManifest, TooLargePlugin, FilesChanged, NoGit, NameTaken, UpToDate, CannotCheck
     Review, Trust, TrustIt, AskAdd, AskTrust, AskUpdate, UpdateIt, ProgramWhy, OverWhy, NewRight, OnOff, OrderWhy, PickPluginWhy
@@ -61,7 +61,7 @@ pub fn tr(l: Lang, t: Text) -> str {
         .MoreActions => ("All actions", "Todas las acciones")
         .PinAction => ("Pin as Default", "Fijar como predeterminada")
         .NoAction => ("None", "Ninguna")
-        .NewOne => ("New", "Abrir")
+        .OpenOne => ("Open", "Abrir")
         .OpenFolderItem => ("Open Folder…", "Abrir carpeta…")
         .NewFileItem => ("New File…", "Nuevo archivo…")
         .NewFolderItem => ("New Folder…", "Nueva carpeta…")
@@ -153,6 +153,9 @@ pub fn tr(l: Lang, t: Text) -> str {
         .Paste => ("Paste", "Pegar")
         .AskEnd => ("Close", "¿Cerrar")
         .EndWhy => ("It is still running, and closing ends it.", "Sigue en marcha, y al cerrar termina.")
+        .NoSuchFile => ("Nothing found called", "No se encontró nada llamado")
+        .NoPaste => ("No picture or file is copied", "No hay ninguna imagen ni archivo copiado")
+        .PastedName => ("Picture", "Imagen")
         .NotPasted => ("The picture could not be pasted", "No se pudo pegar la imagen")
         .AskQuit => ("Quit Strays?", "¿Salir de Strays?")
         .QuitWhy => ("Something still runs in a terminal. Quitting ends it.", "Algo sigue en marcha en una terminal. Al salir termina.")

@@ -11,7 +11,7 @@ enum {
     STRAYS_EV_THUMB = 3,         // a = request, b = width << 32 | height, payload = straight-alpha RGBA, then the
                                  // file's own width and height as two uint32, 0 when unknown
     STRAYS_EV_THUMB_FAILED = 4,  // a = request
-    STRAYS_EV_RIGHT_CLICK = 5,   // a = host, b = x * 64 << 32 | y * 64, in points from the top left
+    STRAYS_EV_RIGHT_CLICK = 5,   // a = host, b = x * 64 << 32 | y * 64, in points from the top left, payload = "c" for the left button with Control
     STRAYS_EV_PLAY_ENDED = 6,
     STRAYS_EV_REOPEN = 7,        // the Dock icon was clicked
     STRAYS_EV_DRAG = 8,          // a drag began: a = host, b = where the button went down, as in RIGHT_CLICK
@@ -40,6 +40,8 @@ enum {
     STRAYS_EV_SETTINGS = 28,     // chosen in the app menu
     STRAYS_EV_TYPED = 32,        // in code: a = page, b = the how manieth change, payload = all of the text
     STRAYS_EV_PASTED = 34,       // for strays_tty_paste: a = its number, payload = one or more paths as a shell reads them, or nothing when it failed
+    STRAYS_EV_PASTE_IN = 35,     // for strays_paste_in: payload = the folder, and then with a = 0 the files, or with a = 1 where the picture waits, "" when it failed, and the time. All separated by NUL
+    STRAYS_EV_FOUND = 36,        // for strays_path_find: a = its number, b = the place of what is there << 1 | 1 for a folder, payload = its path, or nothing
     STRAYS_EV_KEEP = 33,         // Command-S in code: a = page
     STRAYS_EV_THEME = 18,        // changed in strays_theme_edit: payload = the theme as text, or nothing for none
 };
@@ -270,6 +272,11 @@ int64_t  strays_tty_read(int32_t fd, uint8_t *out, uint64_t cap);  // how many b
 int64_t  strays_tty_write(int32_t fd, const uint8_t *bytes, uint64_t len);  // how many went, -1 = it is over
 void     strays_tty_size(int32_t fd, uint32_t rows, uint32_t cols, uint32_t width, uint32_t height);
 uint32_t strays_tty_busy(int32_t fd);  // 1 = a program runs in it. A shell that waits for a command is none
+// Asks which of these paths, separated by NUL, is there first. STRAYS_EV_FOUND has the answer.
+void     strays_path_find(uint64_t no, const uint8_t *paths, uint64_t len);
+void     strays_path_bring(const uint8_t *path, uint64_t len);  // opens it in the window of Strays, from outside the sandbox
+// Files and pictures that were copied, for this folder: 1 = they come with STRAYS_EV_PASTE_IN, 0 = there are none.
+uint32_t strays_paste_in(const uint8_t *dir, uint64_t len, uint32_t scripted);
 // Files and pictures that were copied, for the terminal with this number: 1 = they come as paths with STRAYS_EV_PASTED, 0 = there is only text.
 uint32_t strays_tty_paste(uint64_t no, uint32_t scripted);
 void     strays_tty_copied(const uint8_t *paths, uint64_t len, uint32_t picture);  // for test runs: copies these files, or what the pictures in them show

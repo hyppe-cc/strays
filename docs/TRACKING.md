@@ -162,6 +162,12 @@ The owner's changes after using the app. In the order they are built:
 | 97 | Writing in the code | R-178 | `bridge/strays_code.m`, `ui/edits.blood`, `plugins/code/` | done, asked for by the owner. Not yet seen by them, in 2.3.0. Left: accents of two keys, and a file near 2 MB |
 | 98 | Terminals in the sidebar by their folder only | R-131 | `ui/runs.blood`, `ui/view_main.blood` | done, asked for by the owner. Not yet seen by them, in 2.3.0 |
 | 99 | Pictures and files pasted in a terminal | R-180 | `bridge/strays_tty.m`, `helper/strays_terminal.m`, `ui/pane.blood` | done, asked for by the owner. Not yet seen by them, in 2.3.0 |
+| 100 | Headings of Source Control on one level | R-179 | `plugins/source/main.blood` | done, asked for by the owner. Not yet seen by them, not in a release |
+| 101 | Pictures and files pasted in a folder | R-181 | `bridge/strays_tty.m`, `actions/errands.blood`, `ui/actions.blood` | done, asked for by the owner. Not yet seen by them, not in a release |
+| 102 | Actions that read as buttons: Open Terminal, Open Claude | R-175 | `host/plugin.blood`, `ui/actions.blood`, `plugins/` | done, asked for by the owner. Not yet seen by them, not in a release |
+| 103 | Hidden files in a search | R-182 | `library/index.blood`, `library/live.blood`, `ui/tree.blood` | done, asked for by the owner. Not yet seen by them, not in a release |
+| 104 | Paths in terminals open with Control-click or a double press | R-183 | `ui/paths.blood`, `helper/`, `bridge/` | done, asked for by the owner. Not yet seen by them, not in a release |
+| 105 | A filled window keeps its size when dragged | R-184 | `bridge/strays_bridge.m` | done, asked for by the owner. They saw it work with a real pointer. Not in a release |
 
 ## Stage 5: release
 

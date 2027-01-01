@@ -346,15 +346,11 @@ priv fn State.answer_pane(mut s: State, i: u64, move acts: Vec<ui.terminal.PaneA
 /// A link in what a program said: a page opens in the browser, and a file in the reader. Nothing else ever opens.
 priv fn State.open_link(mut s: State, i: u64, move to: ui.terminal.LinkTarget) {
     match move to {
-        .Url(url) => {
-            let low = std.text.ascii_lower_str(url)
-            if low.starts_with("https://") || low.starts_with("http://") || low.starts_with("mailto:") { s.todo.push(.OpenUrl { url }) }
-        }
-        .File { path, .. } => {
-            let full = std.path.normalize(if path.starts_with("/") { path } else { std.path.join(s.sessions[i].at, path) })
-            if s.lib.find(full) is .None { s.todo.push(.Reveal { path: full }); return }
-            s.read = full
-            open_read(mut s)
+        .Url(url) => { let _ = s.browse(url) }
+        .File { path, line, .. } => {
+            // The helper looks first: the sandbox cannot tell what is there.
+            let places = places_of([Guess { path, line: line ?? 0 }], s.sessions[i].at, s.lib.project_of(s.sessions[i].dir), s.home)
+            s.look_for(places)
         }
     }
 }
@@ -416,6 +412,10 @@ fn State.pane_input(mut s: State, side: Side, e: ui.InputEvent) {
         if key != (ui.KeyIn.Char { ch: 'c' }) { return }
     } }
     if e.kind is .Key { key: .Enter, .. } { s.sessions[i].led = true }
+    // Control and a press comes from the bridge, as macOS makes a right-click of it.
+    if e.kind is .Down { button: .Left, .. } { if e.mods.cmd { if s.press_path(side, e.x, e.y) { return } } }
+    // A double press opens a path as well, and goes on to select the word.
+    if e.kind is .Down { button: .Left, clicks: 2 } { if !e.mods.shift { let _ = s.press_path(side, e.x, e.y, true) } }
     let mods = vt.KeyMods { shift: e.mods.shift, alt: e.mods.opt, ctrl: e.mods.ctrl, super_key: e.mods.cmd }
     let (col, row) = s.pane.cell.hit_cell(e.x, e.y, s.sessions[i].pane.snap.size)
     let input: Option<ui.terminal.PaneInput> = match e.kind {
